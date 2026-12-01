@@ -10,24 +10,24 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, lower-precision
 
 ## 28.1 Version (FR-44)
 
-- [ ] Bump the workspace version to 0.4.3; clean tree. The default thread count re-chosen by the rule after 28.2, changed only if the rule picks another.
+- [x] Bump the workspace version to 0.4.3; clean tree (its own commit, so the rows are recorded from a clean tree). The rule picks 8; left at 12 for the owner's decision (plan §6), as FR-44 and the Specification name 12.
 
 ## 28.2 Test, then benchmark (FR-8, FR-9, FR-50)
 
-- [ ] `cargo test --no-fail-fast`, then `cargo bench` at the default log level, under `caffeinate`; the guard of 26.3 rerun.
+- [x] `cargo test --no-fail-fast` (469 passed), then `cargo bench` at the default log level, under `caffeinate`; the guard of 26.3 rerun.
 
 ## 28.3 Record the measurements (FR-51)
 
-- [ ] Prefill sweep and workloads against 0.4.2; thread sweep against 0.4.2; decode unchanged; peak memory; the profile repeated on the 0.4.3 build; what the release is worth and what is left on one thread.
+- [x] Prefill sweep and workloads against 0.4.2; thread sweep against 0.4.2; decode unchanged; peak memory; the profile repeated on the 0.4.3 build; what the release is worth and what is left on one thread.
 
 ## 28.4 Release note and README
 
-- [ ] `docs/releases/0.4.3.md`; README status, version note and the equality rule.
+- [x] `docs/releases/0.4.3.md`; README status, version note and the equality rule.
 
 ## 28.5 Settle the SFD
 
-- [ ] §6 rows absorbed as the owner permits; compliance review; pins checked; statuses.
+- [ ] §6 rows absorbed as the owner permits; compliance review; pins checked; statuses. **Waiting for the owner:** the two documents are approved and are not edited without permission; plan §6 holds the rows (two proposals from Phase 27, the default thread count, the packing and output copy).
 
 ## 28.6 Owner's review
 
-- [ ] Rows and note reviewed; then stop and ask before merge or tag.
+- [ ] Rows and note reviewed; then stop and ask before merge or tag. **Waiting for the owner; nothing is merged, pushed or tagged.**
