@@ -103,10 +103,55 @@ All of 0.4.4's rules hold. The ones this release leans on, and what it adds:
 
 ## 7. Measurements and decisions
 
-Filled in as the phases land. Decisions so far:
+Filled in as the phases land. All scratchpads are outside the repository (`/tmp/oxy-prof5`, `/tmp/oxy-fq`, `/tmp/oxy-qbench`, `/tmp/oxy-guard-05`); machine: Apple M4 Max (12 performance cores used), macOS, release builds, commit `5fe4344` (the 0.4.4 code, unchanged).
+
+### Phase 32 (2026-12-01)
+
+**The guard listing (task 32.3).** The program of plan 0.4.3 task 26.3 (`/tmp/oxy-guard-05`) on the 0.4.4 build: 54 lines (12 prompts × last-logits, all-logits with capture, greedy and seeded ids; chat turns greedy and seeded), at 1 and at 12 threads, saved as `out/ref044.t1.txt` and `out/ref044.t12.txt`. Both are equal, byte for byte, to the listings recorded at the end of release 0.4.4. They are the reference for every later phase.
+
+**The opening profile (task 32.1)**, share of the step or prompt by operation, one run's median of the repeats (`/tmp/oxy-prof5`, timers in a copy of the source). The remainder is norms, RoPE, SiLU, residuals, cache append and embedding.
+
+| | 1 thread | | | | 12 threads | | | |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| | decode @32 | decode @512 | prompt 128 | prompt 644 | decode @32 | decode @512 | prompt 128 | prompt 644 |
+| Total (ms) | 8.18 | 11.97 | 338 | 2811 | 5.77 | 7.26 | 60.6 | 343 |
+| key, value (192×576) | 4.7% | 3.3% | 5.2% | 3.6% | 7.1% | 5.4% | 10.1% | 6.1% |
+| query, output (576×576) | 14.2% | 9.8% | 14.6% | 10.6% | 21.3% | 17.4% | 16.8% | 11.5% |
+| gate, up (1536×576) | 37.7% | 26.0% | 43.7% | 29.1% | 36.9% | 29.3% | 29.8% | 25.2% |
+| down (576×1536) | 18.2% | 12.6% | 19.5% | 13.2% | 18.5% | 14.6% | 16.9% | 14.5% |
+| unembedding (49152×576) | 20.1% | 13.8% | 0.5% | 0.1% | 7.4% | 5.9% | 0.8% | 0.2% |
+| attention | 3.4% | 33.1% | 12.8% | 41.1% | 4.6% | 23.4% | 9.5% | 32.3% |
+| remainder | 1.7% | 1.3% | 3.8% | 2.3% | 4.2% | 4.0% | 16.1% | 10.3% |
+
+The weight products (the five shapes and the unembedding) are 95% of a decode step after 32 tokens and 66% after 512 at one thread, and 91% and 73% at twelve; attention (f32, not touched by this release) is a third of a step at 512 tokens at one thread. Quantizing the weights can therefore change at most those shares of a step, and the unembedding, which the owner chose to quantize, is a fifth of a short step at one thread. At twelve threads the small products (key and value 0.41 ms, query and output 1.2 ms) are already near the hand-over's cost, so a smaller weight read gains less there. The one-thread decode step reads about 538 MB in 8.2 ms (66 GB/s, one core's ceiling), as in plan 0.4.1 §5.
+
+**The block-size measurement (task 32.2)**, two parts.
+
+*Deviation* (`/tmp/oxy-fq`: the weights quantized and dequantized back to f32 at load in a copy of the source, so the existing engine and the 64-bit fixtures judge them; every matrix including the embedding table; the rule of Specification §4: `scale = amax / 127`, round half away from zero). Over the 12 prompts, per category; the first-token position is shown separately because it dominates the largest error:
+
+| Block | Largest logit error, all positions | Largest, positions after the first | Median per-position error | Top-1 match, outside near-ties | Greedy continuations departing before 32 tokens |
+| --- | --- | --- | --- | --- | --- |
+| 16 | 4.6 to 7.8 | 0.87 to 2.47 | 0.41 to 0.50 | 94.2% to 98.4% | 9 of 12 |
+| **32 (default)** | 6.4 to 8.5 | 1.08 to 2.94 | 0.45 to 0.55 | 97.5% to 98.1% | 5 of 12 |
+| 64 | 7.8 to 10.4 | 1.28 to 3.52 | 0.58 to 0.69 | 94.4% to 98.1% | 7 of 12 |
+| whole row | 9.7 to 12.1 | 1.99 to 4.95 | 0.75 to 0.93 | 94.2% to 97.7% | 9 of 12 |
+
+(Ranges are over the five categories; the unquantized engine gives 0 and 100% and no departures.) Quantizing the embedding table too adds about 0.09 to the median logit error (0.37 to 0.46 at block 32). The thresholds of S-1 (1e-3) are exceeded by three to four orders of magnitude at every block size, as expected for a lossy format. A whole row is twice as far from the reference as blocks of 32; 16 and 32 are close in error (16 is lower by about 0.05 in the median, but more continuations depart, 9 against 5, a count too small to rank them), and 16 costs 12.5% of extra scale bytes (1.25 bytes a value against 1.125).
+
+*Speed* (`/tmp/oxy-qbench`: scalar kernels at the model's shapes, one thread, best of seven; f32 is 0.4.4's 16-lane unfused dot). The kernel of Specification §4 as written (16 lanes per block, the lanes added to one another in every block, the scale applied to the block's sum) is **4 to 5 times slower than f32** (0.19x to 0.24x), because the horizontal sum per 32 values defeats the vectorizer; a per-row scale with 16 lanes is 0.9x to 1.2x. Variants that keep the lanes across blocks and apply each block's scale lane-wise reach 0.71x to 0.91x of f32 (variant D: two multiplies and two adds per lane per block, unfused, on fixed-size arrays; 49152×576: 2.12 ms against 1.60). Converting an `i8` to `f32` costs about as many vector operations as the f32 read costs in time, so at one core int8 reads a quarter of the bytes but runs at about f32's speed or below; the gain is where memory is the limit, which is several cores: the 49152×576 product on 1, 2, 4, 8 and 12 scoped threads (thread creation included) took int8 0.82x, 0.79x, 1.25x, 1.53x and 1.56x of f32's speed.
+
+**Decisions and expectations from 32.2.**
+- Block size: **32 stays** as the default (§9): half the deviation of a whole row for 1/8 extra bytes, and 16 gains little.
+- The summation order of Specification §4 must change before Phase 34 (variant D above), or the release is a 4× to 5× decode regression; this is raised in §8 for the owner's permission.
+- Expect decode at one thread to be a negative result (about 0.7× to 0.9× of f32), a gain at 4 or more threads (the best seen 1.6× on the largest product), and the weights in memory about 3.6× smaller; the prompt is untested (the weight row is converted once per input in the simple `matmul`, so a conversion into an f32 row scratch, shared by all inputs, is the first thing 34.4 tries).
+- The largest logit error is a poor judge: the first prompt position gives 6.4 to 8.5 while every later position gives under 3 (§8).
+
+**The baseline for memory and load (task 32.4).** On the 0.4.4 build, `generate --stats`, three runs: model load 0.063 to 0.079 s, peak resident set 812.8 MB, peak memory footprint 563.7 MB (about 538 MB of f32 weights plus the engine's buffers).
+
+### Decisions so far
 
 - **Scope (owner, 2026-12-01):** int8 alone; quantized at load; every matrix including the tied embedding table; the 32-bit mode kept as the default.
-- **Block size: default 32.** Recorded as a default, not a decision: task 32.2 measures it against a whole row and the owner may change it.
+- **Block size: default 32.** Recorded as a default, not a decision: kept after the measurement of task 32.2 (above); the owner may change it.
 - **Thresholds of S-12: not set** (task 35.3).
 
 ## 8. Upstream feedback
@@ -115,7 +160,8 @@ Recorded here for the upstream owner; the approved documents are not edited from
 
 | Raised | Upstream item | What and why |
 | --- | --- | --- |
-| None yet | | |
+| Task 32.2 (the kernel measurement, 2026-12-01) | Specification §4 (the quantized dot product), FR-57 | The order of additions as written (16 lanes per block, summed block by block, the scale on the block's sum) is 4× to 5× slower than f32 at one thread; keeping 16 lanes across the blocks and applying each block's scale lane-wise (variant D, §7) is 0.7× to 0.9× of f32 at one thread and 1.25× to 1.6× at 4 to 12 threads. Proposed: replace the definition by variant D's order before task 34.2. Needs the owner's permission to edit the approved Specification. |
+| Task 32.2 | Requirements S-12, FR-58 | The largest logit error is set by the first prompt position (6.4 to 8.5; later positions under 3, median 0.5), so a threshold on the largest error alone would hide what the model does after position 0. Proposed: S-12's report and thresholds give the largest error with and without position 0, plus the median. Decision at task 35.3. |
 
 ## 9. Open Questions
 
