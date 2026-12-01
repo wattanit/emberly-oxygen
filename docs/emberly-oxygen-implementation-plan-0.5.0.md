@@ -68,7 +68,8 @@ All of 0.4.4's rules hold. The ones this release leans on, and what it adds:
 | 34.3 | The quantized `matmul` (weight row outermost, as 0.4.0's) for `prefill`, on the pool; the forward pass chooses by the weights' type. | FR-55, FR-57 |
 | 34.4 | Measure the quantized `matvec` and `matmul` at the model's shapes against 0.4.4's f32 kernels, and set the hand-over thresholds by the rule of plan 0.4.4 §5; record in §7 and decide with the owner whether the prompt regressed enough to need a blocked quantized kernel (Specification §19). If so it is task 34.5, with its own tests first; if not, 34.5 is struck with the reason. | FR-59, Spec §19 |
 | 34.5 | (Only if 34.4 says so.) A blocked quantized `matmul`, with the same element definition. | FR-57, Spec §19 |
-| 34.6 | Run the guard of 32.3 (32-bit mode identical), then the thread-count test in the int8 mode with bound 0 and `cargo test --no-fail-fast`, whole summary read. | FR-56, FR-57 |
+| 34.6 | The `--weights <f32\|int8>` option on `generate` and `chat` (Specification §9, FR-55): it maps onto `WeightFormat`, defaults to `f32`, a bad value is rejected with exit code 1 naming the option and the value, and `--stats` names the format. Tests first in the CLI package. | FR-55, Spec §9 |
+| 34.7 | Run the guard of 32.3 (32-bit mode identical), then the thread-count test in the int8 mode with bound 0 and `cargo test --no-fail-fast`, whole summary read. | FR-56, FR-57 |
 
 **Exit check:** every quantized product equals its definition exactly at every tested shape and count; the int8 mode generates; the guard is identical to 0.4.4's; no existing test changed.
 
@@ -147,6 +148,25 @@ The weight products (the five shapes and the unembedding) are 95% of a decode st
 - The largest logit error is a poor judge: the first prompt position gives 6.4 to 8.5 while every later position gives under 3 (§8).
 
 **The baseline for memory and load (task 32.4).** On the 0.4.4 build, `generate --stats`, three runs: model load 0.063 to 0.079 s, peak resident set 812.8 MB, peak memory footprint 563.7 MB (about 538 MB of f32 weights plus the engine's buffers).
+
+### Phase 33 (2026-12-01)
+
+**What was built.** `quant.rs`: `QTensor` (int8 values in the published order, one f32 scale per 32 input values, shared by `Arc` like `Tensor`) and `QTensor::quantize` by the rule of Specification §4 (rejects a vector, an input length that is not a multiple of 32, and a non-finite value, with an error). `weights.rs`: `Weights` and `LayerWeights` take a matrix type with the f32 `Tensor` as default, so every existing use is unchanged; `QWeights` is the same struct over `QTensor`, bound by `QWeights::bind_quantized`, which converts each matrix as it is read and drops its f32 copy before the next (a rejection names the tensor; the checks of FR-12 are shared). `model.rs`: `WeightFormat` (`F32` default, `Int8`), `Model::load_with_format`, `weight_format()` and `weight_bytes()`; the model holds `ModelWeights::F32` or `::Int8`, never both, and the load event names the format. An int8 model loads and measures but its `step` and `prefill` return an `Unsupported` error until Phase 34.
+
+**Tests (task 33.1, 33.3).** 14 new tests: nine on the quantizer (a zero block, the largest value mapped to ±127, ties away from zero in both signs, an outlier costing only its own block, every value within half a scale, the layout, determinism, rejections, the embedding row), three on binding (shapes and scale counts on a tiny model whose lengths are multiples of 32, rejections naming the tensor in the int8 format, the real model bound twice with equal results), two on the model (about a quarter of the f32 bytes, the format named in the log). Honest note on the order: the quantizer's tests were written together with its code and not seen failing before it; to make up for it, two faults were put into the code afterwards (`floor` for `round`, then a scale of `amax / 128`) and the tests failed on both (four failures each), then the code was restored.
+
+**Measured (task 33.4)**, release build, one thread, the 135M base model; `/tmp/oxy-load`.
+
+| | f32 | int8 | Change |
+| --- | --- | --- | --- |
+| Weights in memory | 538.1 MB | 151.4 MB | −71.9% (0.281 of the f32's) |
+| Load time | 0.04 to 0.06 s | 0.27 s (three runs: 0.268 to 0.270) | +0.21 s, the quantizing on one thread |
+| Peak resident set | 811.9 MB | 544.8 MB | −33% |
+| Peak memory footprint | 542.2 MB | 275.0 MB | −49% |
+
+The resident set still holds the mapped file's pages (about 270 MB of bf16 read during the load), which the footprint does not count; the weights themselves are 3.6 times smaller. The transient above the quantized weights is one f32 tensor at a time (the largest, the embedding table, is 113 MB), as Specification §5 says.
+
+**The gate (task 33.5).** The guard of 32.3 on the new tree: equal to the 0.4.4 reference, byte for byte, at 1 and at 12 threads. `cargo test --no-fail-fast`: **489 passed, 0 failed** (475 at 0.4.4; 14 tests new, none changed).
 
 ### Decisions so far
 

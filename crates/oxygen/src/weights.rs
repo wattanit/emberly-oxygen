@@ -6,33 +6,53 @@
 use std::collections::BTreeSet;
 
 use crate::safetensors::SafeTensors;
-use crate::{Config, Error, Tensor};
+use crate::{Config, Error, QTensor, Tensor};
 
 /// One decoder layer's weights. Matrices keep the published `[out, in]` layout.
-pub struct LayerWeights {
+pub struct LayerWeights<M = Tensor> {
     pub attn_norm: Tensor,
-    pub q_proj: Tensor,
-    pub k_proj: Tensor,
-    pub v_proj: Tensor,
-    pub o_proj: Tensor,
+    pub q_proj: M,
+    pub k_proj: M,
+    pub v_proj: M,
+    pub o_proj: M,
     pub mlp_norm: Tensor,
-    pub gate_proj: Tensor,
-    pub up_proj: Tensor,
-    pub down_proj: Tensor,
+    pub gate_proj: M,
+    pub up_proj: M,
+    pub down_proj: M,
 }
 
 /// Every learned parameter of the model. The embedding table doubles as the
 /// output projection because embeddings are tied (Spec §3).
-pub struct Weights {
-    pub embed_tokens: Tensor,
-    pub layers: Vec<LayerWeights>,
+pub struct Weights<M = Tensor> {
+    pub embed_tokens: M,
+    pub layers: Vec<LayerWeights<M>>,
     pub final_norm: Tensor,
 }
 
+/// The same weights with every matrix quantized to int8 (FR-55, Spec §3). The norms stay f32.
+pub type QWeights = Weights<QTensor>;
+
 impl Weights {
     pub fn bind(file: &SafeTensors, config: &Config) -> Result<Weights, Error> {
+        bind_with(file, config, Ok)
+    }
+}
+
+impl QWeights {
+    /// Binds the file as [`Weights::bind`] does and quantizes each matrix as it is read
+    /// (Spec §5): the f32 copy of a matrix is dropped before the next is read, so the
+    /// transient memory above the quantized weights is one tensor. A matrix that cannot be
+    /// quantized is rejected naming the tensor.
+    pub fn bind_quantized(file: &SafeTensors, config: &Config) -> Result<QWeights, Error> {
+        bind_with(file, config, |t| QTensor::quantize(&t))
+    }
+}
+
+/// Reads every tensor by its published name, converting each matrix with `convert` and keeping
+/// the norms as f32. The checks of FR-12 are the same whatever the matrices become.
+fn bind_with<M>(file: &SafeTensors, config: &Config, convert: impl Fn(Tensor) -> Result<M, Error>) -> Result<Weights<M>, Error> {
         let mut expected = BTreeSet::new();
-        let mut take = |name: String, shape: &[usize]| -> Result<Tensor, Error> {
+        let mut take_f32 = |name: String, shape: &[usize]| -> Result<Tensor, Error> {
             let found = file.shape(&name).ok_or_else(|| Error::TensorMismatch {
                 name: name.clone(),
                 reason: "missing from the weights file".into(),
@@ -47,29 +67,43 @@ impl Weights {
             expected.insert(name);
             Ok(tensor)
         };
+        let quantize = |name: &str, tensor: Tensor| -> Result<M, Error> {
+            convert(tensor).map_err(|e| match e {
+                Error::TensorMismatch { reason, .. } => Error::TensorMismatch { name: name.into(), reason },
+                other => other,
+            })
+        };
+        // A matrix: read as f32, converted, and its f32 copy dropped before the next is read.
+        macro_rules! matrix {
+            ($name:expr, $shape:expr) => {{
+                let name: String = $name;
+                let tensor = take_f32(name.clone(), $shape)?;
+                quantize(&name, tensor)?
+            }};
+        }
 
         let hidden = config.hidden_size;
         let q_out = config.heads * config.head_dim;
         let kv_out = config.kv_heads * config.head_dim;
         let inter = config.intermediate_size;
 
-        let embed_tokens = take("model.embed_tokens.weight".into(), &[config.vocab_size, hidden])?;
+        let embed_tokens = matrix!("model.embed_tokens.weight".into(), &[config.vocab_size, hidden]);
         let mut layers = Vec::with_capacity(config.layers);
         for i in 0..config.layers {
             let p = format!("model.layers.{i}");
             layers.push(LayerWeights {
-                attn_norm: take(format!("{p}.input_layernorm.weight"), &[hidden])?,
-                q_proj: take(format!("{p}.self_attn.q_proj.weight"), &[q_out, hidden])?,
-                k_proj: take(format!("{p}.self_attn.k_proj.weight"), &[kv_out, hidden])?,
-                v_proj: take(format!("{p}.self_attn.v_proj.weight"), &[kv_out, hidden])?,
-                o_proj: take(format!("{p}.self_attn.o_proj.weight"), &[hidden, q_out])?,
-                mlp_norm: take(format!("{p}.post_attention_layernorm.weight"), &[hidden])?,
-                gate_proj: take(format!("{p}.mlp.gate_proj.weight"), &[inter, hidden])?,
-                up_proj: take(format!("{p}.mlp.up_proj.weight"), &[inter, hidden])?,
-                down_proj: take(format!("{p}.mlp.down_proj.weight"), &[hidden, inter])?,
+                attn_norm: take_f32(format!("{p}.input_layernorm.weight"), &[hidden])?,
+                q_proj: matrix!(format!("{p}.self_attn.q_proj.weight"), &[q_out, hidden]),
+                k_proj: matrix!(format!("{p}.self_attn.k_proj.weight"), &[kv_out, hidden]),
+                v_proj: matrix!(format!("{p}.self_attn.v_proj.weight"), &[kv_out, hidden]),
+                o_proj: matrix!(format!("{p}.self_attn.o_proj.weight"), &[hidden, q_out]),
+                mlp_norm: take_f32(format!("{p}.post_attention_layernorm.weight"), &[hidden])?,
+                gate_proj: matrix!(format!("{p}.mlp.gate_proj.weight"), &[inter, hidden]),
+                up_proj: matrix!(format!("{p}.mlp.up_proj.weight"), &[inter, hidden]),
+                down_proj: matrix!(format!("{p}.mlp.down_proj.weight"), &[hidden, inter]),
             });
         }
-        let final_norm = take("model.norm.weight".into(), &[hidden])?;
+        let final_norm = take_f32("model.norm.weight".into(), &[hidden])?;
 
         // Tied embeddings: a separate output matrix (`lm_head.weight`) is not
         // part of this model and lands here with any other extra tensor.
@@ -80,7 +114,6 @@ impl Weights {
             });
         }
         Ok(Weights { embed_tokens, layers, final_norm })
-    }
 }
 
 #[cfg(test)]
@@ -195,5 +228,86 @@ mod tests {
         assert_eq!(w.layers[0].gate_proj.shape(), &[1536, 576]);
         assert_eq!(w.layers[29].k_proj.shape(), &[192, 576]);
         assert!(w.embed_tokens.data().iter().all(|x| x.is_finite()));
+    }
+
+    // FR-55, Spec §3: a configuration whose input lengths are all multiples of 32.
+    fn block_config() -> Config {
+        Config { hidden_size: 32, heads: 2, kv_heads: 1, head_dim: 16, intermediate_size: 64, ..tiny_config() }
+    }
+
+    fn block_tensors() -> Vec<(String, Vec<usize>)> {
+        let mut t = vec![("model.embed_tokens.weight".to_string(), vec![5, 32])];
+        for i in 0..2 {
+            let p = format!("model.layers.{i}");
+            for (name, shape) in [
+                ("input_layernorm", vec![32]),
+                ("self_attn.q_proj", vec![32, 32]),
+                ("self_attn.k_proj", vec![16, 32]),
+                ("self_attn.v_proj", vec![16, 32]),
+                ("self_attn.o_proj", vec![32, 32]),
+                ("post_attention_layernorm", vec![32]),
+                ("mlp.gate_proj", vec![64, 32]),
+                ("mlp.up_proj", vec![64, 32]),
+                ("mlp.down_proj", vec![32, 64]),
+            ] {
+                t.push((format!("{p}.{name}.weight"), shape));
+            }
+        }
+        t.push(("model.norm.weight".into(), vec![32]));
+        t
+    }
+
+    fn bind_quantized(tensors: &[(String, Vec<usize>)], config: &Config) -> Result<QWeights, Error> {
+        let file = SafeTensors::open(&temp_file(&f32_image(tensors)))?;
+        QWeights::bind_quantized(&file, config)
+    }
+
+    // FR-55, Spec §3, §5: every matrix binds quantized with its published shape and one scale per
+    // block, and the norms stay f32.
+    #[test]
+    fn quantized_binding_keeps_shapes_and_scales_per_block() {
+        let w = bind_quantized(&block_tensors(), &block_config()).unwrap();
+        assert_eq!(w.embed_tokens.shape(), &[5, 32]);
+        assert_eq!(w.embed_tokens.scales().len(), 5);
+        assert_eq!(w.layers[1].k_proj.shape(), &[16, 32]);
+        assert_eq!(w.layers[0].down_proj.shape(), &[32, 64]);
+        assert_eq!(w.layers[0].down_proj.scales().len(), 32 * 2);
+        assert_eq!(w.layers[0].attn_norm.shape(), &[32]);
+        assert_eq!(w.final_norm.shape(), &[32]);
+    }
+
+    // FR-12, FR-55, Spec §5: a matrix whose input length is not a multiple of 32 is rejected
+    // naming the tensor, and the checks of FR-12 still hold in the int8 format.
+    #[test]
+    fn quantized_binding_rejects_by_name() {
+        let msg = bind_quantized(&tiny_tensors(), &tiny_config()).err().expect("rejection").to_string();
+        assert!(msg.contains("model.embed_tokens.weight") && msg.contains("multiple of 32"), "{msg}");
+
+        let mut t = block_tensors();
+        t.retain(|(n, _)| n != "model.layers.1.mlp.up_proj.weight");
+        let msg = bind_quantized(&t, &block_config()).err().expect("rejection").to_string();
+        assert!(msg.contains("model.layers.1.mlp.up_proj.weight") && msg.contains("missing"), "{msg}");
+
+        let mut t = block_tensors();
+        t.push(("lm_head.weight".into(), vec![5, 32]));
+        let msg = bind_quantized(&t, &block_config()).err().expect("rejection").to_string();
+        assert!(msg.contains("lm_head.weight") && msg.contains("not a tensor"), "{msg}");
+    }
+
+    // FR-55, Spec §5: the real model quantizes, every layer, and a second bind gives identical bytes.
+    #[test]
+    fn the_real_model_binds_quantized_deterministically() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/smollm2-135m");
+        let config = Config::load(&dir).unwrap();
+        let file = SafeTensors::open(&dir.join("model.safetensors")).unwrap();
+        let a = QWeights::bind_quantized(&file, &config).unwrap();
+        let b = QWeights::bind_quantized(&file, &config).unwrap();
+        assert_eq!(a.layers.len(), 30);
+        assert_eq!(a.embed_tokens.shape(), &[49152, 576]);
+        assert_eq!(a.layers[0].gate_proj.shape(), &[1536, 576]);
+        assert_eq!(a.layers[29].down_proj.shape(), &[576, 1536]);
+        assert_eq!(a.embed_tokens, b.embed_tokens);
+        assert_eq!(a.layers[17].gate_proj, b.layers[17].gate_proj);
+        assert_eq!(a.layers[29].down_proj, b.layers[29].down_proj);
     }
 }

@@ -906,17 +906,17 @@ mod tests {
         let mut session = model.session(true);
         let logits = session.step(1).unwrap();
         let capture = session.capture().unwrap().clone();
-        assert_eq!(capture.embedding, model.weights.embed_tokens.row(1), "the embedding row of the token");
+        assert_eq!(capture.embedding, model.weights.f32().embed_tokens.row(1), "the embedding row of the token");
         assert_eq!(capture.layers.len(), 2);
         assert!(capture.layers.iter().all(|l| l.len() == 4));
 
         // The final-norm output is the last layer's output through the final norm,
         // and the logits are the tied embedding table times it.
         let mut norm_out = vec![0f32; 4];
-        rms_norm(&capture.layers[1], model.weights.final_norm.data(), 1e-5, &mut norm_out);
+        rms_norm(&capture.layers[1], model.weights.f32().final_norm.data(), 1e-5, &mut norm_out);
         assert_eq!(capture.final_norm, norm_out);
         let mut again = vec![0f32; 4];
-        matvec(&model.weights.embed_tokens, &capture.final_norm, &mut again);
+        matvec(&model.weights.f32().embed_tokens, &capture.final_norm, &mut again);
         assert_eq!(logits, again);
     }
 

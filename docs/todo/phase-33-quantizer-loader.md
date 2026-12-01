@@ -8,20 +8,20 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 
 ## 33.1
 
-- [ ] See the plan's task 33.1.
+- [x] Done 2026-12-01: see §7 of the plan (task 33.1).
 
 ## 33.2
 
-- [ ] See the plan's task 33.2.
+- [x] Done 2026-12-01: see §7 of the plan (task 33.2).
 
 ## 33.3
 
-- [ ] See the plan's task 33.3.
+- [x] Done 2026-12-01: see §7 of the plan (task 33.3).
 
 ## 33.4
 
-- [ ] See the plan's task 33.4.
+- [x] Done 2026-12-01: see §7 of the plan (task 33.4).
 
 ## 33.5
 
-- [ ] See the plan's task 33.5.
+- [x] Done 2026-12-01: see §7 of the plan (task 33.5).

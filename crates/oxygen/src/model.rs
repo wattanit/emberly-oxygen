@@ -6,19 +6,46 @@ use crate::forward;
 use crate::kv_cache::KvCache;
 use crate::pool::Pool;
 use crate::safetensors::SafeTensors;
-use crate::weights::Weights;
+use crate::weights::{QWeights, Weights};
 use crate::{Config, Error};
 
 /// A loaded model (Spec §3, §5): its configuration and weights, read from the
 /// files as published.
 pub struct Model {
     config: Config,
-    pub(crate) weights: Weights,
+    pub(crate) weights: ModelWeights,
     fault: Option<Fault>,
     pool: Pool,
     /// Whether `prefill` uses the blocked product (FR-46); always true unless a test or the benchmark
     /// asks for the 0.4.1 loop with the `bench-kernels` feature (FR-47's drift check).
     blocked: bool,
+}
+
+/// How the weight matrices are held in memory (FR-55, Spec §5): as the f32 values the
+/// published file widens to, the default, or quantized to int8 at load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeightFormat {
+    #[default]
+    F32,
+    Int8,
+}
+
+/// The weights of a loaded model in one format or the other, never both (Spec §3).
+pub(crate) enum ModelWeights {
+    F32(Weights),
+    Int8(QWeights),
+}
+
+impl ModelWeights {
+    /// The f32 weights, for the paths that exist only for them. Panics for int8 weights
+    /// (an internal invariant: the caller has already matched on the format).
+    #[cfg(test)]
+    pub(crate) fn f32(&self) -> &Weights {
+        match self {
+            ModelWeights::F32(w) => w,
+            ModelWeights::Int8(_) => panic!("the model holds int8 weights"),
+        }
+    }
 }
 
 /// The thread count the release's sweep chose (FR-44, Spec §12): the count with
@@ -73,11 +100,20 @@ impl Model {
     /// `threads - 1` persistent workers are created, and 1 reproduces the
     /// single-threaded engine. 0 is rejected naming `threads`.
     pub fn load_with_threads(model_dir: &Path, threads: usize) -> Result<Model, Error> {
+        Model::load_with_format(model_dir, threads, WeightFormat::F32)
+    }
+
+    /// As [`Model::load_with_threads`], holding the weight matrices in `format` (FR-55). With
+    /// `Int8` each matrix is quantized as it is read (Spec §5) and the load time includes it.
+    pub fn load_with_format(model_dir: &Path, threads: usize, format: WeightFormat) -> Result<Model, Error> {
         let pool = Pool::new(threads)?;
         let start = Instant::now();
         let config = Config::load(model_dir)?;
         let file = SafeTensors::open(&model_dir.join("model.safetensors"))?;
-        let weights = Weights::bind(&file, &config)?;
+        let weights = match format {
+            WeightFormat::F32 => ModelWeights::F32(Weights::bind(&file, &config)?),
+            WeightFormat::Int8 => ModelWeights::Int8(QWeights::bind_quantized(&file, &config)?),
+        };
         let c = &config;
         tracing::info!(
             dir = %model_dir.display(),
@@ -90,6 +126,7 @@ impl Model {
             vocab_size = c.vocab_size,
             context_length = c.context_length,
             threads = pool.threads(),
+            weights = ?format,
             load_ms = %format_args!("{:.3}", start.elapsed().as_secs_f64() * 1000.0),
             "model loaded"
         );
@@ -105,10 +142,40 @@ impl Model {
         &self.config
     }
 
+    /// The format the weight matrices are held in (FR-55).
+    pub fn weight_format(&self) -> WeightFormat {
+        match self.weights {
+            ModelWeights::F32(_) => WeightFormat::F32,
+            ModelWeights::Int8(_) => WeightFormat::Int8,
+        }
+    }
+
+    /// The bytes the weights occupy in memory: four per f32 value, and for int8 matrices one per
+    /// value and four per scale; the norms are f32 in both (FR-59).
+    pub fn weight_bytes(&self) -> usize {
+        fn layer<M>(l: &crate::weights::LayerWeights<M>, matrix: impl Fn(&M) -> usize) -> usize {
+            [&l.q_proj, &l.k_proj, &l.v_proj, &l.o_proj, &l.gate_proj, &l.up_proj, &l.down_proj]
+                .into_iter()
+                .map(&matrix)
+                .sum::<usize>()
+                + 4 * (l.attn_norm.data().len() + l.mlp_norm.data().len())
+        }
+        match &self.weights {
+            ModelWeights::F32(w) => {
+                let f32_matrix = |t: &crate::Tensor| 4 * t.data().len();
+                f32_matrix(&w.embed_tokens) + 4 * w.final_norm.data().len() + w.layers.iter().map(|l| layer(l, f32_matrix)).sum::<usize>()
+            }
+            ModelWeights::Int8(w) => {
+                let q_matrix = |t: &crate::QTensor| t.bytes();
+                q_matrix(&w.embed_tokens) + 4 * w.final_norm.data().len() + w.layers.iter().map(|l| layer(l, q_matrix)).sum::<usize>()
+            }
+        }
+    }
+
     /// A model built from parts already in memory, for tests that need a tiny one.
     #[cfg(test)]
     pub(crate) fn from_parts(config: Config, weights: Weights) -> Model {
-        Model { config, weights, fault: None, pool: Pool::new(1).expect("one thread"), blocked: true }
+        Model { config, weights: ModelWeights::F32(weights), fault: None, pool: Pool::new(1).expect("one thread"), blocked: true }
     }
 
     /// Makes the forward pass deliberately wrong in one known way, so a test can
@@ -133,6 +200,19 @@ impl Model {
         self.blocked = false;
     }
 
+    /// The f32 weights the forward pass runs on. The int8 forward pass is built in the next phase
+    /// of release 0.5.0 (plan 0.5.0, Phase 34): until then an int8 model loads and measures but
+    /// does not run.
+    fn f32_weights(&self) -> Result<&Weights, Error> {
+        match &self.weights {
+            ModelWeights::F32(w) => Ok(w),
+            ModelWeights::Int8(_) => Err(Error::Unsupported {
+                component: "weight format".into(),
+                value: "int8: the forward pass does not run it yet".into(),
+            }),
+        }
+    }
+
     /// Starts an empty sequence. Capture is off unless asked for.
     pub fn session(&self, capture: bool) -> Session<'_> {
         let c = &self.config;
@@ -149,9 +229,10 @@ impl Session<'_> {
     /// A token outside the vocabulary or a full context is rejected and leaves
     /// the session as it was.
     pub fn step(&mut self, token: u32) -> Result<Vec<f32>, Error> {
+        let weights = self.model.f32_weights()?;
         forward::step(
             &self.model.config,
-            &self.model.weights,
+            weights,
             &self.model.pool,
             &mut self.cache,
             token,
@@ -167,9 +248,10 @@ impl Session<'_> {
     /// outside the vocabulary or a prompt longer than the context is rejected
     /// and leaves the session as it was (FR-18, FR-40).
     pub fn prefill(&mut self, tokens: &[u32], logits: Logits) -> Result<Vec<f32>, Error> {
+        let weights = self.model.f32_weights()?;
         forward::prefill(
             &self.model.config,
-            &self.model.weights,
+            weights,
             &self.model.pool,
             &mut self.cache,
             tokens,
@@ -260,5 +342,34 @@ mod tests {
         for threads in [2, 3, 7] {
             assert!(run(threads) == want, "threads {threads} changed a logit");
         }
+    }
+
+    // FR-55, FR-59, Spec §5: an int8 model holds about a quarter of the f32 weights' bytes
+    // (one byte a value and four bytes a block of 32, the norms in f32), reports its format, and the
+    // default format is f32.
+    #[test]
+    fn an_int8_model_holds_about_a_quarter_of_the_f32_bytes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/smollm2-135m");
+        assert_eq!(WeightFormat::default(), WeightFormat::F32);
+        let f32_model = Model::load_with_threads(&dir, 1).unwrap();
+        let int8_model = Model::load_with_format(&dir, 1, WeightFormat::Int8).unwrap();
+        assert_eq!(f32_model.weight_format(), WeightFormat::F32);
+        assert_eq!(int8_model.weight_format(), WeightFormat::Int8);
+        let (f, q) = (f32_model.weight_bytes(), int8_model.weight_bytes());
+        // 134,515,008 parameters: 4 bytes each in f32, 1 + 4/32 in int8 for the matrices.
+        assert!(f > 530_000_000 && f < 545_000_000, "f32 weights: {f} bytes");
+        let ratio = q as f64 / f as f64;
+        assert!((0.28..0.285).contains(&ratio), "int8 weights are {q} bytes, {ratio:.4} of the f32's");
+    }
+
+    // Spec §5: the int8 load is reported in the log with its format, and loading changes nothing else.
+    #[test]
+    fn the_load_event_names_the_weight_format() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/smollm2-135m");
+        let (_, events) = collect(Some(Level::INFO), || Model::load_with_format(&dir, 1, WeightFormat::Int8).unwrap());
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].get("weights"), Some("Int8"));
+        let (_, events) = collect(Some(Level::INFO), || Model::load(&dir).unwrap());
+        assert_eq!(events[0].get("weights"), Some("F32"));
     }
 }
