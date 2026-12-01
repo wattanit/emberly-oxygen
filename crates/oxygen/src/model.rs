@@ -30,6 +30,16 @@ pub enum WeightFormat {
     Int8,
 }
 
+impl WeightFormat {
+    /// The name `--weights` takes and the run statistics print.
+    pub fn name(self) -> &'static str {
+        match self {
+            WeightFormat::F32 => "f32",
+            WeightFormat::Int8 => "int8",
+        }
+    }
+}
+
 /// The weights of a loaded model in one format or the other, never both (Spec §3).
 pub(crate) enum ModelWeights {
     F32(Weights),
@@ -101,6 +111,11 @@ impl Model {
     /// single-threaded engine. 0 is rejected naming `threads`.
     pub fn load_with_threads(model_dir: &Path, threads: usize) -> Result<Model, Error> {
         Model::load_with_format(model_dir, threads, WeightFormat::F32)
+    }
+
+    /// [`Model::load`]'s thread count with the weights held in `format` (FR-55).
+    pub fn load_with_default_threads(model_dir: &Path, format: WeightFormat) -> Result<Model, Error> {
+        Model::load_with_format(model_dir, default_threads(), format)
     }
 
     /// As [`Model::load_with_threads`], holding the weight matrices in `format` (FR-55). With
@@ -200,19 +215,6 @@ impl Model {
         self.blocked = false;
     }
 
-    /// The f32 weights the forward pass runs on. The int8 forward pass is built in the next phase
-    /// of release 0.5.0 (plan 0.5.0, Phase 34): until then an int8 model loads and measures but
-    /// does not run.
-    fn f32_weights(&self) -> Result<&Weights, Error> {
-        match &self.weights {
-            ModelWeights::F32(w) => Ok(w),
-            ModelWeights::Int8(_) => Err(Error::Unsupported {
-                component: "weight format".into(),
-                value: "int8: the forward pass does not run it yet".into(),
-            }),
-        }
-    }
-
     /// Starts an empty sequence. Capture is off unless asked for.
     pub fn session(&self, capture: bool) -> Session<'_> {
         let c = &self.config;
@@ -229,16 +231,11 @@ impl Session<'_> {
     /// A token outside the vocabulary or a full context is rejected and leaves
     /// the session as it was.
     pub fn step(&mut self, token: u32) -> Result<Vec<f32>, Error> {
-        let weights = self.model.f32_weights()?;
-        forward::step(
-            &self.model.config,
-            weights,
-            &self.model.pool,
-            &mut self.cache,
-            token,
-            self.capture.as_mut(),
-            self.model.fault,
-        )
+        let (config, pool, fault) = (&self.model.config, &self.model.pool, self.model.fault);
+        match &self.model.weights {
+            ModelWeights::F32(w) => forward::step(config, w, pool, &mut self.cache, token, self.capture.as_mut(), fault),
+            ModelWeights::Int8(w) => forward::step(config, w, pool, &mut self.cache, token, self.capture.as_mut(), fault),
+        }
     }
 
     /// Processes a whole prompt in one batched pass and returns its logits: the
@@ -248,18 +245,13 @@ impl Session<'_> {
     /// outside the vocabulary or a prompt longer than the context is rejected
     /// and leaves the session as it was (FR-18, FR-40).
     pub fn prefill(&mut self, tokens: &[u32], logits: Logits) -> Result<Vec<f32>, Error> {
-        let weights = self.model.f32_weights()?;
-        forward::prefill(
-            &self.model.config,
-            weights,
-            &self.model.pool,
-            &mut self.cache,
-            tokens,
-            logits,
-            self.capture.as_mut(),
-            self.model.fault,
-            self.model.blocked,
-        )
+        let (config, pool, fault, blocked) =
+            (&self.model.config, &self.model.pool, self.model.fault, self.model.blocked);
+        let capture = self.capture.as_mut();
+        match &self.model.weights {
+            ModelWeights::F32(w) => forward::prefill(config, w, pool, &mut self.cache, tokens, logits, capture, fault, blocked),
+            ModelWeights::Int8(w) => forward::prefill(config, w, pool, &mut self.cache, tokens, logits, capture, fault, blocked),
+        }
     }
 
     /// Capture of the last step; `None` when capture is off.
@@ -371,5 +363,42 @@ mod tests {
         assert_eq!(events[0].get("weights"), Some("Int8"));
         let (_, events) = collect(Some(Level::INFO), || Model::load(&dir).unwrap());
         assert_eq!(events[0].get("weights"), Some("F32"));
+    }
+
+    // FR-57, S-6: in the int8 mode the real model's logits are bit-identical at every thread count,
+    // through `step` and through `prefill`, and the two paths agree exactly with each other, because a
+    // quantized element is one fixed order whatever the number of inputs (Spec §4).
+    #[test]
+    fn the_int8_logits_do_not_depend_on_the_thread_count() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/smollm2-135m");
+        let tokens = [504u32, 3575, 282, 4649, 314, 1056, 30];
+        let run = |threads: usize| {
+            let model = Model::load_with_format(&dir, threads, WeightFormat::Int8).unwrap();
+            let mut stepped = model.session(false);
+            let by_step: Vec<Vec<f32>> = tokens.iter().map(|&t| stepped.step(t).unwrap()).collect();
+            let by_prefill = model.session(false).prefill(&tokens, Logits::All).unwrap();
+            (by_step, by_prefill)
+        };
+        let want = run(1);
+        let flat: Vec<f32> = want.0.iter().flatten().copied().collect();
+        assert!(flat == want.1, "int8 step and prefill differ");
+        for threads in [2, 3, 7, 16] {
+            assert!(run(threads) == want, "threads {threads} changed an int8 logit");
+        }
+    }
+
+    // FR-55: the int8 model runs end to end and stays near the f32 model. A smoke bound, not S-12's
+    // judgement (that is the deviation group's): 12 is the largest error measured on any prompt with
+    // blocks of 32 or whole rows (plan 0.5.0 §7).
+    #[test]
+    fn the_int8_model_runs_and_stays_near_the_f32_model() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/smollm2-135m");
+        let tokens = [504u32, 3575, 282, 4649, 314, 1056, 30];
+        let want = Model::load_with_threads(&dir, 2).unwrap().session(false).prefill(&tokens, Logits::All).unwrap();
+        let got = Model::load_with_format(&dir, 2, WeightFormat::Int8).unwrap().session(false).prefill(&tokens, Logits::All).unwrap();
+        assert_eq!(got.len(), want.len());
+        assert!(got.iter().all(|v| v.is_finite()));
+        let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(worst > 0.0 && worst < 12.0, "largest logit difference {worst}");
     }
 }

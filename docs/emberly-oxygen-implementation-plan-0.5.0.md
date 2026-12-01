@@ -174,6 +174,37 @@ The resident set still holds the mapped file's pages (about 270 MB of bf16 read 
 - **Block size: default 32.** Recorded as a default, not a decision: kept after the measurement of task 32.2 (above); the owner may change it.
 - **Thresholds of S-12: not set** (task 35.3).
 
+### Phase 34 — The int8 products and the forward pass
+
+Commit of this phase; machine and builds as above (release, 12 performance cores). Time per run is the best of 5 through `generate --stats`; the 761-token prompt is a repeated English sentence, and the long-context decode is the second token after it.
+
+**The kernel and the tests.** `crates/oxygen/src/qops.rs` holds `q_dot` (the order of Specification §4 as edited on 2026-12-01: 16 lane accumulators across the blocks, each block's scale applied lane-wise, unfused), `q_matvec`, `q_matmul` and their pooled forms. The scalar definition is written out in the tests and the quantized products equal it exactly (bit for bit) at the model's shapes and nine odd ones, at 1, 2, 3, 4, 7 and 16 threads, on both sides of the hand-over threshold, and at 1, 2, 7, 16 and 17 inputs. Test-first order held this time: the tests were written against `todo!()` stubs and seen failing (5 of 6) before the kernel. Changing the block accumulation to a fused multiply-add makes 3 of the 6 fail, so the tests do see the order. Lengths 31 and 33 cannot be built, since the quantizer only takes whole blocks of 32 and rejects other lengths (Spec §4); the tests cover 32, 64, 96, 192, 576 and 1536 instead. The forward pass is one generic function over a `Matrix` trait (the f32 `Tensor` and the int8 `QTensor`), so the two modes share every other line. In the int8 mode the real model's logits are identical at 1, 2, 3, 7 and 16 threads and the one-token and the batched paths agree exactly with each other (bound 0).
+
+**Speed against f32, same build** (decode, tokens per second after the first):
+
+| Threads | Short context, f32 | int8 | int8 / f32 | Long context, f32 | int8 | int8 / f32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 117.31 | 91.92 | 0.78 | 70.09 | 60.38 | 0.86 |
+| 4 | 167.16 | 164.32 | 0.98 | 115.50 | 118.34 | 1.02 |
+| 8 | 172.70 | 165.82 | 0.96 | 122.56 | 124.06 | 1.01 |
+| 12 | 163.20 | 154.34 | 0.95 | 121.56 | 117.44 | 0.97 |
+
+Decode is at parity at 4 to 12 threads and 14 to 22% slower at one. The kernel-level 1.25 to 1.56× of §7's Phase 32 table does not show in a whole step: attention, the norms and the pool's hand-overs are the same in both modes and the 135M model's f32 weights are not far from what the memory system supplies to 4 or more cores.
+
+**The prompt** (761 tokens, time to first token, seconds):
+
+| Threads | f32 | int8, row-outermost loop | int8, groups of 4 inputs | int8 / f32 |
+| --- | --- | --- | --- | --- |
+| 1 | 3.74 | 7.80 | 6.08 | 1.63 |
+| 4 | 1.11 | 2.39 | — | — |
+| 12 | 0.44 | 1.08 | 0.85 | 1.92 |
+
+The simple loop is 2.1 to 2.3× slower than f32's blocked kernel. The owner chose to build a blocked quantized kernel (task 34.5). What was built: a weight row against a group of 4 inputs, each block converted from int8 once and shared, every input keeping its own accumulators in the order of §4 (so every test above is unchanged). It brings the prompt to 1.6 to 1.9× of f32's. Tried and not kept: groups of 8 and 16 inputs (no gain, 6.3 and 6.4 s at one thread), two weight rows by four inputs per tile (6.3 s, slightly worse), and a fused multiply-add in the block sums (5.5 s, 9% faster, but a different order from §4 and not worth a second change). The remaining cost is the instruction count of the unfused order: about 20 vector operations per block of 32 products per input against the f32 blocked kernel's 8 fused ones. **The prompt in the int8 mode stays about 1.6 to 1.9× slower than f32 at the same thread count; this is a recorded result, to be reported in the release note (FR-59).** Hand-over thresholds: kept at the f32 value, 500,000 multiply-adds, not re-tuned (the end-to-end rows above show no thread-count at which int8 decode falls behind by more than the one-thread cost); re-tuning is left to the benchmark of Phase 36.
+
+**The option.** `--weights <f32|int8>` on `generate` and `chat`, default `f32`; a bad value (`fp16`, `INT8`, `4bit`, empty) is an error exit with code 1 naming the option and the value, before the model is loaded; `--stats` prints a `weights:` line naming the format.
+
+**The guard.** The listing of task 32.3 is byte-identical to the 0.4.4 reference at 1 and 12 threads. `cargo test --no-fail-fast`: 500 passed, 0 failed (489 before, 11 new: 6 in `qops`, 2 in `model`, 3 in the CLI package); no existing test changed.
+
 ## 8. Upstream feedback
 
 Recorded here for the upstream owner; the approved documents are not edited from this plan without the owner's permission. This section is a permanent record.
@@ -185,4 +216,4 @@ Recorded here for the upstream owner; the approved documents are not edited from
 
 ## 9. Open Questions
 
-Open: the block size (task 32.2), the thresholds of S-12 (task 35.3), whether the prompt needs a blocked quantized kernel (task 34.4), the hand-over thresholds (task 34.4). All four are the owner's, from the plan's measurements.
+Open: the block size (task 32.2), the thresholds of S-12 (task 35.3), whether the prompt needs a blocked quantized kernel (task 34.4, settled: built, see §7), the hand-over thresholds (task 34.4, kept at 500,000, see §7). All four are the owner's, from the plan's measurements.

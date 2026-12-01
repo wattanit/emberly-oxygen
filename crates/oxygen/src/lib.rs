@@ -14,6 +14,7 @@ mod kv_cache;
 mod model;
 mod ops;
 mod pool;
+mod qops;
 mod quant;
 mod rng;
 mod sampling;

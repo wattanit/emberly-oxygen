@@ -20,6 +20,8 @@ use crate::ops::{
     add_assign, add_assign_pooled, matmul_blocked_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
     rms_norm_rows_pooled, rope, rope_rows_pooled, silu, silu_pooled, softmax,
 };
+use crate::qops::{q_matmul_pooled, q_matvec_pooled};
+use crate::quant::QTensor;
 use crate::weights::Weights;
 use crate::{Capture, Config, Error, Logits};
 
@@ -37,15 +39,50 @@ fn product(pool: &Pool, blocked: bool, weight: &crate::Tensor, input: &[f32], co
     matmul_blocked_pooled(pool, weight, input, count, output);
 }
 
+/// A weight matrix the forward pass can multiply by: the f32 [`crate::Tensor`] or the int8 [`QTensor`].
+/// The forward pass is written once over this, so the two modes cannot drift apart (FR-56).
+pub(crate) trait Matrix: Send + Sync {
+    /// `output[i]` = row `i` times `input` (one token).
+    fn matvec(&self, pool: &Pool, input: &[f32], output: &mut [f32]);
+    /// `count` inputs against every row, `[count][rows]` (the prompt).
+    fn matmul(&self, pool: &Pool, blocked: bool, input: &[f32], count: usize, output: &mut [f32]);
+    /// Row `i` as f32: the embedding lookup (Spec §4).
+    fn embed_row(&self, i: usize, out: &mut [f32]);
+}
+
+impl Matrix for crate::Tensor {
+    fn matvec(&self, pool: &Pool, input: &[f32], output: &mut [f32]) {
+        matvec_pooled(pool, self, input, output);
+    }
+    fn matmul(&self, pool: &Pool, blocked: bool, input: &[f32], count: usize, output: &mut [f32]) {
+        product(pool, blocked, self, input, count, output);
+    }
+    fn embed_row(&self, i: usize, out: &mut [f32]) {
+        out.copy_from_slice(self.row(i));
+    }
+}
+
+impl Matrix for QTensor {
+    fn matvec(&self, pool: &Pool, input: &[f32], output: &mut [f32]) {
+        q_matvec_pooled(pool, self, input, output);
+    }
+    fn matmul(&self, pool: &Pool, _blocked: bool, input: &[f32], count: usize, output: &mut [f32]) {
+        q_matmul_pooled(pool, self, input, count, output);
+    }
+    fn embed_row(&self, i: usize, out: &mut [f32]) {
+        self.dequantize_row(i, out);
+    }
+}
+
 /// Processes `token` at the next position and returns the logits for it.
 ///
 /// A token outside the vocabulary and a full context are rejected before
 /// anything is touched, so a rejected step leaves the cache and the capture
 /// as they were. With `capture`, the embedding, the raw output of every layer
 /// and the final-norm output are recorded (Spec §7).
-pub(crate) fn step(
+pub(crate) fn step<M: Matrix>(
     config: &Config,
-    weights: &Weights,
+    weights: &Weights<M>,
     pool: &Pool,
     cache: &mut KvCache,
     token: u32,
@@ -67,7 +104,8 @@ pub(crate) fn step(
     let (heads, kv_heads, head_dim) = (config.heads, config.kv_heads, config.head_dim);
 
     // 1. x = the embedding row of the token.
-    let mut x = weights.embed_tokens.row(token as usize).to_vec();
+    let mut x = vec![0f32; hidden];
+    weights.embed_tokens.embed_row(token as usize, &mut x);
     if let Some(c) = capture.as_deref_mut() {
         c.embedding = x.clone();
         c.layers.clear();
@@ -85,9 +123,9 @@ pub(crate) fn step(
         let mut q = vec![0f32; heads * head_dim];
         let mut k = vec![0f32; kv_heads * head_dim];
         let mut v = vec![0f32; kv_heads * head_dim];
-        matvec_pooled(pool, &layer.q_proj, &h, &mut q);
-        matvec_pooled(pool, &layer.k_proj, &h, &mut k);
-        matvec_pooled(pool, &layer.v_proj, &h, &mut v);
+        layer.q_proj.matvec(pool, &h, &mut q);
+        layer.k_proj.matvec(pool, &h, &mut k);
+        layer.v_proj.matvec(pool, &h, &mut v);
         if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
             fault::rope_interleaved(f, &mut q, position, heads, head_dim, theta);
             fault::rope_interleaved(f, &mut k, position, kv_heads, head_dim, theta);
@@ -105,7 +143,7 @@ pub(crate) fn step(
             attention_pooled(pool, &q, cache, index, position + 1, heads, kv_heads, head_dim, &mut attended, ATTENTION_MIN_POSITIONS);
         }
         let mut projected = vec![0f32; hidden];
-        matvec_pooled(pool, &layer.o_proj, &attended, &mut projected);
+        layer.o_proj.matvec(pool, &attended, &mut projected);
         add_assign(&mut x, &projected);
         let after_attention = if stats { norm(&x) } else { 0.0 };
 
@@ -113,12 +151,12 @@ pub(crate) fn step(
         rms_norm(&x, layer.mlp_norm.data(), eps, &mut h);
         let mut gate = vec![0f32; config.intermediate_size];
         let mut up = vec![0f32; config.intermediate_size];
-        matvec_pooled(pool, &layer.gate_proj, &h, &mut gate);
-        matvec_pooled(pool, &layer.up_proj, &h, &mut up);
+        layer.gate_proj.matvec(pool, &h, &mut gate);
+        layer.up_proj.matvec(pool, &h, &mut up);
         silu(&mut gate);
         mul_assign(&mut gate, &up);
         let mut down = vec![0f32; hidden];
-        matvec_pooled(pool, &layer.down_proj, &gate, &mut down);
+        layer.down_proj.matvec(pool, &gate, &mut down);
         add_assign(&mut x, &down);
 
         if stats {
@@ -144,7 +182,7 @@ pub(crate) fn step(
         c.final_norm = h.clone();
     }
     let mut logits = vec![0f32; config.vocab_size];
-    matvec_pooled(pool, &weights.embed_tokens, &h, &mut logits);
+    weights.embed_tokens.matvec(pool, &h, &mut logits);
     fault::perturb_logits(fault, position, &mut logits);
     Ok(logits)
 }
@@ -155,9 +193,9 @@ pub(crate) fn step(
 /// the context are rejected before anything is touched, so a rejected call
 /// leaves the cache and the capture as they were. A cache that already holds
 /// positions is an internal bug: cache reuse is deferred (Spec §2).
-pub(crate) fn prefill(
+pub(crate) fn prefill<M: Matrix>(
     config: &Config,
-    weights: &Weights,
+    weights: &Weights<M>,
     pool: &Pool,
     cache: &mut KvCache,
     tokens: &[u32],
@@ -194,7 +232,9 @@ pub(crate) fn prefill(
     // 1. X = the embedding rows of the tokens, one row per token.
     let mut x = Vec::with_capacity(n * hidden);
     for &token in tokens {
-        x.extend_from_slice(weights.embed_tokens.row(token as usize));
+        let at = x.len();
+        x.resize(at + hidden, 0.0);
+        weights.embed_tokens.embed_row(token as usize, &mut x[at..]);
     }
     if let Some(c) = capture.as_deref_mut() {
         c.embedding = x.clone();
@@ -213,9 +253,9 @@ pub(crate) fn prefill(
         let mut q = vec![0f32; n * q_width];
         let mut k = vec![0f32; n * kv_width];
         let mut v = vec![0f32; n * kv_width];
-        product(pool, blocked, &layer.q_proj, &h, n, &mut q);
-        product(pool, blocked, &layer.k_proj, &h, n, &mut k);
-        product(pool, blocked, &layer.v_proj, &h, n, &mut v);
+        layer.q_proj.matmul(pool, blocked, &h, n, &mut q);
+        layer.k_proj.matmul(pool, blocked, &h, n, &mut k);
+        layer.v_proj.matmul(pool, blocked, &h, n, &mut v);
         // RoPE divides by row through the pool (FR-49); the fault that interleaves it, a
         // negative control, rotates row by row on this thread. The append stays on this thread.
         if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
@@ -247,7 +287,7 @@ pub(crate) fn prefill(
             attention_rows_pooled(pool, &q, cache, index, n, unmasked, heads, kv_heads, head_dim, &mut attended);
         }
         let mut projected = vec![0f32; n * hidden];
-        product(pool, blocked, &layer.o_proj, &attended, n, &mut projected);
+        layer.o_proj.matmul(pool, blocked, &attended, n, &mut projected);
         add_assign_pooled(pool, &mut x, &projected);
         let last_row = n * hidden - hidden..;
         let after_attention = if stats { norm(&x[last_row.clone()]) } else { 0.0 };
@@ -256,12 +296,12 @@ pub(crate) fn prefill(
         rms_norm_rows_pooled(pool, &x, hidden, layer.mlp_norm.data(), eps, &mut h);
         let mut gate = vec![0f32; n * config.intermediate_size];
         let mut up = vec![0f32; n * config.intermediate_size];
-        product(pool, blocked, &layer.gate_proj, &h, n, &mut gate);
-        product(pool, blocked, &layer.up_proj, &h, n, &mut up);
+        layer.gate_proj.matmul(pool, blocked, &h, n, &mut gate);
+        layer.up_proj.matmul(pool, blocked, &h, n, &mut up);
         silu_pooled(pool, &mut gate);
         mul_assign_pooled(pool, &mut gate, &up);
         let mut down = vec![0f32; n * hidden];
-        product(pool, blocked, &layer.down_proj, &gate, n, &mut down);
+        layer.down_proj.matmul(pool, blocked, &gate, n, &mut down);
         add_assign_pooled(pool, &mut x, &down);
 
         if stats {
@@ -295,9 +335,9 @@ pub(crate) fn prefill(
     let vocab = config.vocab_size;
     let mut out = vec![0f32; rows * vocab];
     if logits == Logits::All {
-        product(pool, blocked, &weights.embed_tokens, &normed, rows, &mut out);
+        weights.embed_tokens.matmul(pool, blocked, &normed, rows, &mut out);
     } else {
-        matvec_pooled(pool, &weights.embed_tokens, &normed, &mut out);
+        weights.embed_tokens.matvec(pool, &normed, &mut out);
     }
     for (r, row) in out.chunks_exact_mut(vocab).enumerate() {
         fault::perturb_logits(fault, first + r, row);

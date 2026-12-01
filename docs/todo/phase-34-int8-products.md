@@ -8,28 +8,28 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 
 ## 34.1
 
-- [ ] See the plan's task 34.1.
+- [x] See the plan's task 34.1.
 
 ## 34.2
 
-- [ ] See the plan's task 34.2.
+- [x] See the plan's task 34.2.
 
 ## 34.3
 
-- [ ] See the plan's task 34.3.
+- [x] See the plan's task 34.3.
 
 ## 34.4
 
-- [ ] See the plan's task 34.4.
+- [x] See the plan's task 34.4.
 
 ## 34.5
 
-- [ ] See the plan's task 34.5.
+- [x] See the plan's task 34.5.
 
 ## 34.6
 
-- [ ] See the plan's task 34.6 (the `--weights` option).
+- [x] See the plan's task 34.6 (the `--weights` option).
 
 ## 34.7
 
-- [ ] See the plan's task 34.7 (the guard and the full gate; the CLI option is 34.6).
+- [x] See the plan's task 34.7 (the guard and the full gate; the CLI option is 34.6).
