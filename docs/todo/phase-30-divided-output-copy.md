@@ -10,8 +10,8 @@ Dependencies: none new. Out of scope: any change to the arithmetic or the tile, 
 
 ## 30.1 Tests for the divided steps (FR-52, FR-43)
 
-- [ ] `run_parts` returns each range's result in order and `run` equals its concatenation; the pooled blocked product with the divided copy equal bit for bit to the single-threaded one at counts 1, 2, 3, 4, 7, 16, at input counts 1, 15, 16, 17, 31, 32, 33, 67, 128, 644, at the model's widths, at odd row counts, with fewer tile groups than threads, with every output element written, on both sides of the threshold.
-- [ ] Each seen failing against a stub; a dropped range fails each.
+- [x] `run_parts` returns each range's result in order and `run` equals its concatenation; the pooled blocked product with the divided copy equal bit for bit to the single-threaded one at counts 1, 2, 3, 4, 7, 16, at input counts 1, 15, 16, 17, 31, 32, 33, 67, 128, 644, at the model's widths, at odd row counts, with fewer tile groups than threads, with every output element written, on both sides of the threshold.
+- [x] Each seen failing against a stub; a dropped range fails each.
 
 ## 30.2 The threshold and the way the blocks are placed (FR-52)
 
@@ -19,12 +19,12 @@ Dependencies: none new. Out of scope: any change to the arithmetic or the tile, 
 
 ## 30.3 The pool's `run_parts` (FR-52)
 
-- [ ] `run_parts`, with `run` written on it and the dropped-range control acting in it. The packing stays serial (measured); nothing to build.
+- [x] `run_parts`, with `run` written on it and the dropped-range control acting in it. The packing stays serial (measured); nothing to build.
 
 ## 30.4 The output copy (FR-52)
 
-- [ ] Worker-local transposition, the blocks handed back unjoined, from 98,304 output values.
+- [x] Worker-local transposition, the blocks handed back unjoined, from 98,304 output values.
 
 ## 30.5 The gate (FR-53, S-1 to S-6)
 
-- [ ] The guard of 29.3 equal at 1 and at the default count; S-1 to S-4 and S-11 unchanged; five faults fail the harness; `cargo test --no-fail-fast`, whole summary read; harness table in §5.
+- [x] The guard of 29.3 equal at 1 and at the default count; S-1 to S-4 and S-11 unchanged; five faults fail the harness; `cargo test --no-fail-fast`, whole summary read; harness table in §5.

@@ -132,6 +132,8 @@ Summed over the 210 products of a prompt (the four shapes, 30 layers) at 12 thre
 
 **The choice (the owner delegated it, 2026-12-01: the better balance of performance and complexity): variant 2**, the pool handing back the blocks unjoined: 2% to 3% of a prompt more than variant 1 for about twenty lines in the pool, with the packing left serial. Task 30.2's record is this section; the choice is binding once the owner approves the documents (task 29.2).
 
+**The gate (tasks 30.1 to 30.5, 2026-12-01).** The pool gained `parts_of` and `run_parts` (`run` is now `run_parts` and the concatenation, and the dropped-range control acts in `run_parts`); the blocked product divides its copy from 98,304 output values (`MIN_DIVIDED_COPY_OUTPUTS`): each worker returns its rows transposed into `[input][row-in-range]`, the blocks come back unjoined, and the caller copies the runs into place. Tests were written first and seen failing against stubs (five of the six new ones, and the real-model thread-count test, which the stub also broke); a dropped range makes the divided copy and `run_parts` differ. The guard listing of the new tree equals 0.4.3's, line for line, at 1 and at 12 threads. `cargo test --no-fail-fast`: **475 passed, 0 failed** (469 at 0.4.3; six tests new, none changed). The harness table is 0.4.3's to the digit (worst logit error 2.717e-4, worst relative intermediate error 7.98e-6, every category passing), and the faults still fail it (`negative_controls`: 11 passed).
+
 Filled in as the phases land.
 
 ## 6. Upstream feedback

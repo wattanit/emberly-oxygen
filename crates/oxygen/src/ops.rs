@@ -334,7 +334,25 @@ pub(crate) fn matmul_blocked_pooled(pool: &Pool, weight: &Tensor, input: &[f32],
 }
 
 pub(crate) fn matmul_blocked_pooled_min(pool: &Pool, weight: &Tensor, input: &[f32], count: usize, output: &mut [f32], min_madds: usize) {
-    matmul_blocked_threaded(pool, weight, input, count, output, min_madds);
+    matmul_blocked_pooled_copy_min(pool, weight, input, count, output, min_madds, MIN_DIVIDED_COPY_OUTPUTS);
+}
+
+/// Output values (rows × inputs) from which a divided product also divides the copy of its results into
+/// the `[input][row]` layout (FR-52, Spec §4, §19). From the measurement of plan 0.4.4 §5 (task 30.2): the
+/// smallest size on the grid from which the divided copy was faster at 4, 8 and 12 threads in every cell
+/// (at least 8% faster). Initial; tune with use.
+pub(crate) const MIN_DIVIDED_COPY_OUTPUTS: usize = 98_304;
+
+pub(crate) fn matmul_blocked_pooled_copy_min(
+    pool: &Pool,
+    weight: &Tensor,
+    input: &[f32],
+    count: usize,
+    output: &mut [f32],
+    min_madds: usize,
+    min_outputs: usize,
+) {
+    matmul_blocked_threaded(pool, weight, input, count, output, min_madds, min_outputs);
     // The negative control (Spec §17): the inputs outside the whole panels are left unwritten.
     #[cfg(feature = "negative-controls")]
     if pool.tiles_unfinished() {
@@ -345,7 +363,7 @@ pub(crate) fn matmul_blocked_pooled_min(pool: &Pool, weight: &Tensor, input: &[f
     }
 }
 
-fn matmul_blocked_threaded(pool: &Pool, weight: &Tensor, input: &[f32], count: usize, output: &mut [f32], min_madds: usize) {
+fn matmul_blocked_threaded(pool: &Pool, weight: &Tensor, input: &[f32], count: usize, output: &mut [f32], min_madds: usize, min_outputs: usize) {
     let (rows, cols) = blocked_shape(weight, input, count, output);
     if !threads_pay(rows, cols, count, pool.threads(), min_madds) {
         return matmul_blocked(weight, input, count, output);
@@ -354,6 +372,32 @@ fn matmul_blocked_threaded(pool: &Pool, weight: &Tensor, input: &[f32], count: u
     // the last row; the packed input is made once and shared with the workers.
     let groups = rows.div_ceil(TILE_ROWS);
     let (weight, input, packed) = (weight.clone(), Arc::new(input.to_vec()), Arc::new(pack_inputs(input, count, cols)));
+    if rows * count >= min_outputs {
+        // The divided copy (FR-52): each worker transposes the block of rows it computed into
+        // `[input][row-in-range]`, the pool hands the blocks back unjoined, and the caller copies
+        // each block's runs into the output layout, so no strided pass runs over the whole product.
+        let job: Job = Arc::new(move |range| {
+            let (first, end) = (range.start * TILE_ROWS, (range.end * TILE_ROWS).min(rows));
+            let by_row = blocked_rows(&weight, first..end, &packed, &input, count);
+            let width = end - first;
+            let mut block = vec![0f32; width * count];
+            for t in 0..count {
+                for i in 0..width {
+                    block[t * width + i] = by_row[i * count + t];
+                }
+            }
+            block
+        });
+        let parts = pool.run_parts(groups, &job);
+        for (range, block) in pool.parts_of(groups).iter().zip(&parts) {
+            let (first, end) = (range.start * TILE_ROWS, (range.end * TILE_ROWS).min(rows));
+            let width = end - first;
+            for t in 0..count {
+                output[t * rows + first..t * rows + end].copy_from_slice(&block[t * width..(t + 1) * width]);
+            }
+        }
+        return;
+    }
     let job: Job = Arc::new(move |range| {
         blocked_rows(&weight, range.start * TILE_ROWS..(range.end * TILE_ROWS).min(rows), &packed, &input, count)
     });
@@ -1363,5 +1407,69 @@ mod tests {
         add_assign(&mut want, &b);
         add_assign_pooled_min(&pool, &mut got, &b, 0);
         assert_ne!(got, want, "add");
+    }
+
+    // FR-52, FR-53, FR-43, Spec §4: the divided copy leaves the product equal to the single-threaded blocked
+    // one bit for bit at every count, at shapes and input counts that are not multiples of the tile, the
+    // panel or the thread count, with fewer tile groups than threads, with every element written (the output
+    // starts as NaN), on both sides of the copy's threshold.
+    #[test]
+    fn divided_copy_equals_the_single_threaded_blocked_product_exactly() {
+        for threads in [1, 2, 3, 4, 7, 16] {
+            let pool = Pool::new(threads).unwrap();
+            for (i, &(rows, cols)) in BLOCKED_SHAPES.iter().enumerate() {
+                for count in [1, 15, 16, 17, 31, 32, 33, 67, 128] {
+                    let w = weight(rows, cols, 1300 + i as u64);
+                    let x = random(1350 + i as u64, count * cols);
+                    let mut want = vec![0f32; count * rows];
+                    matmul_blocked(&w, &x, count, &mut want);
+                    for min_outputs in [0, MIN_DIVIDED_COPY_OUTPUTS, usize::MAX] {
+                        let mut got = vec![f32::NAN; count * rows];
+                        matmul_blocked_pooled_copy_min(&pool, &w, &x, count, &mut got, 0, min_outputs);
+                        assert_eq!(got, want, "threads {threads} shape {rows}x{cols} count {count} min_outputs {min_outputs}");
+                    }
+                    let mut got = vec![f32::NAN; count * rows];
+                    matmul_blocked_pooled(&pool, &w, &x, count, &mut got);
+                    assert_eq!(got, want, "threads {threads} shape {rows}x{cols} count {count} at the defaults");
+                }
+            }
+        }
+    }
+
+    // FR-52, FR-43: the divided copy at the model's own shapes and prompt lengths.
+    #[test]
+    fn divided_copy_at_the_models_shapes_and_prompt_lengths() {
+        for threads in [2, 7, 12] {
+            let pool = Pool::new(threads).unwrap();
+            for &(rows, cols) in &[(192usize, 576usize), (576, 576), (1536, 576), (576, 1536)] {
+                for count in [67, 128, 644] {
+                    let w = weight(rows, cols, 1400);
+                    let x = random(1401, count * cols);
+                    let mut want = vec![0f32; count * rows];
+                    matmul_blocked(&w, &x, count, &mut want);
+                    let mut got = vec![f32::NAN; count * rows];
+                    matmul_blocked_pooled_copy_min(&pool, &w, &x, count, &mut got, 0, 0);
+                    assert_eq!(got, want, "threads {threads} shape {rows}x{cols} count {count}");
+                }
+            }
+        }
+    }
+
+    // FR-52, HC-4: the comparison can fail. With the last worker's block lost (the pool's `SkippedRows`),
+    // the divided copy differs from the single-threaded product, as the plain path did.
+    #[cfg(feature = "negative-controls")]
+    #[test]
+    fn a_dropped_range_makes_the_divided_copy_differ() {
+        let pool = Pool::new(4).unwrap();
+        pool.skip_last_range();
+        let (rows, cols, count) = (576, 576, 67);
+        let w = weight(rows, cols, 1500);
+        let x = random(1501, count * cols);
+        let mut want = vec![0f32; count * rows];
+        matmul_blocked(&w, &x, count, &mut want);
+        let mut got = vec![f32::NAN; count * rows];
+        matmul_blocked_pooled_copy_min(&pool, &w, &x, count, &mut got, 0, 0);
+        assert_ne!(got, want);
+        assert!(got.iter().any(|v| v.is_nan()) || got.iter().zip(&want).any(|(a, b)| a != b));
     }
 }
