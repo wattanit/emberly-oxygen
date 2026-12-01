@@ -201,6 +201,17 @@ Decode is at parity at 4 to 12 threads and 14 to 22% slower at one. The kernel-l
 
 The simple loop is 2.1 to 2.3× slower than f32's blocked kernel. The owner chose to build a blocked quantized kernel (task 34.5). What was built: a weight row against a group of 4 inputs, each block converted from int8 once and shared, every input keeping its own accumulators in the order of §4 (so every test above is unchanged). It brings the prompt to 1.6 to 1.9× of f32's. Tried and not kept: groups of 8 and 16 inputs (no gain, 6.3 and 6.4 s at one thread), two weight rows by four inputs per tile (6.3 s, slightly worse), and a fused multiply-add in the block sums (5.5 s, 9% faster, but a different order from §4 and not worth a second change). The remaining cost is the instruction count of the unfused order: about 20 vector operations per block of 32 products per input against the f32 blocked kernel's 8 fused ones. **The prompt in the int8 mode stays about 1.6 to 1.9× slower than f32 at the same thread count; this is a recorded result, to be reported in the release note (FR-59).** Hand-over thresholds: kept at the f32 value, 500,000 multiply-adds, not re-tuned (the end-to-end rows above show no thread-count at which int8 decode falls behind by more than the one-thread cost); re-tuning is left to the benchmark of Phase 36.
 
+**The 1.7B model** (`smollm2-1.7b-instruct`, hidden 2048, 24 layers; measured on the owner's request on 2026-12-01 with the Phase 34 build, best of 3, `generate --stats`, 32 new tokens from an 11-token prompt, and a 761-token prompt for the time to first token; scratch script `/tmp/bench17.sh`). The 135M model's decode was at parity; here, where the weights are 6.9 GB in f32, the memory system is the limit and int8 wins at 8 and 12 threads.
+
+| Threads | Decode f32 (tokens/s) | Decode int8 | int8 / f32 | Prompt f32 (s) | Prompt int8 (s) | int8 / f32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 10.64 | 7.93 | 0.75 | 34.49 | 69.08 | 2.00× slower |
+| 4 | 32.39 | 28.22 | 0.87 | 10.27 | 20.36 | 1.98× slower |
+| 8 | 29.77 | 46.72 | 1.57 | 5.35 | 12.38 | 2.32× slower |
+| 12 | 34.58 | 57.24 | 1.66 | 4.01 | 9.60 | 2.39× slower |
+
+Memory and load: peak footprint 6.90 GB in f32 against 2.45 GB in int8 (−65%); load 0.52 s against 3.6 s. So on the larger model int8 is the faster decoder at 8 or more threads and a third of the memory, and the prompt is about 2 to 2.4× slower. Deviation on this model has not been measured (the oracle fixtures are for the 135M model); that is a gap to state in the release note.
+
 **The option.** `--weights <f32|int8>` on `generate` and `chat`, default `f32`; a bad value (`fp16`, `INT8`, `4bit`, empty) is an error exit with code 1 naming the option and the value, before the model is loaded; `--stats` prints a `weights:` line naming the format.
 
 **The guard.** The listing of task 32.3 is byte-identical to the 0.4.4 reference at 1 and 12 threads. `cargo test --no-fail-fast`: 500 passed, 0 failed (489 before, 11 new: 6 in `qops`, 2 in `model`, 3 in the CLI package); no existing test changed.
