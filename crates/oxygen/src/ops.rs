@@ -451,6 +451,135 @@ pub(crate) fn rope(x: &mut [f32], position: usize, heads: usize, head_dim: usize
     }
 }
 
+/// Elements (rows × width, or run length) below which each divided small operation of the
+/// batched pass stays on the calling thread (FR-49, Spec §4, §19). From the measurements of
+/// plan 0.4.3 §5 (task 27.2): the smallest size, on the grid of prompt lengths, from which the
+/// divided form was at least 10% faster than the plain one at 4, 8 and 12 threads and at every
+/// larger size measured. Initial; tune with use.
+///
+/// Normalization: 147,456 values, 256 rows of 576.
+pub(crate) const MIN_NORM_ELEMENTS: usize = 147_456;
+/// RoPE: 370,944 values, 644 rows of the query's 576. The key's 192 values a row pay from 49,152
+/// but the query's do not pay below this, and the two are called together.
+pub(crate) const MIN_ROPE_ELEMENTS: usize = 370_944;
+/// SiLU: 49,152 values, 32 rows of 1,536.
+pub(crate) const MIN_SILU_ELEMENTS: usize = 49_152;
+/// The elementwise multiply and the residual add never repaid a hand-over at any size measured
+/// (up to 989,184 values): the work is one operation per value and the pool's owned vectors cost
+/// a copy in and out of every operand. They stay on the calling thread, a negative result (FR-49).
+pub(crate) const MIN_MUL_ELEMENTS: usize = usize::MAX;
+pub(crate) const MIN_ADD_ELEMENTS: usize = usize::MAX;
+
+/// Whether an operation of this many output elements is divided among the pool's threads.
+pub(crate) fn elements_pay(elements: usize, threads: usize, min_elements: usize) -> bool {
+    threads > 1 && elements >= min_elements
+}
+
+/// [`rms_norm`] of every row of `x` (rows of `width` values), the rows divided among the pool's threads (FR-49).
+/// A worker takes whole rows and calls [`rms_norm`] on each, so a row's sum of squares is one sum in index
+/// order taken by one thread, and the result equals the plain loop over rows at every thread count.
+pub(crate) fn rms_norm_rows_pooled(pool: &Pool, x: &[f32], width: usize, weight: &[f32], eps: f32, out: &mut [f32]) {
+    rms_norm_rows_pooled_min(pool, x, width, weight, eps, out, MIN_NORM_ELEMENTS);
+}
+
+pub(crate) fn rms_norm_rows_pooled_min(pool: &Pool, x: &[f32], width: usize, weight: &[f32], eps: f32, out: &mut [f32], min_elements: usize) {
+    assert!(width > 0 && x.len() % width == 0, "x must hold whole rows of {width} values");
+    assert_eq!(weight.len(), width, "weight length must equal the row width");
+    assert_eq!(out.len(), x.len(), "output length must equal the input's");
+    let rows = x.len() / width;
+    if !elements_pay(x.len(), pool.threads(), min_elements) {
+        for (xr, or) in x.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
+            rms_norm(xr, weight, eps, or);
+        }
+        return;
+    }
+    let (x, weight) = (Arc::new(x.to_vec()), Arc::new(weight.to_vec()));
+    let job: Job = Arc::new(move |range| {
+        let mut part = vec![0f32; range.len() * width];
+        for (r, or) in range.zip(part.chunks_exact_mut(width)) {
+            rms_norm(&x[r * width..(r + 1) * width], &weight, eps, or);
+        }
+        part
+    });
+    out.copy_from_slice(&pool.run(rows, &job));
+}
+
+/// [`rope`] of every row of `x` (`heads` heads of `head_dim` values), row `t` at position `t`, the rows
+/// divided among the pool's threads (FR-49). Each row is rotated by [`rope`] itself, so a row's values do
+/// not depend on which thread took it.
+pub(crate) fn rope_rows_pooled(pool: &Pool, x: &mut [f32], heads: usize, head_dim: usize, theta: f32) {
+    rope_rows_pooled_min(pool, x, heads, head_dim, theta, MIN_ROPE_ELEMENTS);
+}
+
+pub(crate) fn rope_rows_pooled_min(pool: &Pool, x: &mut [f32], heads: usize, head_dim: usize, theta: f32, min_elements: usize) {
+    let width = heads * head_dim;
+    assert!(width > 0 && x.len() % width == 0, "x must hold whole rows of {width} values");
+    let rows = x.len() / width;
+    if !elements_pay(x.len(), pool.threads(), min_elements) {
+        for (t, row) in x.chunks_exact_mut(width).enumerate() {
+            rope(row, t, heads, head_dim, theta);
+        }
+        return;
+    }
+    let source = Arc::new(x.to_vec());
+    let job: Job = Arc::new(move |range| {
+        let mut part = source[range.start * width..range.end * width].to_vec();
+        for (t, row) in range.zip(part.chunks_exact_mut(width)) {
+            rope(row, t, heads, head_dim, theta);
+        }
+        part
+    });
+    x.copy_from_slice(&pool.run(rows, &job));
+}
+
+/// [`silu`] with runs of elements divided among the pool's threads (FR-49).
+pub(crate) fn silu_pooled(pool: &Pool, x: &mut [f32]) {
+    silu_pooled_min(pool, x, MIN_SILU_ELEMENTS);
+}
+
+pub(crate) fn silu_pooled_min(pool: &Pool, x: &mut [f32], min_elements: usize) {
+    if !elements_pay(x.len(), pool.threads(), min_elements) {
+        return silu(x);
+    }
+    let n = x.len();
+    let source = Arc::new(x.to_vec());
+    // The expression is [`silu`]'s own, element by element.
+    let job: Job = Arc::new(move |range| source[range].iter().map(|&v| v / (1.0 + (-v).exp())).collect());
+    x.copy_from_slice(&pool.run(n, &job));
+}
+
+/// [`mul_assign`] with runs of elements divided among the pool's threads (FR-49).
+pub(crate) fn mul_assign_pooled(pool: &Pool, a: &mut [f32], b: &[f32]) {
+    mul_assign_pooled_min(pool, a, b, MIN_MUL_ELEMENTS);
+}
+
+pub(crate) fn mul_assign_pooled_min(pool: &Pool, a: &mut [f32], b: &[f32], min_elements: usize) {
+    assert_eq!(a.len(), b.len(), "operands must have equal lengths");
+    if !elements_pay(a.len(), pool.threads(), min_elements) {
+        return mul_assign(a, b);
+    }
+    let n = a.len();
+    let (left, right) = (Arc::new(a.to_vec()), Arc::new(b.to_vec()));
+    let job: Job = Arc::new(move |range| left[range.clone()].iter().zip(&right[range]).map(|(x, y)| x * y).collect());
+    a.copy_from_slice(&pool.run(n, &job));
+}
+
+/// [`add_assign`] with runs of elements divided among the pool's threads (FR-49).
+pub(crate) fn add_assign_pooled(pool: &Pool, a: &mut [f32], b: &[f32]) {
+    add_assign_pooled_min(pool, a, b, MIN_ADD_ELEMENTS);
+}
+
+pub(crate) fn add_assign_pooled_min(pool: &Pool, a: &mut [f32], b: &[f32], min_elements: usize) {
+    assert_eq!(a.len(), b.len(), "operands must have equal lengths");
+    if !elements_pay(a.len(), pool.threads(), min_elements) {
+        return add_assign(a, b);
+    }
+    let n = a.len();
+    let (left, right) = (Arc::new(a.to_vec()), Arc::new(b.to_vec()));
+    let job: Job = Arc::new(move |range| left[range.clone()].iter().zip(&right[range]).map(|(x, y)| x + y).collect());
+    a.copy_from_slice(&pool.run(n, &job));
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -1065,5 +1194,174 @@ mod tests {
                 }
             }
         }
+    }
+
+    // FR-49, FR-43, FR-50: each divided small operation equals its plain form bit for bit, at every
+    // thread count, at the sweep's row counts and the model's widths, with fewer rows than threads
+    // and with one row, on both sides of the threshold.
+    const COUNTS: [usize; 6] = [1, 2, 3, 4, 7, 16];
+    const ROW_COUNTS: [usize; 9] = [1, 2, 3, 5, 32, 67, 128, 512, 644];
+    const WIDTHS: [usize; 3] = [192, 576, 1536];
+
+    #[test]
+    fn rms_norm_by_row_equals_the_plain_rows_exactly() {
+        for threads in COUNTS {
+            let pool = Pool::new(threads).unwrap();
+            for &width in &WIDTHS {
+                let w = random(width as u64, width);
+                for &rows in &ROW_COUNTS {
+                    let x = random(1000 + rows as u64, rows * width);
+                    let mut want = vec![0f32; rows * width];
+                    for (xr, or) in x.chunks_exact(width).zip(want.chunks_exact_mut(width)) {
+                        rms_norm(xr, &w, 1e-5, or);
+                    }
+                    for min in [0, MIN_NORM_ELEMENTS, usize::MAX] {
+                        let mut got = vec![f32::NAN; rows * width];
+                        rms_norm_rows_pooled_min(&pool, &x, width, &w, 1e-5, &mut got, min);
+                        assert_eq!(got, want, "threads {threads} rows {rows} width {width} min {min}");
+                    }
+                    let mut got = vec![f32::NAN; rows * width];
+                    rms_norm_rows_pooled(&pool, &x, width, &w, 1e-5, &mut got);
+                    assert_eq!(got, want, "threads {threads} rows {rows} width {width} at the default threshold");
+                }
+            }
+        }
+    }
+
+    // The three shapes of RoPE in the model: 9 query heads and 3 key-value heads of 64, and a small odd one.
+    const ROPE_SHAPES: [(usize, usize); 3] = [(9, 64), (3, 64), (2, 4)];
+
+    #[test]
+    fn rope_by_row_equals_the_plain_rows_exactly() {
+        for threads in COUNTS {
+            let pool = Pool::new(threads).unwrap();
+            for &(heads, head_dim) in &ROPE_SHAPES {
+                let width = heads * head_dim;
+                for &rows in &ROW_COUNTS {
+                    let x = random(2000 + rows as u64, rows * width);
+                    let mut want = x.clone();
+                    for (t, row) in want.chunks_exact_mut(width).enumerate() {
+                        rope(row, t, heads, head_dim, 130_000.0);
+                    }
+                    for min in [0, MIN_ROPE_ELEMENTS, usize::MAX] {
+                        let mut got = x.clone();
+                        rope_rows_pooled_min(&pool, &mut got, heads, head_dim, 130_000.0, min);
+                        assert_eq!(got, want, "threads {threads} rows {rows} heads {heads} min {min}");
+                    }
+                    let mut got = x.clone();
+                    rope_rows_pooled(&pool, &mut got, heads, head_dim, 130_000.0);
+                    assert_eq!(got, want, "threads {threads} rows {rows} heads {heads} at the default threshold");
+                }
+            }
+        }
+    }
+
+    /// Element counts: the prompt's rows times a width, plus lengths that divide by nothing.
+    fn element_counts() -> Vec<usize> {
+        let mut counts = vec![1, 2, 3, 7, 15, 100, 4097];
+        counts.extend(ROW_COUNTS.iter().flat_map(|&rows| WIDTHS.iter().map(move |&w| rows * w)));
+        counts
+    }
+
+    #[test]
+    fn silu_by_run_equals_plain_silu_exactly() {
+        for threads in COUNTS {
+            let pool = Pool::new(threads).unwrap();
+            for n in element_counts() {
+                // Values over a wide range, including large negatives where exp overflows.
+                let x: Vec<f32> = random(3000 + n as u64, n).iter().map(|v| v * 120.0).collect();
+                let mut want = x.clone();
+                silu(&mut want);
+                for min in [0, MIN_SILU_ELEMENTS, usize::MAX] {
+                    let mut got = x.clone();
+                    silu_pooled_min(&pool, &mut got, min);
+                    assert_eq!(got, want, "threads {threads} elements {n} min {min}");
+                }
+                let mut got = x.clone();
+                silu_pooled(&pool, &mut got);
+                assert_eq!(got, want, "threads {threads} elements {n} at the default threshold");
+            }
+        }
+    }
+
+    #[test]
+    fn multiply_and_add_by_run_equal_the_plain_operations_exactly() {
+        for threads in COUNTS {
+            let pool = Pool::new(threads).unwrap();
+            for n in element_counts() {
+                let (a, b) = (random(4000 + n as u64, n), random(5000 + n as u64, n));
+                let (mut mul_want, mut add_want) = (a.clone(), a.clone());
+                mul_assign(&mut mul_want, &b);
+                add_assign(&mut add_want, &b);
+                for min in [0, MIN_MUL_ELEMENTS, MIN_ADD_ELEMENTS, usize::MAX] {
+                    let (mut mul_got, mut add_got) = (a.clone(), a.clone());
+                    mul_assign_pooled_min(&pool, &mut mul_got, &b, min);
+                    add_assign_pooled_min(&pool, &mut add_got, &b, min);
+                    assert_eq!(mul_got, mul_want, "multiply: threads {threads} elements {n} min {min}");
+                    assert_eq!(add_got, add_want, "add: threads {threads} elements {n} min {min}");
+                }
+                let (mut mul_got, mut add_got) = (a.clone(), a.clone());
+                mul_assign_pooled(&pool, &mut mul_got, &b);
+                add_assign_pooled(&pool, &mut add_got, &b);
+                assert_eq!(mul_got, mul_want, "multiply: threads {threads} elements {n} at the default threshold");
+                assert_eq!(add_got, add_want, "add: threads {threads} elements {n} at the default threshold");
+            }
+        }
+    }
+
+    // FR-49, Spec §17: a single thread, or work under the threshold, stays on the calling thread.
+    #[test]
+    fn small_work_and_one_thread_stay_on_the_calling_thread() {
+        assert!(!elements_pay(1_000_000, 1, 0), "one thread never hands over");
+        assert!(!elements_pay(99, 4, 100), "under the threshold stays");
+        assert!(elements_pay(100, 4, 100), "at the threshold is divided");
+        assert!(elements_pay(1, 2, 0));
+    }
+
+    // FR-49, FR-43, HC-4: the comparisons can fail. With the last worker's range lost (the pool's own
+    // `SkippedRows` control), every divided operation differs from its plain form, so none passes
+    // only because the pool was not used.
+    #[cfg(feature = "negative-controls")]
+    #[test]
+    fn a_dropped_range_makes_every_divided_operation_differ() {
+        let pool = Pool::new(4).unwrap();
+        pool.skip_last_range();
+        let (rows, width) = (67, 576);
+        let x = random(6000, rows * width);
+        let w = random(6001, width);
+
+        let mut want = vec![0f32; rows * width];
+        for (xr, or) in x.chunks_exact(width).zip(want.chunks_exact_mut(width)) {
+            rms_norm(xr, &w, 1e-5, or);
+        }
+        let mut got = vec![f32::NAN; rows * width];
+        rms_norm_rows_pooled_min(&pool, &x, width, &w, 1e-5, &mut got, 0);
+        assert_ne!(got, want, "normalization");
+
+        let (heads, head_dim) = (9, 64);
+        let mut want = x.clone();
+        for (t, row) in want.chunks_exact_mut(width).enumerate() {
+            rope(row, t, heads, head_dim, 130_000.0);
+        }
+        let mut got = x.clone();
+        rope_rows_pooled_min(&pool, &mut got, heads, head_dim, 130_000.0, 0);
+        assert_ne!(got, want, "RoPE");
+
+        let b = random(6002, rows * width);
+        let mut want = x.clone();
+        silu(&mut want);
+        let mut got = x.clone();
+        silu_pooled_min(&pool, &mut got, 0);
+        assert_ne!(got, want, "SiLU");
+
+        let (mut want, mut got) = (x.clone(), x.clone());
+        mul_assign(&mut want, &b);
+        mul_assign_pooled_min(&pool, &mut got, &b, 0);
+        assert_ne!(got, want, "multiply");
+
+        let (mut want, mut got) = (x.clone(), x.clone());
+        add_assign(&mut want, &b);
+        add_assign_pooled_min(&pool, &mut got, &b, 0);
+        assert_ne!(got, want, "add");
     }
 }

@@ -119,6 +119,30 @@ At 1 thread: 337.7 ms and 2816 ms in all; SiLU and multiply 6.8 and 34.5, normal
 
 **The guard listing (task 26.3, done, 2026-12-01).** `/tmp/oxy-guard` (a scratch program, not in the repository) built against `v0.4.2` extracted with `git archive` into `/tmp/oxy-042`: for each of the 12 prompts, a digest (FNV-1a over the little-endian bytes of the f32 bits) of the last-position logits and of the all-position logits with the capture (embedding, every layer's output, final norm), and the ids of 32 greedy tokens and of 32 tokens seeded (temperature 0.8, top-k 40, top-p 0.95, penalty 1.1, seed 7); and on the instruct model a three-turn chat, greedy and seeded (temperature 0.7, top-k 40, top-p 0.9, penalty 1.1, seed 11), 48 tokens a turn, each turn's prompt-logits digest and reply ids. That is 54 lines, the 30 runs of ids among them. At 1 thread and at 12 the two listings are **identical**, as FR-43 says. They are kept in the scratchpad (`out/042.t1.txt`, `out/042.t12.txt`) and are what tasks 27.5 and 28.2 compare with.
 
+**The hand-over measurement (task 27.2, 2026-12-01).** A scratchpad copy of the new source with a timing program: each divided operation against its plain form on the same data, in a loop (median of seven timings of many calls), at 2, 4, 8 and 12 threads, at 1 to 644 rows of the model's widths (normalization, the adds 576 values a row; RoPE the query's 9 heads and the key's 3 of 64; SiLU and multiply 1,536 values a row). Hot-loop figures, so the pass itself may differ; microseconds per call, plain against 4, 8 and 12 threads:
+
+| Operation, values | Plain | 4 threads | 8 | 12 |
+| --- | --- | --- | --- | --- |
+| Normalization, 73,728 (128 rows) | 42.9 | 36.6 | 44.9 | 48.1 |
+| Normalization, 147,456 (256) | 86.0 | 60.9 | 64.5 | 66.7 |
+| Normalization, 370,944 (644) | 202 | 133 | 124 | 127 |
+| RoPE (query), 147,456 (256 rows) | 70.7 | 59.5 | 67.1 | 73.3 |
+| RoPE (query), 370,944 (644) | 193 | 140 | 155 | 140 |
+| RoPE (key), 49,152 (256) | 62.0 | 43.9 | 53.4 | 52.7 |
+| RoPE (key), 123,648 (644) | 167 | 85.3 | 107 | 95.0 |
+| SiLU, 24,576 (16 rows) | 26.3 | 23.1 | 30.7 | 39.3 |
+| SiLU, 49,152 (32) | 53.1 | 34.1 | 42.4 | 45.0 |
+| SiLU, 98,304 (64) | 105 | 56.1 | 56.3 | 64.0 |
+| SiLU, 989,184 (644) | 1059 | 468 | 337 | 489 |
+| Multiply, 989,184 (644) | 92.5 | 263 | 274 | 435 |
+| Residual add, 370,944 (644) | 29.7 | 107 | 119 | 122 |
+
+The rule, fixed before reading the table: the smallest size on the grid from which the divided form is at least 10% faster than the plain one at 4, 8 and 12 threads and at every larger size measured. It gives **normalization 147,456 values, RoPE 370,944 (the key's rows pay from 49,152, the query's not until 644 rows, and the two are called together), SiLU 49,152**, and **no size at all for the multiply and the residual add**: one operation per value over a vector that is copied into the pool and back is slower at every size and count, up to 989,184 values (3 to 5 times slower at 644 rows). Those two stay on the calling thread, which is the negative result FR-49 names; the divided forms stay in the library, tested, with a threshold that no size reaches, so a later pool that does not copy can be measured again. At 12 threads a hand-over is dearer than at 8 (SiLU at 644 rows, 489 against 337 µs); the thresholds are set by the rule over all three counts, not by the best. Expected saving at 644 tokens, if the hot-loop figures held in the pass: SiLU 570 µs a layer, normalization 75 µs a call, RoPE about 50 µs, so about 25 ms of 583 ms (4%) at the outside.
+
+**Pairing (task 27.4, 2026-12-01).** SiLU with the multiply in one hand-over against the pooled SiLU followed by the plain multiply, 49,152 to 989,184 values at 4, 8 and 12 threads: the joined form was 0% to 6% faster (989,184 values at 8 threads, 435 against 459 µs; 12 threads, 583 against 617), about 25 µs a layer and 0.1% of a prompt. The multiply is not worth a hand-over of its own and the join is not worth a function that does two things: **not built**; the numbers are for the owner's review (Specification §19).
+
+**The gate (task 27.5, 2026-12-01).** The new forms in `prefill`. The guard listing of the new tree equals 0.4.2's, line for line, at 1 thread and at 12 (`diff` empty both times): the ids of the 30 runs, the digests of every prompt's last and all-position logits, the capture and every chat turn's prompt logits. `cargo test --no-fail-fast`: **469 passed, 0 failed** (463 at 0.4.2; six tests new, none changed). The harness table is 0.4.2's to the digit: worst logit error against the 64-bit reference 2.717e-4 (code and long, S-1's tolerance 1e-3), worst relative intermediate error 7.98e-6 (long), every prompt of every category passing S-1 to S-4, S-9 and S-11; as the output is bit-identical, it cannot differ. The five faults (`InterleavedRope`, `PerturbedLogit`, `NoFinalNorm`, `UnmaskedAttention`, `SkippedRows`, with `UnfinishedTile`) fail the harness as before, and a dropped range makes each divided operation differ from its plain form (`a_dropped_range_makes_every_divided_operation_differ`).
+
 Filled in as the phases land.
 
 ## 6. Upstream feedback
@@ -129,6 +153,8 @@ Recorded here for the upstream owner; the approved documents are not edited from
 | --- | --- | --- |
 | Task 26.1 (the opening profile, 2026-12-01) | Requirements §2.1, §2.2, §13, FR-49 to FR-51; Specification §2, §4, §7, §12, §16 to §19 | The profile finds that the operations the 2026-11-12 decision named are 11% to 13% of a prompt at 12 threads and about 2% of a decode step, and that two single-thread costs it did not name, the input packing and the output copy, are 38% to 39% of a prompt. **Decided by the owner on 2026-12-01: scope A in 0.4.3, the packing and output copy in 0.4.4; written into the drafts of Requirements 0.11 and Specification 0.9 (both `draft`), awaiting approval.** |
 | Task 26.1 | Requirements §2.2 | RoPE recomputes its sine and cosine tables for every layer and for the query and the key alike. Deferred in the drafts as a technique of its own; its share, measured apart from the cache append's in task 26.1, is 2.0% to 2.2% of a prompt at 12 threads. **Proposed, with the drafts.** |
+| Task 27.2 | Specification §4, §19, §17; Requirements FR-49 | FR-49 and §4 name the multiply and the residual add among the divided operations and §19 expects one threshold. Measured: those two never repay a hand-over at any size (the pool copies each operand in and the result out), so they stay on the calling thread; the others have a threshold each (normalization 147,456 values, RoPE 370,944, SiLU 49,152; plan §5). **Proposed:** §4 and §19 say the multiply and the add are left serial as a negative result, and give the three thresholds; FR-49's text allows it ("work too small to repay a hand-over stays on the calling thread"). Not written into the approved documents. |
+| Task 27.4 | Specification §19 | The pairing of SiLU with the multiply saves 0% to 6% of those two operations, about 0.1% of a prompt; not built. **Proposed:** §19 closes the item as "not worth building". |
 
 ## 7. Open Questions
 

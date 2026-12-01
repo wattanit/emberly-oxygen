@@ -16,7 +16,10 @@ use std::sync::Arc;
 use crate::pool::{Job, Pool};
 #[cfg(feature = "bench-kernels")]
 use crate::ops::matmul_pooled;
-use crate::ops::{add_assign, matmul_blocked_pooled, matvec_pooled, mul_assign, rms_norm, rope, silu, softmax};
+use crate::ops::{
+    add_assign, add_assign_pooled, matmul_blocked_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
+    rms_norm_rows_pooled, rope, rope_rows_pooled, silu, silu_pooled, softmax,
+};
 use crate::weights::Weights;
 use crate::{Capture, Config, Error, Logits};
 
@@ -206,25 +209,26 @@ pub(crate) fn prefill(
     for (index, layer) in weights.layers.iter().enumerate() {
         let _layer = tracing::trace_span!("layer", idx = index).entered();
         // Attention block.
-        for (xr, hr) in x.chunks_exact(hidden).zip(h.chunks_exact_mut(hidden)) {
-            rms_norm(xr, layer.attn_norm.data(), eps, hr);
-        }
+        rms_norm_rows_pooled(pool, &x, hidden, layer.attn_norm.data(), eps, &mut h);
         let mut q = vec![0f32; n * q_width];
         let mut k = vec![0f32; n * kv_width];
         let mut v = vec![0f32; n * kv_width];
         product(pool, blocked, &layer.q_proj, &h, n, &mut q);
         product(pool, blocked, &layer.k_proj, &h, n, &mut k);
         product(pool, blocked, &layer.v_proj, &h, n, &mut v);
-        for t in 0..n {
-            let (qr, kr) = (&mut q[t * q_width..(t + 1) * q_width], &mut k[t * kv_width..(t + 1) * kv_width]);
-            if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
-                fault::rope_interleaved(f, qr, t, heads, head_dim, theta);
-                fault::rope_interleaved(f, kr, t, kv_heads, head_dim, theta);
-            } else {
-                rope(qr, t, heads, head_dim, theta);
-                rope(kr, t, kv_heads, head_dim, theta);
+        // RoPE divides by row through the pool (FR-49); the fault that interleaves it, a
+        // negative control, rotates row by row on this thread. The append stays on this thread.
+        if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
+            for t in 0..n {
+                fault::rope_interleaved(f, &mut q[t * q_width..(t + 1) * q_width], t, heads, head_dim, theta);
+                fault::rope_interleaved(f, &mut k[t * kv_width..(t + 1) * kv_width], t, kv_heads, head_dim, theta);
             }
-            cache.append(index, kr, &v[t * kv_width..(t + 1) * kv_width])?;
+        } else {
+            rope_rows_pooled(pool, &mut q, heads, head_dim, theta);
+            rope_rows_pooled(pool, &mut k, kv_heads, head_dim, theta);
+        }
+        for t in 0..n {
+            cache.append(index, &k[t * kv_width..(t + 1) * kv_width], &v[t * kv_width..(t + 1) * kv_width])?;
         }
 
         // The whole prompt is in the cache, so the count is what keeps the future out:
@@ -244,23 +248,21 @@ pub(crate) fn prefill(
         }
         let mut projected = vec![0f32; n * hidden];
         product(pool, blocked, &layer.o_proj, &attended, n, &mut projected);
-        add_assign(&mut x, &projected);
+        add_assign_pooled(pool, &mut x, &projected);
         let last_row = n * hidden - hidden..;
         let after_attention = if stats { norm(&x[last_row.clone()]) } else { 0.0 };
 
         // MLP block.
-        for (xr, hr) in x.chunks_exact(hidden).zip(h.chunks_exact_mut(hidden)) {
-            rms_norm(xr, layer.mlp_norm.data(), eps, hr);
-        }
+        rms_norm_rows_pooled(pool, &x, hidden, layer.mlp_norm.data(), eps, &mut h);
         let mut gate = vec![0f32; n * config.intermediate_size];
         let mut up = vec![0f32; n * config.intermediate_size];
         product(pool, blocked, &layer.gate_proj, &h, n, &mut gate);
         product(pool, blocked, &layer.up_proj, &h, n, &mut up);
-        silu(&mut gate);
-        mul_assign(&mut gate, &up);
+        silu_pooled(pool, &mut gate);
+        mul_assign_pooled(pool, &mut gate, &up);
         let mut down = vec![0f32; n * hidden];
         product(pool, blocked, &layer.down_proj, &gate, n, &mut down);
-        add_assign(&mut x, &down);
+        add_assign_pooled(pool, &mut x, &down);
 
         if stats {
             tracing::trace!(
