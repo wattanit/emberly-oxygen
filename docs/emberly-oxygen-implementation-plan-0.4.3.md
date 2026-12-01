@@ -25,7 +25,7 @@ All of 0.4.2's rules hold. The ones this release leans on, and what it adds:
 - **Tests before code.** Each divided operation gets its tests first, seen to fail against a stub before the code exists.
 - **Output must equal 0.4.2's exactly (FR-50).** The guard listing is taken on the unchanged 0.4.2 build (task 26.3) and compared after every phase's last task. A difference is a defect, not a finding; it is not recorded and absorbed, it is fixed.
 - **0.4.3 is compared with 0.4.2 directly** (FR-51), at the same lengths and thread counts; the figures of 0.4.2 are in plan 0.4.2 §5.
-- **One task, one commit**, with a body paragraph and **no attribution line** (the owner's standing rule); check `git log -1 --format=%B` afterwards. Docs-only commits carry the `[docs]` prefix, and docs are committed once, when approved, never as drafts.
+- **One phase, one commit** (the owner's decision of 2026-12-01, replacing 0.4.2's one commit per task), with a body paragraph listing the phase's tasks and **no attribution line** (the owner's standing rule); check `git log -1 --format=%B` afterwards. Docs-only commits carry the `[docs]` prefix, and docs are committed once, when approved, never as drafts.
 - **Every test names the HC, FR or S item it verifies.** No new Rust or Python dependency (Specification §15).
 - **Throwaway scripts stay out of the repository**; their results go in §5 with how they were produced.
 - **Approved documents are not edited without the owner's permission.** What the work finds goes in §6.
@@ -99,6 +99,26 @@ A decode step at 12 threads (ms per step; share of the step): after 32 tokens of
 
 Also seen, not in scope (Requirements §2.2): `rope_angles` recomputes a sine and a cosine for every frequency of every row, once for the query and once for the key, in every one of the 30 layers, though the table depends only on the position; at 644 tokens that is 38,640 tables where 644 would do. The profile lumps it with the cache append (2% of a prompt), so its share is not yet known.
 
+**The profile repeated (task 26.1, done, 2026-12-01).** The same scratchpad with RoPE and the cache append timed apart (a timer per call inside the row loop), run four times at 1 thread and four at 12, each run its own process; a cell below is the median of the four runs, and the runs agree to 1% to 7% in every cell over 1 ms (the largest spreads were the first, cold run of each set). Milliseconds per call, and the share of the call, at 12 threads:
+
+| Operation | 128 tokens | 644 tokens |
+| --- | --- | --- |
+| Total | 90.8 | 583.3 |
+| Products' arithmetic | 36.3 (40%) | 169.9 (29%) |
+| Output copy | 28.7 (32%) | 199.2 (34%) |
+| Input packing | 5.9 (6%) | 31.6 (5%) |
+| Attention | 6.1 (7%) | 113.6 (19%) |
+| SiLU and multiply | 6.8 (7.4%) | 34.5 (5.9%) |
+| Normalization | 2.6 (2.8%) | 13.1 (2.2%) |
+| RoPE | 2.0 (2.2%) | 11.4 (2.0%) |
+| Cache append | 0.37 (0.4%) | 1.5 (0.26%) |
+| Residual adds | 0.39 (0.4%) | 1.9 (0.3%) |
+| Other | 1.7 | 6.9 |
+
+At 1 thread: 337.7 ms and 2816 ms in all; SiLU and multiply 6.8 and 34.5, normalization 2.6 and 13.1, RoPE 2.1 and 12.1, the append 0.32 and 1.6, the adds 0.37 and 1.8. The named operations are therefore **12.1 ms (13%)** and **62.4 ms (11%)** of a prompt at 12 threads, as the first pass found; **RoPE is 2.0% to 2.2% and the append under 0.5%**, so the append stays on the calling thread (task 27.3) and RoPE is what gets divided. A decode step is unchanged from the first pass (6.0 ms after 32 tokens and 7.5 ms after 512 at 12 threads; the four operations 0.12 to 0.14 ms; sampling 0.10 ms greedy and 0.55 ms with all four controls).
+
+**The guard listing (task 26.3, done, 2026-12-01).** `/tmp/oxy-guard` (a scratch program, not in the repository) built against `v0.4.2` extracted with `git archive` into `/tmp/oxy-042`: for each of the 12 prompts, a digest (FNV-1a over the little-endian bytes of the f32 bits) of the last-position logits and of the all-position logits with the capture (embedding, every layer's output, final norm), and the ids of 32 greedy tokens and of 32 tokens seeded (temperature 0.8, top-k 40, top-p 0.95, penalty 1.1, seed 7); and on the instruct model a three-turn chat, greedy and seeded (temperature 0.7, top-k 40, top-p 0.9, penalty 1.1, seed 11), 48 tokens a turn, each turn's prompt-logits digest and reply ids. That is 54 lines, the 30 runs of ids among them. At 1 thread and at 12 the two listings are **identical**, as FR-43 says. They are kept in the scratchpad (`out/042.t1.txt`, `out/042.t12.txt`) and are what tasks 27.5 and 28.2 compare with.
+
 Filled in as the phases land.
 
 ## 6. Upstream feedback
@@ -108,7 +128,7 @@ Recorded here for the upstream owner; the approved documents are not edited from
 | Raised | Upstream item | What and why |
 | --- | --- | --- |
 | Task 26.1 (the opening profile, 2026-12-01) | Requirements §2.1, §2.2, §13, FR-49 to FR-51; Specification §2, §4, §7, §12, §16 to §19 | The profile finds that the operations the 2026-11-12 decision named are 11% to 13% of a prompt at 12 threads and about 2% of a decode step, and that two single-thread costs it did not name, the input packing and the output copy, are 38% to 39% of a prompt. **Decided by the owner on 2026-12-01: scope A in 0.4.3, the packing and output copy in 0.4.4; written into the drafts of Requirements 0.11 and Specification 0.9 (both `draft`), awaiting approval.** |
-| Task 26.1 | Requirements §2.2 | RoPE recomputes its sine and cosine tables for every layer and for the query and the key alike. Deferred in the drafts as a technique of its own; its share is not yet separated from the cache append's. **Proposed, with the drafts.** |
+| Task 26.1 | Requirements §2.2 | RoPE recomputes its sine and cosine tables for every layer and for the query and the key alike. Deferred in the drafts as a technique of its own; its share, measured apart from the cache append's in task 26.1, is 2.0% to 2.2% of a prompt at 12 threads. **Proposed, with the drafts.** |
 
 ## 7. Open Questions
 

@@ -1,6 +1,6 @@
 # Phase 27 — The divided operations: To-do
 
-Working checklist for Phase 27 of the [implementation plan](../emberly-oxygen-implementation-plan-0.4.3.md) (milestone M19). Tick items as they land; one task is one commit, tests first (27.2 is a measurement and commits nothing but its §5 record).
+Working checklist for Phase 27 of the [implementation plan](../emberly-oxygen-implementation-plan-0.4.3.md) (milestone M19). Tick items as they land; one phase is one commit, tests first (27.2 is a measurement; its §5 record goes in the phase's commit).
 
 Proves: every operation of FR-49 equals its plain form at every thread count, `prefill` equals the 0.4.2 build's output exactly, and the gate can still fail. Satisfies FR-49, FR-50, FR-43, S-1 to S-6, HC-4.
 

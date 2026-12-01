@@ -1,6 +1,6 @@
 # Phase 28 — The sweeps and the release: To-do
 
-Working checklist for Phase 28 of the [implementation plan](../emberly-oxygen-implementation-plan-0.4.3.md) (milestone M20). Tick items as they land; one task is one commit, tests first where code is written.
+Working checklist for Phase 28 of the [implementation plan](../emberly-oxygen-implementation-plan-0.4.3.md) (milestone M20). Tick items as they land; one phase is one commit, tests first where code is written.
 
 Proves: what threading the rest of the pass is worth against 0.4.2 at every length and count, and that decode did not change. Satisfies FR-51, FR-8, FR-9, S-7, HC-4.
 

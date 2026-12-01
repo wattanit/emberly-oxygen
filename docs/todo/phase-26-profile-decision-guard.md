@@ -11,7 +11,7 @@ Dependencies: none new. Out of scope: any change to the engine.
 ## 26.1 The opening profile (FR-51)
 
 - [x] Time of every operation of the batched pass at 1 and 12 threads, 128 and 644 tokens; of a decode step at 32 and 512 tokens; of a sampling step. First pass recorded in §5 (2026-12-01).
-- [ ] Split RoPE from the cache append; repeat each cell until it is stable to a few percent.
+- [x] Split RoPE from the cache append; repeat each cell until it is stable to a few percent. Four runs at each count, recorded in §5.
 
 ## 26.2 The owner's approval
 
@@ -19,4 +19,4 @@ Dependencies: none new. Out of scope: any change to the engine.
 
 ## 26.3 The guard on the 0.4.2 build (FR-50, FR-29)
 
-- [ ] Ids of the 30 runs (greedy and seeded generation on the 12 prompts, greedy and seeded chat over three turns); a digest of the bits of the last logits of every prompt, the all-position logits of the harness prompts and every chat turn, at 1 and at the default thread count. Kept in the scratchpad.
+- [x] Ids of the 30 runs (greedy and seeded generation on the 12 prompts, greedy and seeded chat over three turns); a digest of the bits of the last logits of every prompt, the all-position logits of the harness prompts and every chat turn, at 1 and at the default thread count. Kept in the scratchpad.
