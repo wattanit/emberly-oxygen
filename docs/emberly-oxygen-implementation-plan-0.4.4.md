@@ -134,6 +134,24 @@ Summed over the 210 products of a prompt (the four shapes, 30 layers) at 12 thre
 
 **The gate (tasks 30.1 to 30.5, 2026-12-01).** The pool gained `parts_of` and `run_parts` (`run` is now `run_parts` and the concatenation, and the dropped-range control acts in `run_parts`); the blocked product divides its copy from 98,304 output values (`MIN_DIVIDED_COPY_OUTPUTS`): each worker returns its rows transposed into `[input][row-in-range]`, the blocks come back unjoined, and the caller copies the runs into place. Tests were written first and seen failing against stubs (five of the six new ones, and the real-model thread-count test, which the stub also broke); a dropped range makes the divided copy and `run_parts` differ. The guard listing of the new tree equals 0.4.3's, line for line, at 1 and at 12 threads. `cargo test --no-fail-fast`: **475 passed, 0 failed** (469 at 0.4.3; six tests new, none changed). The harness table is 0.4.3's to the digit (worst logit error 2.717e-4, worst relative intermediate error 7.98e-6, every category passing), and the faults still fail it (`negative_controls`: 11 passed).
 
+**The sweeps and the profile on the 0.4.4 build (tasks 31.2 and 31.3, 2026-12-01).** Commit `eb010f3`, clean tree, version 0.4.4; `cargo test --no-fail-fast` first (**475 passed, 0 failed**), then `cargo bench` under `caffeinate`, one run, 50 rows appended to `results/benchmarks.jsonl` (8 minutes); the guard listing of the final tree equals 0.4.3's at 1 and at 12 threads. All figures are medians of 5 and are set out in the release note (`docs/releases/0.4.4.md`); against 0.4.3's rows (commit `f872d96`, same macOS 27.2.1):
+
+| | 0.4.3 | 0.4.4 | Change |
+| --- | --- | --- | --- |
+| Batched prompt at 12 threads, 32 / 67 / 128 / 512 / 644 tokens (ms) | 23.0 / 52.0 / 85.9 / 401.6 / 574.1 | 23.4 / 46.6 / 63.4 / 257.7 / 381.7 | +1.6% / −10.4% / −26.2% / −35.8% / −33.5% |
+| One-token path (control; untouched) | 179.4 / 384.6 / 772.1 / 3434 / 4412 | 175.6 / 379.0 / 756.8 / 3416 / 4390 | −2.1% to −0.5% |
+| Workload, 32 tokens: prompt tok/s, first token ms, generation tok/s | 1281.1, 25.0, 156.8 | 1326.4, 24.1, 159.6 | +3.5%, −3.4%, +1.8% |
+| Workload, 512 tokens | 1266.2, 404.4, 132.7 | 1975.0, 259.2, 133.9 | +56%, −36%, +0.9% |
+| Peak memory | 812.4 and 813.0 MB | 812.4 and 812.9 MB | 0% |
+
+Thread sweep, prompt at 128 / 644 tokens against 0.4.3: 1 thread −0.3% / +0.5% (no drift), 2 −9.0% / −11.6%, 4 −16.1% / −19.0%, 8 −24.6% / −28.4%, 12 **−27.7% / −33.7%**, 16 −25.9% / −28.0%; decode after 32 and 512 tokens moved −0.4% to +2.4% at every count (the session's swing; the decode step has no batched product).
+
+**The default thread count (task 31.1).** The rule picks **8** again: decode after 512 tokens 7.203 ms at 8 threads and 7.459 at 12 (12 is 3.6% off, outside the band), against 455.0 and 378.4 ms for the 644-token prompt (12 faster by 17%). Kept at **12** under the owner's decision of 2026-12-01: pick the rule's count when no rerun of the benchmark is needed and keep 12 when it is; moving to 8 needs the release's rows retaken at 8 (the workloads run at the default), so 12 stays.
+
+**The profile on the 0.4.4 build (task 31.3).** The scratchpad of 29.1 on the new source (`/tmp/oxy-prof4`), four runs per count, medians (the runs agree to 0% to 6%). At 12 threads, 644 tokens, ms (0.4.3 in brackets): total 351.6 (564.1); the products' arithmetic and the wait 146.1 (163.1, join 20.6 included); **output copy by the caller 18.0 (200.4)**, plus about 4 ms more of the workers' transposition inside the products' row; packing 30.4 (31.7); input copy into the shared handle 5.2 (5.1). By shape the caller's copy is gate and up 11.5, query and output 3.3, key and value 1.6, down 1.7. At 128 tokens only the gate and up products reach the threshold (copy 1.8, from 25.7). What is left on one thread at 644 tokens: the packing 9%, the caller's copy 5%, the input copy 1.5%. The one-thread profile is 0.4.3's within 1%: nothing divides at one thread.
+
+**What the release is worth.** A batched prompt 26% to 36% shorter at 128 to 644 tokens at the default thread count (nothing below 67 tokens), 16% to 34% at 4 to 12 threads, decode unchanged, output identical; the packing a negative result. Larger than 0.4.3's gain and than the profile's tenth-or-more expectation: the profile put the copy at 36% and the loop measurement estimated 35%, and the pass gave 33.5%.
+
 Filled in as the phases land.
 
 ## 6. Upstream feedback
@@ -142,8 +160,11 @@ Recorded here for the upstream owner; the approved documents are not edited from
 
 | Raised | Upstream item | What and why |
 | --- | --- | --- |
+| Task 30.2 (the design measurement, 2026-12-01) | Specification §4, §19, §17, §18; Requirements FR-52 | The packing divided by panel repaid nothing and stays serial (a recorded negative result; FR-52's "work too small to repay a hand-over" and §12 allow it, so Requirements 0.12 is unchanged); the divided copy is chosen as the pool handing blocks back unjoined from 98,304 output values. **Written into Specification 0.10 before it was approved on 2026-12-01 (§4, §17, §18 M21, the resolved ledger of §19).** |
+| Task 31.1 | Requirements FR-44; Specification §2, §9 | The sweep's rule picks 8 threads again on 0.4.4's rows (decode after 512 tokens 3.6% off the best at 12; 12's 644-token prompt 17% faster). The default stays 12 under the owner's decision of 2026-12-01 (no rerun, so 12). No change to the documents, as for 0.4.3. |
+| Task 31.3 | Requirements §2.2 | After 0.4.4 the packing (9% of a prompt at 12 threads, 644 tokens), the caller's copy of the blocks (5%) and the copy of the input into the shared handle (1.5%) are what is left on one thread; packing each input once for the products that share it, already deferred in §2.2, is the largest of them to remove. |
+| Task 31.5 (compliance review of 2026-12-01, `sfd-standard`) | Requirements 0.12; Specification 0.10 | Both documents: header, pinned companions (0.12 and 0.10), charter, IDs (FR-52 to FR-54 continue the numbering; no minted prefixes), three scope tiers, Open Questions with resolvers and a resolved ledger, no stubs, no routing violations: pass. Findings, all absorbed: (1) neither document had a "Feedback absorbed" section for plan 0.4.4's rows (G-24, G-25): written; (2) three cross-references and one sentence still said the packing and the copy were threaded in 0.4.4 or sent a reader to §2.2, after the packing was measured and left: reworded. Statuses were set `approved` by the owner's instruction of 2026-12-01 before the work; in-place absorption without a version bump follows 0.4.1 to 0.4.3's precedent with the owner's permission (G-17 asks for a bump): the owner's permission for 0.4.4 covers the drafts' wording, and these ledger and cross-reference edits are bookkeeping that the owner may revert. |
 
 ## 7. Open Questions
 
-- **How the divided output copy puts the workers' blocks in place, and the thresholds** (Specification §19): measured at task 30.2 (§5); variant 2 (unjoined blocks), a threshold of 98,304 output values, the packing left serial. For the owner's approval with the documents.
-- **Whether the default thread count moves if the sweep's rule picks another count** (task 31.1): the owner decides; for 0.4.3 it stayed 12 although the rule picked 8.
+None open. Resolved: how the divided output copy puts the blocks in place, and the thresholds (Specification §19): variant 2, 98,304 output values, the packing left serial, approved by the owner on 2026-12-01 (§5). The default thread count stays 12 although the sweep's rule picks 8, by the owner's decision of 2026-12-01 (§5).
