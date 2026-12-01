@@ -10,7 +10,7 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, lower-precision
 
 ## 28.1 Version (FR-44)
 
-- [x] Bump the workspace version to 0.4.3; clean tree (its own commit, so the rows are recorded from a clean tree). The rule picks 8; left at 12 for the owner's decision (plan §6), as FR-44 and the Specification name 12.
+- [x] Bump the workspace version to 0.4.3; clean tree (its own commit, so the rows are recorded from a clean tree). The rule picks 8; kept at 12 by the owner's decision of 2026-12-01.
 
 ## 28.2 Test, then benchmark (FR-8, FR-9, FR-50)
 
@@ -26,7 +26,7 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, lower-precision
 
 ## 28.5 Settle the SFD
 
-- [ ] §6 rows absorbed as the owner permits; compliance review; pins checked; statuses. **Waiting for the owner:** the two documents are approved and are not edited without permission; plan §6 holds the rows (two proposals from Phase 27, the default thread count, the packing and output copy).
+- [x] §6 rows absorbed (the owner's permission of 2026-12-01 for the Specification wording); compliance review run with the `sfd-standard` skill, findings recorded in plan §6; pins checked (Requirements 0.11, Specification 0.9, in the plan and the note). Statuses were set `approved` at the owner's instruction. FR-44's wording against the kept default is left as it is, by the owner's decision.
 
 ## 28.6 Owner's review
 

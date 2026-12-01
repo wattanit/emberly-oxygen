@@ -221,7 +221,16 @@ From plan 0.1.0 §9 (G-25). Every row addressed to this document, absorbed or re
 
 ### Feedback absorbed in 0.11
 
-From plan 0.4.3 §6 (G-25). The plan's §6 holds no row yet; this section is filled as the release proceeds and settled before the merge.
+From plan 0.4.3 §6 (G-25). Every row addressed to this document, absorbed or rejected:
+
+| Plan row | Disposition |
+| --- | --- |
+| Task 26.1 (the opening profile, owner's decision of 2026-12-01: scope A) | Absorbed into §2.1, §2.2, §13 and FR-49 to FR-51 when 0.11 was drafted: the named operations in 0.4.3, the packing and output copy in 0.4.4. |
+| Task 26.1 (RoPE's recomputed tables) | Absorbed into §2.2: a technique of its own, entering by version bump. |
+| Task 27.2 | No change to FR-49: it already lets work too small to repay a hand-over stay on the calling thread and names a gain below a hand-over's cost a recorded negative result (§12). The multiply, the residual add and the cache append stay on the calling thread in 0.4.3 for that reason (Specification §4). |
+| Task 27.4 | No change: how adjacent operations share a hand-over is the Specification's (§4). |
+| Task 28.1 (the sweep's rule picks 8; the owner kept 12, 2026-12-01) | Rejected, no text change: the default stays 12, which FR-44 names; the owner chose not to reword FR-44's "chosen by the release's thread sweep". The rule's pick and the owner's decision are recorded in plan 0.4.3 §5 and the release note. |
+| Task 28.3 | Already in §2.2: the packing and output copy are planned for 0.4.4. |
 
 ### Feedback absorbed in 0.10
 
