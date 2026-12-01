@@ -117,13 +117,30 @@ impl Pool {
         self.skip_last.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// The ranges `run` and `run_parts` divide `0..n` into: no more parts than elements, so a
+    /// worker with nothing to do is not woken.
+    pub(crate) fn parts_of(&self, n: usize) -> Vec<Range<usize>> {
+        split(n, self.threads.min(n).max(1))
+    }
+
     /// Runs `job` over `0..n` divided into `threads` ranges, the calling
-    /// thread taking the first, and returns the outputs in range order.
-    /// Every worker's result is collected before anything is returned or
-    /// re-raised, so a panic in one range leaves the pool ready for the next call.
+    /// thread taking the first, and returns the outputs in range order,
+    /// joined into one vector. Every worker's result is collected before
+    /// anything is returned or re-raised, so a panic in one range leaves the
+    /// pool ready for the next call.
     pub(crate) fn run(&self, n: usize, job: &Job) -> Vec<f32> {
-        // No more parts than elements: a worker with nothing to do is not woken.
-        let ranges = split(n, self.threads.min(n).max(1));
+        let parts = self.run_parts(n, job);
+        let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            out.extend(part);
+        }
+        out
+    }
+
+    /// Like [`Pool::run`], but each range's result is handed back as it is, in range
+    /// order and unjoined, for a caller that places the blocks itself (FR-52).
+    pub(crate) fn run_parts(&self, n: usize, job: &Job) -> Vec<Vec<f32>> {
+        let ranges = self.parts_of(n);
         let workers = self.workers.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let workers = &workers[..ranges.len() - 1];
         for (worker, range) in workers.iter().zip(&ranges[1..]) {
@@ -131,16 +148,16 @@ impl Pool {
         }
         let mine = catch_unwind(AssertUnwindSafe(|| job(ranges[0].clone())));
         let theirs: Vec<Outcome> = workers.iter().map(|w| w.results.recv().expect("worker answers")).collect();
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(ranges.len());
         #[cfg(feature = "negative-controls")]
         let last = theirs.len();
         for (_i, outcome) in std::iter::once(mine).chain(theirs).enumerate() {
             match outcome {
                 #[cfg(feature = "negative-controls")]
                 Ok(part) if _i == last && last > 0 && self.skip_last.load(std::sync::atomic::Ordering::SeqCst) => {
-                    out.extend(std::iter::repeat(0.0).take(part.len()))
+                    out.push(vec![0.0; part.len()])
                 }
-                Ok(part) => out.extend(part),
+                Ok(part) => out.push(part),
                 Err(payload) => resume_unwind(payload),
             }
         }
@@ -312,5 +329,49 @@ mod tests {
         }));
         assert!(failed.is_err());
         assert_eq!(pool.run(9, &job(|r| r.map(|i| i as f32).collect())), (0..9).map(|i| i as f32).collect::<Vec<_>>());
+    }
+
+    // FR-52, Spec §4: `run_parts` hands each range's result back unjoined, in range order, and the ranges
+    // are the ones `parts_of` names; `run` is their concatenation.
+    #[test]
+    fn run_parts_returns_each_range_unjoined_in_order_and_run_joins_them() {
+        for threads in [1, 2, 3, 4, 7, 16] {
+            let pool = Pool::new(threads).unwrap();
+            for n in [1, 2, 5, 100] {
+                let parts = pool.run_parts(n, &job(|r| r.flat_map(|i| [i as f32, i as f32 + 0.5]).collect()));
+                let ranges = pool.parts_of(n);
+                assert_eq!(parts.len(), ranges.len(), "threads {threads} n {n}");
+                assert_eq!(ranges.len(), threads.min(n));
+                for (range, part) in ranges.iter().zip(&parts) {
+                    let want: Vec<f32> = range.clone().flat_map(|i| [i as f32, i as f32 + 0.5]).collect();
+                    assert_eq!(part, &want, "threads {threads} n {n} range {range:?}");
+                }
+                let joined = pool.run(n, &job(|r| r.flat_map(|i| [i as f32, i as f32 + 0.5]).collect()));
+                assert_eq!(joined, parts.concat(), "threads {threads} n {n}");
+            }
+        }
+    }
+
+    // FR-52, FR-43: a panic in a worker reaches the caller through `run_parts` too, and the pool survives.
+    #[test]
+    fn a_worker_panic_reaches_the_caller_through_run_parts() {
+        let pool = Pool::new(4).unwrap();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.run_parts(100, &job(|r| if r.start != 0 { panic!("worker boom") } else { r.map(|i| i as f32).collect() }));
+        }));
+        assert!(failed.is_err());
+        assert_eq!(pool.run_parts(8, &job(|r| r.map(|i| i as f32).collect())).concat(), (0..8).map(|i| i as f32).collect::<Vec<_>>());
+    }
+
+    // FR-52, HC-4: the dropped-range control (`SkippedRows`) acts in `run_parts`: the last worker's block is zeros.
+    #[cfg(feature = "negative-controls")]
+    #[test]
+    fn a_dropped_range_zeroes_the_last_block_of_run_parts() {
+        let pool = Pool::new(4).unwrap();
+        pool.skip_last_range();
+        let parts = pool.run_parts(8, &job(|r| r.map(|i| i as f32 + 1.0).collect()));
+        assert_eq!(parts.len(), 4);
+        assert!(parts[3].iter().all(|v| *v == 0.0) && !parts[3].is_empty());
+        assert!(parts[0].iter().all(|v| *v != 0.0));
     }
 }
