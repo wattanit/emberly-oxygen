@@ -1,0 +1,115 @@
+# Emberly Oxygen — Implementation Plan for Release 0.4.3
+
+Dec 1, 2026 · @Wattanit
+
+**Target release:** 0.4.3
+**Owner:** Wattanit
+**Built against:** Emberly Oxygen — Requirements 0.11 (upstream; approved 2026-12-01), Emberly Oxygen — Technical Specification 0.9 (upstream; approved 2026-12-01)
+
+This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M19 and M20 into three phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
+
+Phases are numbered on from 0.4.2's (Phases 23 to 25), so their to-do files in `docs/todo/` keep unique names.
+
+**What this release is.** One technique: running the small operations of the batched prompt pass on the pool's threads (FR-49 to FR-51): normalization, RoPE, SiLU, the elementwise multiply and the residual add, each divided by output element and none inside a sum. It changes which thread does an operation and no arithmetic, so its output is identical to 0.4.2's (FR-50). The packing and the output copy of the blocked product are 0.4.4's, by the owner's decision of 2026-12-01, so each step is measured alone. The decode step, sampling, the attention, the products, the tokenizer and chat do not change.
+
+**What the opening profile found (§5), and the owner's decision.** The named operations are 11% to 13% of a prompt at 12 threads and about 2% of a decode step; the packing and the output copy, which were not named, are 38% to 39%. On 2026-12-01 the owner chose option A: the named operations in 0.4.3, the packing and output copy in 0.4.4. Expect a gain of about a tenth of a prompt at most; a smaller one is a recorded negative result, not a defect. Task 26.2 is now the owner's approval of the two documents, and no task after it starts before that.
+
+## 1. Working rules
+
+All of 0.4.2's rules hold. The ones this release leans on, and what it adds:
+
+- **Phase order is fixed.** Phase 26 ends at the owner's decision; Phase 27 does not start until it is made and the documents are approved, and Phase 28 does not start until Phase 27's exit check passes.
+- **What is not touched.** `matvec`, `dot_lanes`, `matmul`, `matmul_blocked`'s arithmetic, the decode step, the attention, the pool's design, the tokenizer, `sampling.rs`, `chat.rs` and the thresholds of S-1 to S-4, S-9 and S-11 stay as they are. If a task seems to need a change to one of them, it stops and the issue goes to the owner.
+- **One technique only.** Dividing work among the pool's threads. No new arithmetic, no `unsafe`, no SIMD intrinsics, no parallelism crate. The blocked product, its packing and its output copy are not touched (HC-1, FR-43, FR-49; they are 0.4.4's).
+- **No sum is divided.** A normalization's sum of squares is taken whole by one thread, in index order. Every divided operation is checked equal, bit for bit, to its plain form at every thread count (FR-43, FR-50).
+- **Tests before code.** Each divided operation gets its tests first, seen to fail against a stub before the code exists.
+- **Output must equal 0.4.2's exactly (FR-50).** The guard listing is taken on the unchanged 0.4.2 build (task 26.3) and compared after every phase's last task. A difference is a defect, not a finding; it is not recorded and absorbed, it is fixed.
+- **0.4.3 is compared with 0.4.2 directly** (FR-51), at the same lengths and thread counts; the figures of 0.4.2 are in plan 0.4.2 §5.
+- **One task, one commit**, with a body paragraph and **no attribution line** (the owner's standing rule); check `git log -1 --format=%B` afterwards. Docs-only commits carry the `[docs]` prefix, and docs are committed once, when approved, never as drafts.
+- **Every test names the HC, FR or S item it verifies.** No new Rust or Python dependency (Specification §15).
+- **Throwaway scripts stay out of the repository**; their results go in §5 with how they were produced.
+- **Approved documents are not edited without the owner's permission.** What the work finds goes in §6.
+- **The SFD is settled before any merge** (task 28.5).
+- **Work happens on `release/0.4.3`.** The owner pushes; nothing is pushed, tagged or merged without the owner's explicit order at that moment.
+- **Benchmarks run under `caffeinate`, lid open.**
+
+## 2. Phase 26 — The profile, the decision and the guard (before M19)
+
+**Proves:** where a prompt's time goes after 0.4.2, that the owner has approved the scope with that in hand, and that 0.4.2's exact output is recorded before anything changes. **Satisfies:** FR-51, FR-50, Requirements §13.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 26.1 | The opening profile (a scratchpad copy of the 0.4.2 source with timers, `prof`, not in the repository): the time of every operation of the batched pass at 1 and 12 threads at 128 and 644 tokens, of a decode step at 32 and 512 tokens of context, and of a sampling step. Recorded in §5. **Done in the first draft of this plan (2026-12-01).** Still to do: split RoPE from the cache append, which §5 lumps, and repeat each cell until it is stable to a few percent; the first run was one pass of five repetitions. | FR-51, Spec §4 |
+| 26.2 | The owner approves Requirements 0.11 and Specification 0.9 (scope A, decided 2026-12-01). Nothing after this starts before the approval. | Requirements §2.2, §13 |
+| 26.3 | On the unchanged 0.4.2 build, record the guard listing in the scratchpad: the ids of the 30 runs of 0.4.1's guard (greedy and seeded generation on the 12 prompts, greedy and seeded chat over three turns), and a digest of the bits of the last logits of every prompt, of the all-position logits of the harness prompts, and of every chat turn, at 1 and at the default thread count. It is the 0.4.2 reference for tasks 27.6 and 28.2. | FR-50, FR-29 |
+
+**Exit check:** §5 holds the profile; the owner has approved the two documents; the guard listing exists.
+
+## 3. Phase 27 — The divided operations (M19)
+
+**Proves:** every operation of FR-49 equals its plain form at every thread count, `prefill` equals the 0.4.2 build's output exactly, and the gate can still fail. **Satisfies:** FR-49, FR-50, FR-43, S-1 to S-6, HC-4.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 27.1 | Tests first for each divided form: RMSNorm and RoPE by row, SiLU with the multiply, the residual add. Each equals the plain single-threaded operation bit for bit at thread counts 1, 2, 3, 4, 7 and 16, at the prefill sweep's row counts (32, 67, 128, 512, 644) and the model's three widths, at row counts that are not a multiple of the thread count, with fewer rows than threads and with one row, on both sides of the threshold. Each is seen failing against a stub, and a version that drops a range (the pool's `SkippedRows`) must fail each. | FR-49, FR-43, Spec §17 |
+| 27.2 | Measure the cost of a hand-over against the serial cost of each operation, by element count, at 2, 4, 8 and 12 threads (a scratchpad, recorded in §5). Set the threshold of Specification §19 from it, with the owner; an operation that never repays a hand-over at the model's sizes is left serial and recorded as a negative result. | FR-49, Spec §4, §19 |
+| 27.3 | RMSNorm and RoPE by row through the pool. First time RoPE and the cache append apart and record the split (§5); the append stays on the calling thread unless it is a large share. | FR-49, Spec §4 |
+| 27.4 | SiLU with the multiply, and the residual add, by runs of elements through the pool. Measure whether sharing a hand-over between adjacent operations (Specification §19) buys anything, and take it to the owner before building it if it does. | FR-49, Spec §4, §19 |
+| 27.5 | `prefill` uses the divided forms (the decode step does not). Run the guard of 26.3: every id and every digest equal, at 1 and at the default count. Run the correctness test: S-1 to S-4 and S-11 with the same thresholds, and all five faults fail the harness (`SkippedRows` now also through the new operations). Then the full gate: `cargo test --no-fail-fast`, whole summary read, the harness table recorded in §5 against 0.4.2's. | FR-50, FR-43, S-1 to S-6, HC-4 |
+
+**Exit check:** every divided operation equals its plain form exactly at every tested count; the guard is identical to 0.4.2's; S-1 to S-4 pass with unchanged thresholds; all five faults fail the harness; no existing test changed.
+
+## 4. Phase 28 — The sweeps and the release (M20)
+
+**Proves:** what threading the rest of the pass is worth against 0.4.2 at every length and count, and that decode did not change. **Satisfies:** FR-51, FR-8, FR-9, S-7, HC-4.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 28.1 | Bump the workspace version to 0.4.3 and confirm a clean tree. The default thread count is re-chosen by the sweep's rule after the run of 28.2 (Specification §12) and changed only if the rule picks another count; the margin at which 0.4.2's pick flipped between 8 and 12 is read again. | FR-44, Spec §12, §16 |
+| 28.2 | Run `cargo test --no-fail-fast`, then `cargo bench` straight after, at the default log level, under `caffeinate`. A failing test run stops here. Rerun the guard of 26.3. | FR-8, FR-9, S-7, FR-50 |
+| 28.3 | Record in §5: the prefill sweep and the two workloads against 0.4.2's rows; the thread sweep against 0.4.2's at every count; decode shown unchanged; peak memory; and the profile of 26.1 repeated on the 0.4.3 build, so that the share by operation is shown before and after and what is left on one thread (the packing and the output copy, for 0.4.4) is named. Say what the release is worth, and a negative result as one. | FR-51, FR-9, S-7 |
+| 28.4 | Release note `docs/releases/0.4.3.md` and the README (status, version note, the equality rule). | Requirements §12 |
+| 28.5 | Settle the SFD before the merge question: §6's rows written into the documents as the owner permits, the sfd-standard compliance review over both, every pin checked here and in the release note, and the owner's approval of the statuses. | G-14, G-16, G-24, G-25 |
+| 28.6 | Owner's review of the rows and the note. Then **stop and ask** before merging or tagging `v0.4.3`. | Spec §16 |
+
+**Exit check:** the 0.4.3 rows, including both sweeps, are in `results/benchmarks.jsonl` from a clean tree; the release note exists; both foundation documents are approved and pinned.
+
+## 5. Measurements to record
+
+Machine: the benchmark machine (Apple M4 Max). Baseline: 463 tests at 0.4.2; the 0.4.2 rows are in plan 0.4.2 §5 and release note 0.4.2.
+
+**The opening profile of 2026-12-01** (task 26.1, first pass). A scratchpad program (`prof`, in `/tmp`, not in the repository): a copy of the 0.4.2 source (`f269191`) with an `Instant` timer around each operation's calls, accumulated per operation, release build, synthetic token ids, the benchmark machine at rest; a prompt is the mean of 5 calls after 2 warm-up calls, a decode step the mean of 64 steps. One pass only, so a cell is good to a few percent at best (task 26.1 repeats it). The product's packing and output copy are timed inside the product, and the product's arithmetic is its time less those two. Milliseconds per call, and the share of the call:
+
+| Operation | 128 tokens, 1 thread | 128, 12 threads | 644 tokens, 1 thread | 644, 12 threads |
+| --- | --- | --- | --- | --- |
+| Total | 328.9 | 90.8 | 2749.0 | 582.5 |
+| Products' arithmetic | 240.4 (73%) | 36.5 (40%) | 1349.3 (49%) | 170.9 (29%) |
+| **Output copy (transposition)** | 27.3 (8%) | **28.8 (32%)** | 189.6 (7%) | **196.5 (34%)** |
+| **Input packing** | 5.7 (2%) | **5.9 (6%)** | 30.9 (1%) | **31.8 (5%)** |
+| Attention (threaded) | 41.0 (12%) | 6.0 (7%) | 1113.3 (41%) | 113.7 (20%) |
+| **SiLU and multiply** | 6.5 (2%) | **6.7 (7%)** | 34.0 (1%) | **34.8 (6%)** |
+| **Normalization** | 2.6 (1%) | **2.6 (3%)** | 12.1 (0.4%) | **12.8 (2%)** |
+| **RoPE and cache append** | 2.5 (1%) | **2.4 (3%)** | 13.2 (0.5%) | **13.0 (2%)** |
+| **Residual adds** | 0.4 | **0.4** | 1.7 | **1.8** |
+| Other (the last position's unembedding, allocation) | 2.6 | 1.6 | 4.7 | 7.1 |
+
+The rows in bold are on one thread at every count. At 12 threads they are **292 of 583 ms (50%)** at 644 tokens and **47 of 91 ms (51%)** at 128; the named operations alone (normalization, RoPE with the append, SiLU and multiply, adds) are **63 ms (11%)** and **12 ms (13%)**, and the packing with the output copy **228 ms (39%)** and **35 ms (38%)**. The products' arithmetic is 7.9× faster at 12 threads at 644 tokens (1349 to 171 ms) and the attention 9.8× (1113 to 114 ms), which is what leaves this work as half of the prompt. The output copy is a strided write of every product's result (about 400 MB of floats at 644 tokens, 30 layers); it takes 190 to 197 ms at any thread count, about 2 GB/s.
+
+A decode step at 12 threads (ms per step; share of the step): after 32 tokens of context, 6.04 ms: the products 5.37 (89%), attention 0.43 (7%), normalization 0.023, RoPE and append 0.028, SiLU and multiply 0.063, adds 0.004 (the four together 0.12, **2.0%**), other 0.12. After 512 tokens, 7.57 ms: the products 5.40 (71%), attention 1.92 (25%), the same four 0.024, 0.037, 0.063 and 0.021 (**0.145, 1.9%**), other 0.11. Each is under a microsecond per call (60 normalizations, 30 RoPE pairs, 30 SiLU-multiplies and 60 adds a step). One sampling step on 49,152 synthetic logits (200 repetitions, a 512-token context): **0.10 ms** with greedy selection and **0.54 to 0.56 ms** with temperature 0.8, top-k 40, top-p 0.95 and a repetition penalty of 1.1. Decode is limited by the products' reading of the weights; this release cannot reach it.
+
+Also seen, not in scope (Requirements §2.2): `rope_angles` recomputes a sine and a cosine for every frequency of every row, once for the query and once for the key, in every one of the 30 layers, though the table depends only on the position; at 644 tokens that is 38,640 tables where 644 would do. The profile lumps it with the cache append (2% of a prompt), so its share is not yet known.
+
+Filled in as the phases land.
+
+## 6. Upstream feedback
+
+Recorded here for the upstream owner; the approved documents are not edited from this plan without the owner's permission. This section is a permanent record.
+
+| Raised | Upstream item | What and why |
+| --- | --- | --- |
+| Task 26.1 (the opening profile, 2026-12-01) | Requirements §2.1, §2.2, §13, FR-49 to FR-51; Specification §2, §4, §7, §12, §16 to §19 | The profile finds that the operations the 2026-11-12 decision named are 11% to 13% of a prompt at 12 threads and about 2% of a decode step, and that two single-thread costs it did not name, the input packing and the output copy, are 38% to 39% of a prompt. **Decided by the owner on 2026-12-01: scope A in 0.4.3, the packing and output copy in 0.4.4; written into the drafts of Requirements 0.11 and Specification 0.9 (both `draft`), awaiting approval.** |
+| Task 26.1 | Requirements §2.2 | RoPE recomputes its sine and cosine tables for every layer and for the query and the key alike. Deferred in the drafts as a technique of its own; its share is not yet separated from the cache append's. **Proposed, with the drafts.** |
+
+## 7. Open Questions
+
+- **The hand-over threshold and the pairing of adjacent operations** (Specification §19): decided at tasks 27.2 and 27.4 with the owner.
