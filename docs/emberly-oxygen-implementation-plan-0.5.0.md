@@ -4,7 +4,7 @@ Dec 1, 2026 · @Wattanit
 
 **Target release:** 0.5.0\
 **Owner:** Wattanit\
-**Built against:** Emberly Oxygen — Requirements 0.13 (upstream; approved on 2026-12-01), Emberly Oxygen — Technical Specification 0.11 (upstream; approved on 2026-12-01)
+**Built against:** Emberly Oxygen — Requirements 0.13 (upstream; approved on 2026-12-01; 0.14, approved on 2026-12-02, enters the S-12 thresholds), Emberly Oxygen — Technical Specification 0.11 (upstream; approved on 2026-12-01, edited in place three times with the owner's permission, §8)
 
 This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M23 to M26 into five phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
 
@@ -247,6 +247,77 @@ One doubled block changes the table by less than the quantization's own noise in
 
 **The gate.** `cargo test --no-fail-fast`: 515 passed, 0 failed (500 before, 15 new: 13 unit tests, the harness and the fault test); no existing test changed and every earlier fault still fails its control. The guard listing of 32.3 is byte-identical to 0.4.4's at 1 and 12 threads.
 
+### Phase 36 — The sweeps and the release
+
+Machine: Apple M4 Max, macOS 27.2.1. Commit `ab41497` (version 0.5.0, clean tree), straight after `cargo test --no-fail-fast` gave 516 passed, 0 failed. `cargo bench --bench benchmarks -- --dry-run` for the f32 mode and again with `--weights int8`, under `caffeinate`, rows appended afterwards from the saved output (the harness's own append would have made the tree dirty before the second mode's run; the commit and `dirty: false` on every row are those of the run). The guard listing of 32.3 is byte-identical to 0.4.4's at 1 and 12 threads. All figures are medians of 5 recorded runs after 1 warm-up (S-7).
+
+**One measurement was disturbed and was repeated.** In the first int8 run the prefill group's 644-token batched row read 1,084.6 ms (min 1,073.7, max 1,178.9); the same prompt took 712 ms in that run's own thread sweep at 12 threads and 681 to 713 ms in three standalone runs of the prefill group, and the 512-token row was 8% high (562 against 519 to 535). I do not know the cause. The whole int8 run was taken again from the same clean commit: it agrees with the first on 35 of 36 rows to within 10%, and on the disturbed row it reads 712.1 ms. The second run's rows are the ones in the record; the first run's are not appended and this paragraph is their record.
+
+**The f32 mode against 0.4.4** (the same code, so the figure is the session's swing): every thread-sweep row is between 5.7% faster and 1.6% slower than the 0.4.4 row (decode ms per token −5.0% to +1.5%, prompt −5.7% to +1.6%); the workloads 159.6 → 157.6 and 133.9 → 136.5 tokens/s of generation, 1,326 → 1,363 and 1,975 → 2,074 tokens/s of prompt; load 64.7 → 63.2 ms; peak memory 812.4 → 812.5 MB. Nothing in the f32 mode got slower.
+
+**The workloads at the default 12 threads** (peak memory is the child's peak resident set):
+
+| | 0.4.4 f32 | 0.5.0 f32 | 0.5.0 int8 | int8 against f32 |
+| --- | --- | --- | --- | --- |
+| Short: generation, tokens/s | 159.6 | 157.6 | 153.2 | −2.8% |
+| Short: prompt, tokens/s | 1,326.4 | 1,363.3 | 1,044.6 | −23.4% |
+| Short: time to first token, ms | 24.1 | 23.5 | 30.6 | +30% |
+| Long (644-token prompt): generation, tokens/s | 133.9 | 136.5 | 130.8 | −4.2% |
+| Long: prompt, tokens/s | 1,975.0 | 2,074.2 | 981.2 | −52.7% |
+| Long: time to first token, ms | 259.2 | 246.8 | 521.8 | +111% |
+| Peak resident memory, MB | 812.4 | 812.5 | 545.4 | −32.9% |
+| Load time, ms | 64.7 | 63.2 | 310.2 | +247 ms |
+| Weights in memory, MB | not recorded | 538.1 | 151.4 | −71.9% |
+
+The peak footprint of Phase 33's CLI measurement was 542.2 MB in f32 and 275.0 MB in int8 (−49%); the resident-set figure above also counts the file's mapped pages.
+
+**The thread sweep, decode** (ms per generated token; int8 against the same run's f32 in brackets):
+
+| Threads | After 32: 0.4.4 f32 | 0.5.0 f32 | int8 | After 512: 0.4.4 f32 | 0.5.0 f32 | int8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 8.70 | 8.57 | 10.82 (+26%) | 12.64 | 12.23 | 14.32 (+17%) |
+| 2 | 6.60 | 6.49 | 7.83 (+21%) | 8.87 | 8.54 | 9.54 (+12%) |
+| 4 | 6.14 | 5.97 | 6.06 (+1%) | 7.78 | 7.39 | 7.46 (+1%) |
+| 8 | 6.13 | 6.22 | 6.33 (+2%) | 7.20 | 7.10 | 7.64 (+8%) |
+| 12 | 6.29 | 6.34 | 6.51 (+3%) | 7.46 | 7.35 | 7.66 (+4%) |
+| 16 | 6.84 | 6.84 | 7.18 (+5%) | 7.94 | 7.86 | 8.46 (+8%) |
+
+**The thread sweep, prompt** (ms; int8 against f32 in brackets):
+
+| Threads | 128 tokens: 0.4.4 f32 | 0.5.0 f32 | int8 | 644 tokens: 0.4.4 f32 | 0.5.0 f32 | int8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 339.7 | 333.8 | 770.1 (+131%) | 2,831 | 2,790 | 4,869 (+75%) |
+| 2 | 210.8 | 209.8 | 432.5 (+106%) | 1,497 | 1,520 | 2,640 (+74%) |
+| 4 | 120.9 | 119.2 | 291.1 (+144%) | 856.6 | 866.3 | 1,478 (+71%) |
+| 8 | 70.6 | 68.9 | 145.7 (+111%) | 455.0 | 460.7 | 880.4 (+91%) |
+| 12 | 63.2 | 59.5 | 118.6 (+99%) | 378.4 | 364.7 | 717.1 (+97%) |
+| 16 | 72.2 | 71.9 | 137.5 (+91%) | 424.3 | 410.0 | 790.8 (+93%) |
+
+The prefill group at 12 threads (batched, ms) is 22.4 / 43.8 / 58.9 / 245.0 / 360.6 in f32 and 29.1 / 62.9 / 117.2 / 534.7 / 712.1 in int8 at 32, 67, 128, 512 and 644 tokens. The one-token path is within 6% of f32's at every length (it is the same decode step). The sweep's rule picks 8 threads for f32 and 4 for int8; the default stays 12 by the owner's standing decision.
+
+**The profile of 32.1, repeated on the 0.5.0 build** (`/tmp/oxy-prof6`, timers in a copy of the source, ms per step or prompt at one thread and 12; the f32 totals reproduce the 0.4.4 profile of 32.1 to within 5%):
+
+| | f32, 1 thread | int8, 1 thread | f32, 12 threads | int8, 12 threads |
+| --- | --- | --- | --- | --- |
+| Decode step after 32 tokens, total | 8.14 | 10.47 | 5.72 | 5.74 |
+| of which gate and up (1536×576) | 3.07 | 4.01 | 2.11 | 2.01 |
+| of which 576×576 (q, o) | 1.16 | 1.51 | 1.23 | 1.54 |
+| of which 192×576 (k, v) | 0.39 | 0.50 | 0.42 | 0.49 |
+| of which unembedding (49152×576) | 1.63 | 2.14 | 0.42 | 0.24 |
+| Prompt of 644 tokens, total | 2,784 | 4,865 | 327 | 682 |
+| of which gate and up | 811 | 1,887 | 82.4 | 299 |
+| of which attention | 1,144 | 1,145 | 106.7 | 105.7 |
+
+At one thread every int8 product costs 1.3× its f32 time in a decode step (the conversion and the extra operations of §4's order cost more than the bytes saved). At 12 threads the unembedding, the one product that is memory-bound, is 1.8× faster in int8 (0.24 against 0.42 ms), the gate and up products are 5% faster, and the products below the hand-over threshold (192×576 and 576×576, run whole on the calling thread) are the ones that lose, 0.4 ms between them, which brings the step to parity. The attention, the norms and the other small operations are the same in both modes. In the prompt, the products are the whole difference: each is 2.2 to 2.4× slower at one thread, and gate and up are 3.6× slower at 12 threads.
+
+**Hand-over threshold, tested and kept.** Lowering the threshold so the 576×576 product is divided (300,000 multiply-adds) or the 192×576 one as well (100,000) made the 12-thread decode step slower (6.09 and 7.28 ms against 5.74 ms after 32 tokens): the cost of the hand-over is larger than the product's gain. It stays at 500,000 for both modes.
+
+**What the release is worth.** On the 135M model, 8-bit weights are a memory saving and a speed loss. The weights are 3.6 times smaller (538 to 151 MB) and the process's peak resident set a third smaller (813 to 545 MB), and decode is at parity from 4 threads (1% to 8% slower, the session's swing is about 3%) and 12% to 26% slower at 1 and 2 threads. The prompt is 1.7 to 2.4 times slower at every thread count, because the quantized product converts every weight to f32 and its fixed order costs about 2.5 times the operations of the f32 blocked kernel; the blocked quantized kernel of task 34.5 made the prompt about 22% faster than the plain loop and no more. On the 1.7B model (Phase 34's measurement, 6.9 GB of weights in f32) the memory system is the limit and decode is 1.57 to 1.66 times faster at 8 and 12 threads and 0.75 to 0.87 times at 1 and 4 threads, with 2.45 GB of peak footprint against 6.90 GB. A negative result for speed on the small model, a positive one on the large model, and in both a memory saving of two thirds.
+
+**What it cost in deviation** (Phase 35, against the 64-bit reference, 135M model): the median logit error 0.45 to 0.55 (the f32 mode: under 5e-4), the largest 6.4 to 8.5 (6.4 to 7.7 in the other four categories; 1.1 to 2.9 after each prompt's first position), the top token matching at 97.5% to 98.1% of positions, and 5 of the 12 greedy continuations departing from the reference, the earliest at the 7th token. The 1.7B model's deviation was not measured: the oracle's fixtures are for the 135M model only.
+
+**The SFD settling (task 36.5, 2026-12-02).** With the owner's permission: Requirements 0.14 (approved by the owner on 2026-12-02) enters the S-12 thresholds and report, closes the thresholds and block-size questions, opens the larger-model and pre-quantized-file questions and absorbs §8's rows; the Specification (0.11, edited in place) names Requirements 0.14 as its upstream and records the thresholds in §11, the blocked quantized kernel and the kept hand-over threshold in §4 and the open items closed in §19. Pins checked by search: the plan, the release note and the Specification name Requirements 0.14 or 0.13 and Specification 0.11 as they stand. **The sfd-standard compliance review was not run:** no tool for it is available to this session, so the cross-references were checked by hand only (every statement about thresholds, the departure, the hand-over threshold and the blocked kernel was searched for in both documents and the stale ones rewritten). The owner approved Requirements 0.14 and confirmed the two items marked "for the owner" (block size 32 kept, the quantized hand-over threshold kept at 500,000) on 2026-12-02, and reviewed the release note and §7.
+
 ## 8. Upstream feedback
 
 Recorded here for the upstream owner; the approved documents are not edited from this plan without the owner's permission. This section is a permanent record.
@@ -255,7 +326,7 @@ Recorded here for the upstream owner; the approved documents are not edited from
 | --- | --- | --- |
 | Task 32.2 (the kernel measurement, 2026-12-01) | Specification §4 (the quantized dot product), FR-57 | The order of additions as written (16 lanes per block, summed block by block, the scale on the block's sum) is 4× to 5× slower than f32 at one thread; keeping 16 lanes across the blocks and applying each block's scale lane-wise (variant D, §7) is 0.7× to 0.9× of f32 at one thread and 1.25× to 1.6× at 4 to 12 threads. Proposed: replace the definition by variant D's order before task 34.2. Needs the owner's permission to edit the approved Specification. **Approved by the owner on 2026-12-01 and edited in place in Specification 0.11 §4 (unfused, no FR-57 change); Phase 34 builds variant D.** |
 | Task 32.2 | Requirements S-12, FR-58 | The largest logit error is set by the first prompt position (6.4 to 8.5; later positions under 3, median 0.5), so a threshold on the largest error alone would hide what the model does after position 0. Proposed: S-12's report and thresholds give the largest error with and without position 0, plus the median. Decision at task 35.3. |
-| Task 35.3 (2026-12-02) | Requirements S-12 | The owner set the thresholds above. S-12 says they enter the Requirements by version bump; that bump (and the matching change of the S-12 report to the largest error with and without position 0 and the median) is pending the owner's permission, to be settled with the SFD in Phase 36. |
+| Task 35.3 (2026-12-02) | Requirements S-12 | The owner set the thresholds above. S-12 says they enter the Requirements by version bump; that bump (and the matching change of the S-12 report to the largest error with and without position 0 and the median) was written, with the owner's permission of 2026-12-02, as Requirements 0.14 (approved on 2026-12-02) in task 36.5. |
 
 ## 9. Open Questions
 

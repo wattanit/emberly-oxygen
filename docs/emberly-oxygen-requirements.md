@@ -2,9 +2,9 @@
 
 Oct 27, 2026 · @Wattanit
 
-**Version:** 0.13\
+**Version:** 0.14\
 **Status:** approved\
-**Date:** 2026-12-01\
+**Date:** 2026-12-02\
 **Owner:** Wattanit\
 **Companion documents:** Emberly Oxygen — Technical Specification 0.11 (downstream)
 
@@ -167,7 +167,7 @@ The thresholds below are initial values; tune with the first measured comparison
 - **S-9 — Sampling distribution agreement.** For every prompt and setting in the stored set (FR-31), the largest absolute difference between the engine's adjusted distribution and the stored one is at most 1e-5: the smallest round decimal at least twice the worst error measured on the prompt set, the rule used for S-1, so the worst case uses at most half of it. Every setting is judged, with no exemption for a cutoff near the engine's rounding, because none was found on the prompt set. The engine's distribution is judged, not its draws, because the distribution is the part with a correct answer. Not guaranteed: the value rests on measurements from one machine.
 - **S-10 — Draws follow the distribution.** Over a fixed number of draws with a fixed seed, the observed token frequencies are consistent with the engine's adjusted distribution under a stated statistical test. The seed is fixed so that the test is deterministic: a test that can fail by chance is not a test (FR-28). Not guaranteed: a statistical test over finitely many draws cannot rule out a small bias; it catches a wrong distribution, not a slightly wrong one.
 - **S-11 — Chat template agreement.** For every conversation in the stored set (FR-39) the rendered text equals the reference's character for character and the token IDs equal the reference's exactly. Both are checked because the text can match while the markers encode as characters (FR-33). There is no tolerance: a template is text, and a difference of one character is a different prompt.
-- **S-12 — Quantized deviation, per category.** In the int8 mode (FR-55), for every prompt category (FR-3), against the 64-bit reference: the largest logit error, the share of positions whose top token matches (near-ties as in S-3 excepted), and the median and the earliest position at which a greedy continuation departs, are each within a threshold of that category's own, and the 32-bit mode's values are reported beside them (FR-58). The thresholds are not set before the first measurement: the owner decides them from it, by the rule used for S-1 (§13), and they enter this document by version bump. Until then a measurement without a threshold judges nothing and is reported.
+- **S-12 — Quantized deviation, per category.** In the int8 mode (FR-55), for every prompt category (FR-3), against the 64-bit reference: the largest logit error, the share of positions whose top token matches (near-ties as in S-3 excepted), and the median and the earliest position at which a greedy continuation departs, are each within a threshold of that category's own, and the 32-bit mode's values are reported beside them (FR-58). The thresholds were set by the owner on 2026-12-02 from the first measurement (plan 0.5.0 §7), by the rule used for S-1 (about twice the worst measured value), one set for every category: the median logit error is at most 1.1 (worst measured 0.545), the share of positions whose top token matches at least 95% (worst 97.5%), the largest logit error at any position but each prompt's first at most 6 (worst 2.94), and the largest logit error at most 20 (worst 8.45). The earliest position at which a greedy continuation departs is reported and not judged: the first measurement's earliest, the 7th token, lies within the range a scale fault gives (the 0th to the 6th), so a threshold on it could not separate the two. The report gives the largest error with and without each prompt's first position, because the first position carries the largest error (6 to 8, against under 3 at every later position), and the median. A category over a threshold fails the release (S-5).
 - **S-5 — Judged per category.** A release passes only if every prompt category (FR-3) passes. Averages are never used, because an aggregate can stay flat while one category fails.
 - **S-6 — Reproducible output.** For identical input, the same build on the same machine produces logits that differ between runs by no more than S-1 allows, and greedy continuations that are identical except at near-ties (S-3). Without this, a benchmark or correctness result cannot be reproduced. Bit-identical output is not required, because parallel computation may change the order of additions between runs; this engine's own threads do not (FR-43) and neither does its blocked product, whose element sums are independent of the tile and the row division (FR-46), so its output does not vary with the thread count.
 - **S-7 — Benchmark conditions.** Every recorded benchmark runs on one designated machine. Each measurement is repeated and reported as the median with its spread, so a single noisy run is never taken as a result.
@@ -185,9 +185,14 @@ These are requirements because the project's second purpose (§1), a measured an
 
 ## 13. Open Questions
 
-- **The thresholds of S-12.** Resolver: owner, from the first per-category measurement of the int8 mode (plan 0.5.0), as S-1's were set; the rule and, if the owner wishes, per-category values are recorded here and in S-12 by version bump.
-- **The block size and whether a block is 32 values or a whole row (FR-55).** The draft's value is a block of 32 along the input dimension, because every input length of the model (576 and 1,536) divides by it and a block bounds the damage an outlier does to its neighbours. Resolver: owner, from a measurement of both in plan 0.5.0's first phase.
+- **Whether int8 is judged on larger models (S-12).** The oracle's fixtures exist for the 135M model only, so the 1.7B model's deviation was not measured in 0.5.0 although its speed and memory were (plan 0.5.0 §7). Resolver: owner, when a release needs the larger model judged; it needs a 64-bit reference run of that model.
+- **Whether the pre-quantized weight file is built (§2.2).** Loading quantizes in 0.31 s against 0.06 s for f32; a file stored in int8 would remove it and halve the file's size. Resolver: owner, in a later release (decided on 2026-12-02 to keep it for future work).
 - **Whether a byte the vocabulary cannot represent should be warned about or rejected instead of silently dropped (FR-13).** Resolver: owner, when a release changes tokenization behavior; the engine and the reference agree today.
+
+### Resolved since 0.13
+
+- **The thresholds of S-12 (S-12).** Set by the owner on 2026-12-02 from the first per-category measurement by the rule used for S-1: median logit error at most 1.1, top-1 match at least 95%, largest error after each prompt's first position at most 6, largest error at most 20, greedy departure reported only; one set for every category. Every category passes. Entered in S-12 by this version, as S-12 required.
+- **The block size (FR-55).** 32 values, the draft's value, kept: measured on fake-quantized weights against 16, 64 and a whole row, it gave about half the largest error of a whole row and 16 gained little (plan 0.5.0 §7, Phase 32). Confirmed by the owner on 2026-12-02.
 
 ### Resolved since 0.12
 
@@ -239,6 +244,17 @@ From plan 0.1.0 §9 (G-25). Every row addressed to this document, absorbed or re
 | Task 6.1, §13 machine | Absorbed: resolved ledger above. |
 | Task 6.5, HC-2 | Rejected as a requirement change: HC-2 stays as written. The weak baseline is a Specification matter (§12). |
 | Phase 4 exit, S-1 and S-2 | Absorbed: thresholds kept, measured errors recorded in the resolved ledger above. |
+
+### Feedback absorbed in 0.14
+
+From plan 0.5.0 §8 (G-25). Every row addressed to this document, absorbed or rejected:
+
+| Plan row | Disposition |
+| --- | --- |
+| Task 32.2 (the kernel's order, 2026-12-01) | No change to FR-57: it does not name the order, which is the Specification's (§4, edited in place with the owner's permission). |
+| Task 32.2, task 35.3 (S-12's report and thresholds) | Absorbed into S-12: the thresholds the owner set on 2026-12-02, and the report of the largest error with and without each prompt's first position and the median. The departure is reported only, for the reason S-12 now states. |
+| Task 35.4 (`WrongScale`) | No change to FR-58: it already requires a fault in the quantized path that S-12 must fail; which fault is the Specification's (§17). |
+| Phase 34 and 36 measurements | Open questions added to §13: whether the larger model is judged, and the pre-quantized weight file. FR-59's figures are in the release note and the plan's §7. |
 
 ### Feedback absorbed in 0.13
 

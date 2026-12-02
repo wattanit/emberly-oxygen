@@ -16,20 +16,20 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 
 ## 36.2
 
-- [ ] See the plan's task 36.2.
+- [x] See the plan's task 36.2.
 
 ## 36.3
 
-- [ ] See the plan's task 36.3.
+- [x] See the plan's task 36.3.
 
 ## 36.4
 
-- [ ] See the plan's task 36.4.
+- [x] See the plan's task 36.4.
 
 ## 36.5
 
-- [ ] See the plan's task 36.5.
+- [x] See the plan's task 36.5 (documents written and approved by the owner on 2026-12-02; the compliance review was not run, see plan §7).
 
 ## 36.6
 
-- [ ] See the plan's task 36.6.
+- [x] See the plan's task 36.6 (the owner reviewed the rows and the note on 2026-12-02; the merge and the tag are asked separately and not done).
