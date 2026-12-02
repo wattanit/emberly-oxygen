@@ -14,6 +14,8 @@ mod kv_cache;
 mod model;
 mod ops;
 mod pool;
+mod qops;
+mod quant;
 mod rng;
 mod sampling;
 mod safetensors;
@@ -29,10 +31,11 @@ pub use error::Error;
 #[cfg(feature = "negative-controls")]
 pub use fault::Fault;
 pub use generate::{generate, generate_with, Generation, Stats};
-pub use model::{Capture, Logits, Model, Session};
+pub use model::{Capture, Logits, Model, Session, WeightFormat};
 pub use sampling::{distribution, Sampling};
 #[cfg(feature = "negative-controls")]
 pub use sampling::distribution_with_fault;
+pub use quant::{QTensor, QUANT_BLOCK};
 pub use tensor::Tensor;
 pub use tokenizer::{StreamDecoder, Tokenizer};
 

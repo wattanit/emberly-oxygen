@@ -16,6 +16,12 @@
 //! recorded runs as median, minimum and maximum (S-7).
 
 //!
+//! The weight format (FR-59): `cargo bench -- --weights int8` runs the groups that depend on the
+//! weights (the two workloads, the prefill group and the thread sweep) with the matrices quantized
+//! to int8 and records their rows with `"weights": "int8"`; the kernel and sampling groups do not
+//! read the model's weights and are recorded by the default `f32` run only. Every row carries
+//! `weights`. The child reports the weights' size in memory as `weight_bytes`.
+//!
 //! The record (FR-9): one JSON line per workload is appended to
 //! `results/benchmarks.jsonl` once every workload has finished, each carrying
 //! the version, commit, dirty flag, machine, build and timestamp. With
@@ -69,19 +75,20 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::hint::black_box;
 use std::time::Duration;
 
-use emberly_oxygen::{generate, kernels, Logits, Model, Sampling, Tensor, Tokenizer};
+use emberly_oxygen::{generate, kernels, Logits, Model, Sampling, Tensor, Tokenizer, WeightFormat};
 use serde_json::{json, Value};
 
 const WARMUP_RUNS: usize = 1;
 const RECORDED_RUNS: usize = 5;
 
 /// The measurements a child reports, in the order they are summarized.
-const METRICS: [&str; 5] = [
+const METRICS: [&str; 6] = [
     "time_to_first_token_ms",
     "prompt_tokens_per_s",
     "generation_tokens_per_s",
     "load_ms",
     "peak_rss_bytes",
+    "weight_bytes",
 ];
 
 struct Workload {
@@ -103,6 +110,27 @@ fn main() {
         }
         None => parent(),
     }
+}
+
+/// The weight format this run measures: `--weights int8`, or `f32` (the default). Any other value
+/// stops the benchmark before anything runs.
+fn weight_format() -> WeightFormat {
+    let args: Vec<String> = std::env::args().collect();
+    match args.iter().position(|a| a == "--weights").map(|at| args.get(at + 1).map(String::as_str)) {
+        None | Some(Some("f32")) => WeightFormat::F32,
+        Some(Some("int8")) => WeightFormat::Int8,
+        Some(other) => fail(&format!("--weights takes f32 or int8, not {other:?}")),
+    }
+}
+
+/// Loads the model in this run's weight format at the default thread count, or at `threads`.
+fn load_model(threads: Option<usize>) -> Model {
+    let format = weight_format();
+    match threads {
+        Some(n) => Model::load_with_format(&model_dir(), n, format),
+        None => Model::load_with_default_threads(&model_dir(), format),
+    }
+    .unwrap_or_else(|e| fail(&e.to_string()))
 }
 
 /// Prints the reason and exits non-zero: the benchmark stops, and nothing is
@@ -203,9 +231,12 @@ fn parent() {
         let used = recorded[0]["threads"].as_u64().unwrap_or_else(|| fail("a child did not report its thread count")) as usize;
         rows.push(record::row(&conditions, threads::with_threads(fields, used), &results));
     }
-    rows.extend(kernel_rows(&conditions));
-    rows.extend(batched_kernel_rows(&conditions));
-    rows.extend(sampling_rows(&conditions));
+    // The kernel and sampling groups do not read the model's weights: the default run records them.
+    if weight_format() == WeightFormat::F32 {
+        rows.extend(kernel_rows(&conditions));
+        rows.extend(batched_kernel_rows(&conditions));
+        rows.extend(sampling_rows(&conditions));
+    }
     rows.extend(prefill_rows(&conditions));
     rows.extend(thread_rows(&conditions));
     write_rows(&rows, dry_run);
@@ -218,7 +249,7 @@ fn parent() {
 /// is timed the two paths must agree on the last logits (FR-41), so a number is
 /// never recorded for a path that computes something else.
 fn prefill_rows(conditions: &record::Conditions) -> Vec<Value> {
-    let model = Model::load(&model_dir()).unwrap_or_else(|e| fail(&e.to_string()));
+    let model = load_model(None);
     let tokenizer = Tokenizer::load(&model_dir()).unwrap_or_else(|e| fail(&e.to_string()));
     let long = workloads().into_iter().max_by_key(|w| w.prompt_tokens).unwrap_or_else(|| fail("prompts.json lists no workload"));
     let base = tokenizer.encode(&long.text).unwrap_or_else(|e| fail(&e.to_string()));
@@ -276,7 +307,7 @@ fn thread_rows(conditions: &record::Conditions) -> Vec<Value> {
     let mut rows = Vec::new();
     let (mut decode_at_512, mut prompt_at_644) = (Vec::new(), Vec::new());
     for count in threads::counts_for(cores) {
-        let model = Model::load_with_threads(&model_dir(), count).unwrap_or_else(|e| fail(&e.to_string()));
+        let model = load_model(Some(count));
         // Identical logits first: the prompt's last logits at every length, and one step after it.
         for &n in &lengths {
             let ids = prefill::prompt_ids(&base, n);
@@ -625,6 +656,7 @@ fn conditions() -> record::Conditions {
         debug_assertions: cfg!(debug_assertions),
         warmup_runs: WARMUP_RUNS,
         recorded_runs: RECORDED_RUNS,
+        weights: weight_format().name().to_owned(),
     }
 }
 
@@ -711,7 +743,7 @@ fn summarize(runs: &[Value], metric: &str) -> stats::Spread {
 fn run_child(id: &str) -> Value {
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find this program: {e}")));
     let out = Command::new(exe)
-        .args(["--child", id])
+        .args(["--child", id, "--weights", weight_format().name()])
         .output()
         .unwrap_or_else(|e| fail(&format!("cannot start a child process: {e}")));
     if !out.status.success() {
@@ -726,7 +758,7 @@ fn run_child(id: &str) -> Value {
 fn child(w: &Workload) {
     let dir = model_dir();
     let start = Instant::now();
-    let model = Model::load(&dir).unwrap_or_else(|e| fail(&e.to_string()));
+    let model = load_model(None);
     let tokenizer = Tokenizer::load(&dir).unwrap_or_else(|e| fail(&e.to_string()));
     let load = start.elapsed();
 
@@ -750,6 +782,7 @@ fn child(w: &Workload) {
             "prompt_tokens_per_s": stats.prompt_tokens_per_second(),
             "generation_tokens_per_s": stats.generation_tokens_per_second(),
             "peak_rss_bytes": peak_rss_bytes(),
+            "weight_bytes": model.weight_bytes(),
         })
     );
 }

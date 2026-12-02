@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use emberly_oxygen::{generate_with, Chat, Error, Model, Sampling, Stats, Tokenizer};
+use emberly_oxygen::{generate_with, Chat, Error, Model, Sampling, Stats, Tokenizer, WeightFormat};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
@@ -74,6 +74,12 @@ struct GenerateArgs {
     /// The output does not depend on the count.
     #[arg(long, value_name = "N")]
     threads: Option<usize>,
+
+    /// How the model's matrices are held in memory: `f32` (the default, as published) or
+    /// `int8` (quantized at load in blocks of 32 values, about a quarter of the memory;
+    /// the output differs slightly from `f32`'s, and does not depend on the thread count).
+    #[arg(long, value_name = "FORMAT", default_value = "f32")]
+    weights: String,
 
     /// Print run statistics to standard error: model load time, prompt and
     /// generated token counts, time to first token (from receiving the prompt to
@@ -148,6 +154,12 @@ struct ChatArgs {
     #[arg(long, value_name = "N")]
     threads: Option<usize>,
 
+    /// How the model's matrices are held in memory: `f32` (the default, as published) or
+    /// `int8` (quantized at load in blocks of 32 values, about a quarter of the memory;
+    /// the output differs slightly from `f32`'s, and does not depend on the thread count).
+    #[arg(long, value_name = "FORMAT", default_value = "f32")]
+    weights: String,
+
     /// Log more, to standard error: -v run summary and timings, -vv each decode
     /// step, -vvv each layer within each step. By default only warnings and errors.
     #[arg(short, long, action = ArgAction::Count)]
@@ -173,7 +185,7 @@ fn run_generate(args: GenerateArgs) -> Result<(), String> {
     };
 
     let start = Instant::now();
-    let model = load_model(&args.model, args.threads)?;
+    let model = load_model(&args.model, args.threads, &args.weights)?;
     let tokenizer = Tokenizer::load(&args.model).map_err(|e| e.to_string())?;
     let load_time = start.elapsed();
 
@@ -202,14 +214,14 @@ fn run_generate(args: GenerateArgs) -> Result<(), String> {
         generate_with(&model, &tokenizer, &prompt, args.max_new_tokens, &sampling, &mut write).map_err(|e| e.to_string())?;
 
     if args.stats {
-        print_stats(load_time, &generation.stats);
+        print_stats(load_time, model.weight_format(), &generation.stats);
     }
     Ok(())
 }
 
 fn run_chat(args: ChatArgs) -> Result<(), String> {
     init_logging(args.verbose, args.log_file.as_deref())?;
-    let model = load_model(&args.model, args.threads)?;
+    let model = load_model(&args.model, args.threads, &args.weights)?;
     let tokenizer = Tokenizer::load(&args.model).map_err(|e| e.to_string())?;
 
     let mut sampling = Sampling {
@@ -265,11 +277,22 @@ fn run_chat(args: ChatArgs) -> Result<(), String> {
     }
 }
 
-/// Loads the model with the thread count asked for, or the default one.
-fn load_model(dir: &Path, threads: Option<usize>) -> Result<Model, String> {
+/// The weight format a `--weights` value names (Spec §9); any other value is an error naming the
+/// option and the value, before the model is touched.
+fn parse_weights(value: &str) -> Result<WeightFormat, String> {
+    match value {
+        "f32" => Ok(WeightFormat::F32),
+        "int8" => Ok(WeightFormat::Int8),
+        other => Err(format!("unsupported value {other:?} for --weights: expected f32 or int8")),
+    }
+}
+
+/// Loads the model with the thread count and weight format asked for, or the defaults.
+fn load_model(dir: &Path, threads: Option<usize>, weights: &str) -> Result<Model, String> {
+    let format = parse_weights(weights)?;
     match threads {
-        Some(n) => Model::load_with_threads(dir, n),
-        None => Model::load(dir),
+        Some(n) => Model::load_with_format(dir, n, format),
+        None => Model::load_with_default_threads(dir, format),
     }
     .map_err(|e| e.to_string())
 }
@@ -317,7 +340,7 @@ fn read_stdin() -> Result<String, String> {
 }
 
 /// The `--stats` report (FR-21), on standard error.
-fn print_stats(load_time: Duration, stats: &Stats) {
+fn print_stats(load_time: Duration, format: WeightFormat, stats: &Stats) {
     let seconds = |d: Duration| format!("{:.3} s", d.as_secs_f64());
     let first = stats.time_to_first_token.map_or("-".into(), seconds);
     let rate = stats
@@ -326,11 +349,13 @@ fn print_stats(load_time: Duration, stats: &Stats) {
     let report = format!(
         "\n\n---------- stats ----------\n\
          model load:          {}\n\
+         weights:             {}\n\
          prompt tokens:       {}\n\
          generated tokens:    {}\n\
          time to first token: {first}\n\
          generation:          {rate}\n",
         seconds(load_time),
+        format.name(),
         stats.prompt_tokens,
         stats.generated_tokens,
     );

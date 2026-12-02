@@ -220,3 +220,45 @@ fn fr43_fr44_a_chat_reply_does_not_depend_on_the_thread_count() {
     assert!(!one.is_empty());
     assert_eq!(reply("5"), one);
 }
+
+// FR-55, Spec §9: --weights takes f32 or int8; anything else is an error exit (code 1, not a usage
+// error) naming the option and the value, with nothing on standard output, before any computation;
+// the same for chat.
+#[test]
+fn fr55_an_unknown_weight_format_is_rejected_naming_the_option_and_value() {
+    for bad in ["fp16", "INT8", "4bit", ""] {
+        let r = generate(&["--max-new-tokens", "4", "--weights", bad, "Hello"]);
+        assert_error(&r, &["weights", &format!("{bad:?}")]);
+        assert!(r.elapsed < Duration::from_secs(5), "{bad}: took {:?}", r.elapsed);
+        assert_error(&common::chat(&["--weights", bad], ""), &["weights", &format!("{bad:?}")]);
+    }
+}
+
+// FR-55, FR-57, S-6, Spec §9: an int8 run produces text, the same text at every thread count, and
+// the stats line names the format; the default is f32, which names itself.
+#[test]
+fn fr55_fr57_int8_output_does_not_depend_on_the_thread_count_and_stats_name_the_format() {
+    let (prompt, _, _, _) = english_short();
+    let mut first: Option<String> = None;
+    for threads in ["1", "3", "16"] {
+        let r = generate(&["--max-new-tokens", "16", "--weights", "int8", "--threads", threads, "--stats", &prompt]);
+        assert_eq!(r.code, 0, "{threads}: {}", r.stderr);
+        let text = String::from_utf8(r.stdout).unwrap();
+        assert!(!text.is_empty());
+        assert!(r.stderr.lines().any(|l| l.starts_with("weights:") && l.ends_with("int8")), "{}", r.stderr);
+        match &first {
+            None => first = Some(text),
+            Some(want) => assert_eq!(&text, want, "{threads} threads changed the int8 text"),
+        }
+    }
+    let r = generate(&["--max-new-tokens", "2", "--stats", &prompt]);
+    assert!(r.stderr.lines().any(|l| l.starts_with("weights:") && l.ends_with("f32")), "{}", r.stderr);
+}
+
+// FR-55: chat takes --weights too.
+#[test]
+fn fr55_chat_runs_with_int8_weights() {
+    let r = common::chat(&["--temperature", "0", "--max-new-tokens", "6", "--weights", "int8"], "Hello\n");
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(!r.stdout.is_empty());
+}

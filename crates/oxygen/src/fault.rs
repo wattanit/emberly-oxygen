@@ -38,6 +38,11 @@ pub enum Fault {
     /// The repetition penalty is inverted: positive logits of repeated tokens
     /// are multiplied and negative ones divided (FR-27).
     PenaltyWrongSign,
+    /// Every scale of one quantized matrix, the middle layer's `down_proj`, is doubled, as a
+    /// wrong rescaling in the quantizer would leave it (FR-58, Spec §17). Applied to the weights
+    /// when injected, and only in the int8 mode. One block's scale doubled changes nothing
+    /// beyond the quantization's own noise (plan 0.5.0 §7), so the fault is the whole matrix.
+    WrongScale,
 }
 
 /// Uninhabited: there is no way to build one.

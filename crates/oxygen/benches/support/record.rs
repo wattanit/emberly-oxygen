@@ -33,6 +33,9 @@ pub struct Conditions {
     pub debug_assertions: bool,
     pub warmup_runs: usize,
     pub recorded_runs: usize,
+    /// The weight format of the run, `f32` or `int8` (FR-59). Rows recorded before 0.5.0 have
+    /// no such field and were `f32`.
+    pub weights: String,
 }
 
 /// The kernel variants the kernel group times besides the engine's own kernel
@@ -70,6 +73,7 @@ pub fn row(conditions: &Conditions, fields: Value, results: &[(&str, Spread)]) -
         "build": {"profile": c.profile, "debug_assertions": c.debug_assertions},
         "warmup_runs": c.warmup_runs,
         "recorded_runs": c.recorded_runs,
+        "weights": c.weights,
     });
     let object = row.as_object_mut().expect("a row is an object");
     if let Value::Object(own) = fields {
