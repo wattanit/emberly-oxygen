@@ -6,9 +6,13 @@ Proves: what 8-bit weights are worth against 0.4.4 and what they cost in deviati
 
 Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, quantized activations or KV cache.
 
+## 36.0
+
+- [x] Added to the plan: the benchmark program records `weights` and runs with `--weights int8`.
+
 ## 36.1
 
-- [ ] See the plan's task 36.1.
+- [x] See the plan's task 36.1.
 
 ## 36.2
 
