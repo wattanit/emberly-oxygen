@@ -69,6 +69,7 @@ fn conditions() -> Conditions {
         debug_assertions: false,
         warmup_runs: 1,
         recorded_runs: 5,
+        weights: "f32".into(),
     }
 }
 
@@ -85,7 +86,7 @@ fn a_row_carries_its_conditions_and_results() {
             "memory_bytes": 137_438_953_472u64, "os": "macos", "os_version": "26.3", "arch": "aarch64",
         },
         "build": {"profile": "bench", "debug_assertions": false},
-        "warmup_runs": 1, "recorded_runs": 5,
+        "warmup_runs": 1, "recorded_runs": 5, "weights": "f32",
         "group": "workloads", "workload": "short", "prompt_tokens": 32, "new_tokens": 128,
         "results": {"generation_tokens_per_s": {"median": 20.3, "min": 20.2, "max": 20.4}},
     });
@@ -315,4 +316,14 @@ fn fr41_fr47_the_sweeps_agreement_bound_is_the_batched_against_one_token_bound()
     assert!(!prefill::agree(2e-3));
     assert!(!prefill::agree(f64::INFINITY), "paths of different shapes never agree");
     assert!(!prefill::agree(f64::NAN));
+}
+
+// FR-59, Spec §12: every row names the weight format it was measured with, `f32` or `int8`; a row
+// of an int8 run says so, so the two modes' rows can be told apart and compared.
+#[test]
+fn a_row_names_its_weight_format() {
+    let mut c = conditions();
+    assert_eq!(row(&c, json!({}), &[])["weights"], "f32");
+    c.weights = "int8".into();
+    assert_eq!(row(&c, json!({"group": "threads"}), &[])["weights"], "int8");
 }

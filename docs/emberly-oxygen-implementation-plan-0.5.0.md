@@ -93,6 +93,7 @@ All of 0.4.4's rules hold. The ones this release leans on, and what it adds:
 
 | # | Task | Cites |
 | --- | --- | --- |
+| 36.0 | (Added; the plan had no task for it.) The benchmark program records `weights` on every row and runs the weight-dependent groups (workloads, prefill, thread sweep) with `--weights int8`, reporting the weights' size as `weight_bytes`; the kernel and sampling groups are recorded by the f32 run only. Test first: a row names its weight format. | FR-59, Spec §12 |
 | 36.1 | Bump the workspace version to 0.5.0 and confirm a clean tree (its own commit, so the rows are recorded from a clean tree at a commit that names the version). | Spec §12, §16 |
 | 36.2 | Run `cargo test --no-fail-fast`, then `cargo bench` for both modes, at the default log level, under `caffeinate`: the two workloads, the prefill sweep, the decode group and the thread sweep with the `weights` field, against 0.4.4's rows. A failing test run stops here. Rerun the guard. | FR-59, FR-9, S-7 |
 | 36.3 | Record in §7: the rows against 0.4.4's, peak memory, the load time, the weights' size, and the profile of 32.1 repeated on the 0.5.0 build; say what the release is worth and what it cost in deviation; a negative result as one. | FR-59, S-7 |
