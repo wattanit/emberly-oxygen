@@ -204,6 +204,12 @@ impl Model {
         if fault == Fault::UnfinishedTile {
             self.pool.leave_tiles_unfinished();
         }
+        if fault == Fault::WrongScale {
+            if let ModelWeights::Int8(w) = &mut self.weights {
+                let middle = w.layers.len() / 2;
+                w.layers[middle].down_proj.double_scales();
+            }
+        }
         self.fault = Some(fault);
     }
 

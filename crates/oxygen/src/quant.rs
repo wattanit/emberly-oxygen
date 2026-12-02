@@ -91,6 +91,13 @@ impl QTensor {
         }
     }
 
+    /// Doubles every scale of the matrix: the quantized weights a wrong rescaling would leave
+    /// (`Fault::WrongScale`, Spec §17).
+    #[cfg(feature = "negative-controls")]
+    pub(crate) fn double_scales(&mut self) {
+        Arc::make_mut(&mut self.scales).iter_mut().for_each(|s| *s *= 2.0);
+    }
+
     /// The bytes the matrix holds: one per value and four per scale (FR-59).
     pub fn bytes(&self) -> usize {
         self.values.len() + 4 * self.scales.len()

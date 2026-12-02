@@ -4,5 +4,6 @@
 
 pub mod fixtures;
 pub mod compare;
+pub mod deviation;
 pub mod harness;
 pub mod report;

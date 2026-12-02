@@ -216,6 +216,36 @@ Memory and load: peak footprint 6.90 GB in f32 against 2.45 GB in int8 (−65%);
 
 **The guard.** The listing of task 32.3 is byte-identical to the 0.4.4 reference at 1 and 12 threads. `cargo test --no-fail-fast`: 500 passed, 0 failed (489 before, 11 new: 6 in `qops`, 2 in `model`, 3 in the CLI package); no existing test changed.
 
+### Phase 35 — The deviation gate
+
+Harness: `crates/oxygen/tests/int8_deviation.rs` and `common/deviation.rs` (13 unit tests, written first against stubs and seen failing, then the code). The group loads the 135M model in each weight format at 4 threads and measures every prompt against the 64-bit fixtures; the f32 mode is exactly the 0.4.4 engine, so its row is the rounding floor. "Median" is the median of the per-position largest logit error over all of a category's positions; "after 1st" is the largest error at any position but each prompt's first; top-1 is the share of positions the reference does not mark as near-ties; "first" is the earliest greedy departure in the category.
+
+**The first measurement (task 35.2), int8 against the 64-bit reference, with real quantized weights** (it agrees with Phase 32's fake-quantized figures, 6.4 to 8.5 and 5 of 12 prompts departing):
+
+| Category | Prompts | Largest error | After the first position | Median | Top-1 match | Prompts departed | Earliest departure (index) | f32 mode: largest error |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| english | 2 | 7.205 | 1.077 | 0.460 | 97.8% | 1 of 2 | 27 | 0.000 |
+| thai | 2 | 6.396 | 2.941 | 0.464 | 97.8% | 2 of 2 | 7 | 0.000 |
+| code | 3 | 7.701 | 1.177 | 0.545 | 98.1% | 0 of 3 | none | 0.000 |
+| utf8-split | 2 | 8.453 | 1.328 | 0.449 | 97.5% | 1 of 2 | 11 | 0.000 |
+| long | 3 | 6.494 | 1.175 | 0.479 | 98.0% | 1 of 3 | 28 | 0.000 |
+
+(The f32 mode's figures are below 5e-4 everywhere; they print as 0.000 and 100% top-1 with no departures.)
+
+**What a scale fault looks like (probe, not kept).** Specification §17 defines `WrongScale` as one block's scale doubled in one layer. Measured on the middle layer's `down_proj`:
+
+| Fault | Largest error | Median | Top-1 match | Earliest departure |
+| --- | --- | --- | --- | --- |
+| One quantization block (as §17 reads) | 6.4 to 8.5 (as without it) | 0.449 to 0.547 | 97.5 to 98.1% | as without it |
+| One row's blocks (one output) | 6.4 to 8.5 | 0.451 to 0.558 | 97.5 to 98.6% | as without it |
+| Every scale of the matrix doubled | 7.3 to 15.8 | 2.57 to 4.30 | 80.9 to 90.1% | 0 to 6 |
+
+One doubled block changes the table by less than the quantization's own noise in every column, so no threshold the int8 mode itself passes can fail it. A matrix's worth of doubled scales is plain in the median and the top-1 share and clearly separated from the baseline there; the largest error alone would miss it in two categories.
+
+**The owner's decisions of 2026-12-02 (task 35.3).** Thresholds of S-12, one set for every category, by the rule used for S-1 (about twice the worst measured): median error at most 1.1 (worst 0.545), top-1 match at least 95% (worst 97.5%), largest error after the first position at most 6 (worst 2.94), largest error at most 20 (worst 8.45); the greedy departure is reported and not judged. They are in `tests/int8_deviation.rs`; every category passes them. `WrongScale` is defined as every scale of the middle layer's `down_proj` doubled; Specification 0.11 §17 was edited in place on the owner's permission. With the thresholds, the faulted int8 mode fails all 5 categories on the median error and the top-1 share, and the unfaulted one passes (`a_wrong_scale_fails_every_category`).
+
+**The gate.** `cargo test --no-fail-fast`: 515 passed, 0 failed (500 before, 15 new: 13 unit tests, the harness and the fault test); no existing test changed and every earlier fault still fails its control. The guard listing of 32.3 is byte-identical to 0.4.4's at 1 and 12 threads.
+
 ## 8. Upstream feedback
 
 Recorded here for the upstream owner; the approved documents are not edited from this plan without the owner's permission. This section is a permanent record.
@@ -224,6 +254,7 @@ Recorded here for the upstream owner; the approved documents are not edited from
 | --- | --- | --- |
 | Task 32.2 (the kernel measurement, 2026-12-01) | Specification §4 (the quantized dot product), FR-57 | The order of additions as written (16 lanes per block, summed block by block, the scale on the block's sum) is 4× to 5× slower than f32 at one thread; keeping 16 lanes across the blocks and applying each block's scale lane-wise (variant D, §7) is 0.7× to 0.9× of f32 at one thread and 1.25× to 1.6× at 4 to 12 threads. Proposed: replace the definition by variant D's order before task 34.2. Needs the owner's permission to edit the approved Specification. **Approved by the owner on 2026-12-01 and edited in place in Specification 0.11 §4 (unfused, no FR-57 change); Phase 34 builds variant D.** |
 | Task 32.2 | Requirements S-12, FR-58 | The largest logit error is set by the first prompt position (6.4 to 8.5; later positions under 3, median 0.5), so a threshold on the largest error alone would hide what the model does after position 0. Proposed: S-12's report and thresholds give the largest error with and without position 0, plus the median. Decision at task 35.3. |
+| Task 35.3 (2026-12-02) | Requirements S-12 | The owner set the thresholds above. S-12 says they enter the Requirements by version bump; that bump (and the matching change of the S-12 report to the largest error with and without position 0 and the median) is pending the owner's permission, to be settled with the SFD in Phase 36. |
 
 ## 9. Open Questions
 
