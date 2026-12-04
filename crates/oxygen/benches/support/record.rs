@@ -36,6 +36,9 @@ pub struct Conditions {
     /// The weight format of the run, `f32` or `int8` (FR-59). Rows recorded before 0.5.0 have
     /// no such field and were `f32`.
     pub weights: String,
+    /// The model the run measured (FR-68). Rows recorded before 0.6.0 have no such field and
+    /// measured SmolLM2-135M.
+    pub model: String,
 }
 
 /// The kernel variants the kernel group times besides the engine's own kernel
@@ -74,6 +77,7 @@ pub fn row(conditions: &Conditions, fields: Value, results: &[(&str, Spread)]) -
         "warmup_runs": c.warmup_runs,
         "recorded_runs": c.recorded_runs,
         "weights": c.weights,
+        "model": c.model,
     });
     let object = row.as_object_mut().expect("a row is an object");
     if let Value::Object(own) = fields {

@@ -43,6 +43,10 @@ pub enum Fault {
     /// when injected, and only in the int8 mode. One block's scale doubled changes nothing
     /// beyond the quantization's own noise (plan 0.5.0 §7), so the fault is the whole matrix.
     WrongScale,
+    /// The bias of every query, key and value projection is never added, as a loader that forgot the
+    /// bias tensors, or a forward pass that skipped the addition, would leave it (FR-61, Spec §17).
+    /// Acts only where there is a bias: a model without one is unchanged.
+    DroppedBias,
 }
 
 /// Uninhabited: there is no way to build one.
@@ -71,6 +75,10 @@ impl Fault {
     pub(crate) fn flips_penalty_sign(self) -> bool {
         self == Fault::PenaltyWrongSign
     }
+
+    pub(crate) fn drops_bias(self) -> bool {
+        self == Fault::DroppedBias
+    }
 }
 
 #[cfg(not(feature = "negative-controls"))]
@@ -92,6 +100,10 @@ impl Fault {
     }
 
     pub(crate) fn flips_penalty_sign(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn drops_bias(self) -> bool {
         match self {}
     }
 }

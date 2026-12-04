@@ -624,6 +624,48 @@ pub(crate) fn add_assign_pooled_min(pool: &Pool, a: &mut [f32], b: &[f32], min_e
     a.copy_from_slice(&pool.run(n, &job));
 }
 
+
+/// `y[r][i] += bias[i]` for every row `r` of `y` (rows of `bias.len()` values): the bias of a query,
+/// key or value projection (FR-61, Spec §4). It is one more f32 addition after the product has been
+/// rounded, so the element is `round(dot) + bias` whatever produced the dot product and the order of
+/// its additions is untouched.
+pub(crate) fn add_bias(y: &mut [f32], bias: &[f32]) {
+    assert!(!bias.is_empty() && y.len() % bias.len() == 0, "y must hold whole rows of {} values", bias.len());
+    for row in y.chunks_exact_mut(bias.len()) {
+        for (x, b) in row.iter_mut().zip(bias) {
+            *x += b;
+        }
+    }
+}
+
+/// The bias addition never repaid a hand-over at any size measured (plan 0.6.0 task 40.6, up to
+/// 917,504 values at the query's 896 values a row and 131,072 at the key's and value's 128): it is one
+/// addition per value over a vector the pool copies in and out, 2.7 to 400 times slower divided. Like the
+/// multiply and the residual add it stays on the calling thread, a negative result (FR-49).
+pub(crate) const MIN_BIAS_ELEMENTS: usize = usize::MAX;
+
+/// [`add_bias`] with the rows divided among the pool's threads when there are enough elements (FR-49):
+/// each element is one worker's one addition, so the result is the same at every thread count (FR-43).
+pub(crate) fn add_bias_rows_pooled(pool: &Pool, y: &mut [f32], bias: &[f32]) {
+    add_bias_rows_pooled_min(pool, y, bias, MIN_BIAS_ELEMENTS);
+}
+
+pub(crate) fn add_bias_rows_pooled_min(pool: &Pool, y: &mut [f32], bias: &[f32], min_elements: usize) {
+    assert!(!bias.is_empty() && y.len() % bias.len() == 0, "y must hold whole rows of {} values", bias.len());
+    if !elements_pay(y.len(), pool.threads(), min_elements) {
+        return add_bias(y, bias);
+    }
+    let width = bias.len();
+    let rows = y.len() / width;
+    let (source, bias) = (Arc::new(y.to_vec()), Arc::new(bias.to_vec()));
+    let job: Job = Arc::new(move |range| {
+        let mut part = source[range.start * width..range.end * width].to_vec();
+        add_bias(&mut part, &bias);
+        part
+    });
+    y.copy_from_slice(&pool.run(rows, &job));
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -1471,5 +1513,89 @@ mod tests {
         matmul_blocked_pooled_copy_min(&pool, &w, &x, count, &mut got, 0, 0);
         assert_ne!(got, want);
         assert!(got.iter().any(|v| v.is_nan()) || got.iter().zip(&want).any(|(a, b)| a != b));
+    }
+
+    // FR-61, Spec §4: `add_bias` adds `bias[i]` to element `i` of every row, by hand.
+    #[test]
+    fn add_bias_adds_the_bias_to_every_row() {
+        let mut y = [1.0, 2.0, 3.0, 10.0, 20.0, 30.0];
+        add_bias(&mut y, &[0.5, -1.0, 4.0]);
+        assert_eq!(y, [1.5, 1.0, 7.0, 10.5, 19.0, 34.0]);
+        let mut one = [1.0f32, 2.0];
+        add_bias(&mut one, &[0.25, 0.5]);
+        assert_eq!(one, [1.25, 2.5]);
+        let mut none: [f32; 0] = [];
+        add_bias(&mut none, &[1.0]);
+    }
+
+    // Spec §14: a row that is not a whole number of biases is a bug in the caller, not a silent truncation.
+    #[test]
+    #[should_panic(expected = "whole rows")]
+    fn add_bias_needs_whole_rows() {
+        add_bias(&mut [0.0; 5], &[0.0; 2]);
+    }
+
+    // FR-61: the element is one rounded addition after the rounded dot product (no fused multiply-add):
+    // 2^24 plus 1 is not representable, so the order of the operations shows.
+    #[test]
+    fn the_bias_is_one_separate_addition() {
+        let mut y = [16_777_216.0f32];
+        add_bias(&mut y, &[1.0]);
+        assert_eq!(y[0], 16_777_216.0, "round(2^24 + 1) in f32");
+        let (dot, bias) = (0.1f32 * 3.0, 0.7f32);
+        let mut z = [dot];
+        add_bias(&mut z, &[bias]);
+        assert_eq!(z[0].to_bits(), (dot + bias).to_bits());
+    }
+
+    // FR-61, FR-43, FR-49: the divided bias equals the plain one exactly, at every count, row count, width
+    // and threshold, because each element is one worker's one addition.
+    #[test]
+    fn the_bias_by_row_equals_the_plain_rows_exactly() {
+        for threads in COUNTS {
+            let pool = Pool::new(threads).unwrap();
+            for &width in &[896usize, 128, 64, 3, 1] {
+                let b = random(width as u64, width);
+                for &rows in &ROW_COUNTS {
+                    let y = random(4000 + rows as u64, rows * width);
+                    let mut want = y.clone();
+                    add_bias(&mut want, &b);
+                    for min in [0, MIN_BIAS_ELEMENTS, usize::MAX] {
+                        let mut got = y.clone();
+                        add_bias_rows_pooled_min(&pool, &mut got, &b, min);
+                        assert_eq!(got, want, "threads {threads} rows {rows} width {width} min {min}");
+                    }
+                    let mut got = y.clone();
+                    add_bias_rows_pooled(&pool, &mut got, &b);
+                    assert_eq!(got, want, "threads {threads} rows {rows} width {width} at the default threshold");
+                }
+            }
+        }
+    }
+
+    // FR-61, FR-43, FR-57: a product followed by the bias is `round(dot) + bias` in every element, bit for bit,
+    // at thread counts 1, 2, 3, 7 and 16, in the f32 and in the int8 format.
+    #[test]
+    fn a_biased_product_is_the_rounded_dot_plus_the_bias_at_every_count() {
+        let (rows, cols, count) = (130usize, 64usize, 19usize);
+        let weight = Tensor::new(vec![rows, cols], random(11, rows * cols)).unwrap();
+        let input = random(12, count * cols);
+        let bias = random(13, rows);
+        let quantized = crate::QTensor::quantize(&weight).unwrap();
+        for threads in [1usize, 2, 3, 7, 16] {
+            let pool = Pool::new(threads).unwrap();
+            let mut plain = vec![0f32; count * rows];
+            matmul_blocked_pooled_min(&pool, &weight, &input, count, &mut plain, 0);
+            let mut q_plain = vec![0f32; count * rows];
+            crate::qops::q_matmul_pooled_min(&pool, &quantized, &input, count, &mut q_plain, 0);
+            for (name, product) in [("f32", plain), ("int8", q_plain)] {
+                let mut biased = product.clone();
+                add_bias_rows_pooled_min(&pool, &mut biased, &bias, 0);
+                for (i, (got, dot)) in biased.iter().zip(&product).enumerate() {
+                    let want = *dot + bias[i % rows];
+                    assert_eq!(got.to_bits(), want.to_bits(), "{name} threads {threads} element {i}");
+                }
+            }
+        }
     }
 }

@@ -12,7 +12,7 @@ use crate::{Config, Error};
 /// A loaded model (Spec §3, §5): its configuration and weights, read from the
 /// files as published.
 pub struct Model {
-    config: Config,
+    pub(crate) config: Config,
     pub(crate) weights: ModelWeights,
     fault: Option<Fault>,
     pool: Pool,
@@ -166,7 +166,7 @@ impl Model {
     }
 
     /// The bytes the weights occupy in memory: four per f32 value, and for int8 matrices one per
-    /// value and four per scale; the norms are f32 in both (FR-59).
+    /// value and four per scale; the norms and the biases are f32 in both (FR-59, FR-61).
     pub fn weight_bytes(&self) -> usize {
         fn layer<M>(l: &crate::weights::LayerWeights<M>, matrix: impl Fn(&M) -> usize) -> usize {
             [&l.q_proj, &l.k_proj, &l.v_proj, &l.o_proj, &l.gate_proj, &l.up_proj, &l.down_proj]
@@ -174,6 +174,7 @@ impl Model {
                 .map(&matrix)
                 .sum::<usize>()
                 + 4 * (l.attn_norm.data().len() + l.mlp_norm.data().len())
+                + l.qkv_bias.as_ref().map_or(0, |b| 4 * (b.q.data().len() + b.k.data().len() + b.v.data().len()))
         }
         match &self.weights {
             ModelWeights::F32(w) => {

@@ -13,6 +13,10 @@ import subprocess
 import torch
 import torch.nn.functional as F
 from transformers.models.llama import modeling_llama
+from transformers.models.qwen2 import modeling_qwen2
+
+# Both families' RMSNorm computes in float32 inside a float64 model; both are replaced.
+NORM_CLASSES = (modeling_llama.LlamaRMSNorm, modeling_qwen2.Qwen2RMSNorm)
 
 
 def machine() -> dict:
@@ -46,7 +50,7 @@ def float64_pure_ops():
     originals are restored on exit, so the float32 run is the plain library.
     The rotary tables stay float32, as published (Spec section 10).
     """
-    original_forward = modeling_llama.LlamaRMSNorm.forward
+    original_forwards = {cls: cls.forward for cls in NORM_CLASSES}
     original_softmax = F.softmax
 
     def rms_norm(self, hidden_states):
@@ -56,16 +60,18 @@ def float64_pure_ops():
     def softmax(x, dim=None, _stacklevel=3, dtype=None):
         return original_softmax(x, dim=dim, dtype=None)
 
-    modeling_llama.LlamaRMSNorm.forward = rms_norm
+    for cls in NORM_CLASSES:
+        cls.forward = rms_norm
     F.softmax = softmax
     try:
         yield
     finally:
-        modeling_llama.LlamaRMSNorm.forward = original_forward
+        for cls, forward in original_forwards.items():
+            cls.forward = forward
         F.softmax = original_softmax
 
 
-def check_float64_pure_ops() -> None:
+def check_float64_pure_ops(norm_class=modeling_llama.LlamaRMSNorm) -> None:
     """Fail loudly if the replacement is not active (Spec section 10).
 
     The input differs from 1.0 by 1e-9, which float32 cannot hold, so a
@@ -73,7 +79,7 @@ def check_float64_pure_ops() -> None:
     by about 1e-9, far over the 1e-14 allowed.
     """
     x = torch.tensor([[1.0 + 1e-9, 2.0, 3.0, 4.0]], dtype=torch.float64)
-    norm = modeling_llama.LlamaRMSNorm(4, eps=1e-5).double()
+    norm = norm_class(4, eps=1e-5).double()
     expected = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-5)
     assert (norm(x) - expected).abs().max().item() < 1e-14, "RMSNorm is not computing in float64"
     assert F.softmax(x, dim=-1, dtype=torch.float32).dtype == torch.float64, "softmax is still float32"

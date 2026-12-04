@@ -18,7 +18,7 @@ is the unmodified library. See `float64_pure_ops`.
 The float64 run is slower and writes about twice the bytes: expect minutes, and
 fixtures of about 2 GB.
 
-usage: uv run python generate.py [--out DIR]
+usage: uv run python generate.py [--model MODEL-ID] [--out DIR]
 """
 
 import argparse
@@ -31,8 +31,10 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers.models.qwen2 import modeling_qwen2
 
-from download import MODEL_DIR, MODEL_ID, REPO, REVISION
+from download import MODEL_ID, MODELS
+from prompt_set import prompts_for
 from reference_common import check_float64_pure_ops, float64_pure_ops, machine, top2_gaps
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,13 +64,13 @@ def forward_all(model, ids: torch.Tensor, layer_outputs: list) -> dict:
     }
 
 
-def run_precision(dtype: torch.dtype, prompts: list, tok, out_dir: Path, suffix: str) -> dict:
+def run_precision(model_dir: Path, dtype: torch.dtype, prompts: list, tok, out_dir: Path, suffix: str) -> dict:
     """Run every prompt through the model in `dtype`; write one tensor file per prompt.
 
     Returns, per prompt ID, the fields the manifest records for this run.
     """
     model = AutoModelForCausalLM.from_pretrained(
-        MODEL_DIR, dtype=dtype, attn_implementation="eager"
+        model_dir, dtype=dtype, attn_implementation="eager"
     ).eval()
     # No device_map is given, so the model stays on CPU; check rather than assume.
     assert next(model.parameters()).dtype == dtype
@@ -80,6 +82,7 @@ def run_precision(dtype: torch.dtype, prompts: list, tok, out_dir: Path, suffix:
             lambda _m, _i, o: layer_outputs.append(o[0] if isinstance(o, tuple) else o)
         )
     eos = model.config.eos_token_id
+    assert isinstance(eos, int), f"the engine stops on one end-of-sequence ID, the configuration has {eos!r}"
 
     runs = {}
     for p in prompts:
@@ -125,20 +128,25 @@ def run_precision(dtype: torch.dtype, prompts: list, tok, out_dir: Path, suffix:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", type=Path, default=ROOT / "fixtures" / MODEL_ID)
-    out_dir = parser.parse_args().out
-    if not MODEL_DIR.joinpath("model.safetensors").is_file():
-        print(f"error: model files missing in {MODEL_DIR}; run `uv run python download.py`", file=sys.stderr)
+    parser.add_argument("--model", default=MODEL_ID, choices=sorted(MODELS))
+    parser.add_argument("--out", type=Path, default=None)
+    args = parser.parse_args()
+    model_id = args.model
+    model_dir = ROOT / "models" / model_id
+    out_dir = args.out or ROOT / "fixtures" / model_id
+    if not model_dir.joinpath("model.safetensors").is_file():
+        print(f"error: model files missing in {model_dir}; run `uv run python download.py {model_id}`", file=sys.stderr)
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    tok = AutoTokenizer.from_pretrained(MODEL_DIR)
-    prompts = json.loads((Path(__file__).parent / "prompts.json").read_text())
+    tok = AutoTokenizer.from_pretrained(model_dir)
+    prompts = prompts_for(model_id)
 
-    f32 = run_precision(torch.float32, prompts, tok, out_dir, "")
+    f32 = run_precision(model_dir, torch.float32, prompts, tok, out_dir, "")
     with float64_pure_ops():
         check_float64_pure_ops()
-        f64 = run_precision(torch.float64, prompts, tok, out_dir, ".f64")
+        check_float64_pure_ops(modeling_qwen2.Qwen2RMSNorm)
+        f64 = run_precision(model_dir, torch.float64, prompts, tok, out_dir, ".f64")
     # The library is the stock one again: the same check must now fail on the plain RMSNorm.
     try:
         check_float64_pure_ops()
@@ -175,9 +183,9 @@ def main() -> int:
 
     config = f32["config"]
     manifest = {
-        "model_id": MODEL_ID,
-        "repo": REPO,
-        "commit": REVISION,
+        "model_id": model_id,
+        "repo": MODELS[model_id]["repo"],
+        "commit": MODELS[model_id]["revision"],
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "machine": machine(),
         "libraries": {n: version(n) for n in ["torch", "transformers", "huggingface_hub", "safetensors", "numpy"]},

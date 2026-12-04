@@ -15,7 +15,7 @@ and produce invalid UTF-8.
 Output: fixtures/<model-id>/tokenizer-corpus.json (git-ignored like the other
 fixtures). The same seed always produces the same strings.
 
-usage: uv run python tokenizer_corpus.py
+usage: uv run python tokenizer_corpus.py [model-id]
 """
 
 import json
@@ -26,10 +26,11 @@ from pathlib import Path
 from tokenizers import Tokenizer
 from transformers import AutoTokenizer
 
-from download import MODEL_DIR, MODEL_ID
+import download
+from download import MODEL_ID
+from prompt_set import prompts_for
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "fixtures" / MODEL_ID / "tokenizer-corpus.json"
 SEED = 20261029
 RANDOM_STRINGS = 4000
 RANDOM_SEQUENCES = 4000
@@ -78,6 +79,69 @@ POOLS = [
 ]
 
 
+# Qwen2.5 only (the second family's normalizer is NFC and its pre-tokenizer is its own): composed and
+# decomposed sequences, singletons, reordering, Hangul, Thai, and the added tokens in text (FR-62).
+NFC_CASES = [
+    "e\u0301", "\u00e9", "E\u0301", "\u00c9", "\u212b", "\u00c5", "A\u030a", "\u2126", "\u03a9", "\u0344", "\u0308\u0301",
+    "a\u0323\u0307", "a\u0307\u0323", "a\u0307\u0323\u0316", "\u1e9b\u0323", "\u1e69", "s\u0323\u0307", "s\u0307\u0323",
+    "\u1112\u1161\u11ab", "\ud55c", "\u1100\u1161", "\uac00\u11a8", "\uac01\u11a8", "\u1100\u1100\u1161",
+    "\u0e19\u0e4d\u0e32", "\u0e19\u0e33", "\u0e01\u0e48\u0e49", "\u0e01\u0e49\u0e48", "\u0e01\u0e38\u0e48", "\u0e01\u0e48\u0e38",
+    "\u0958", "\u0915\u093c", "\u0b47\u0b3e", "\u0b4b", "\u09c7\u09be", "\u0f73", "\u0f71\u0f72", "\u0344a", "a\u0301\u0301", "\u0301a",
+    "\uf900", "\u8c48", "\u2f800", "\U0002f800", "\ufb1d", "\u05d9\u05b4", "\ufb2a", "\u0627\u0653", "\u0622",
+    "\u1d15e", "\U0001d15e", "\U0001d157\U0001d165", "\u00c4\u0304", "\u01de", "\u0041\u0308\u0304", "caf\u00e9 cafe\u0301",
+    "\u1ea0\u0302", "\u1ec7", "e\u0323\u0302", "e\u0302\u0323", "\u0061\u0300\u0323", "\u3099", "\u304b\u3099", "\u304c",
+    "\ufb4e", "\u1fef", "`", "\u0340", "\u0341", "\u0343", "\u037e", ";", "\u0387", "\u00b7", "\u2000", "\u2001", "\u2002",
+]
+# The splitter's own edge cases for Qwen2.5: characters whose class or case folding the pattern may treat unusually.
+SPLIT_CASES = [
+    "a\U00011de0b", "\U00011de0", "1\U00011de1", "\U00016ff4", "\U00016ff6x", "'\u017f", "'\u017fs", "'\u212a", "'S\u017f", "I'M", "x'\u0130",
+    "\u00a0 x", " \u00a0x", "\u0085x", "x\u2028y", "x\u2029\u2028", "\u1680a", "\u180ea", "\u200bx", "\ufeffx", "\r", "\r\r\n", "\n\r", "a\r\n\r\nb",
+    "  \n  \n", "x  \n", "x \n y", "\u3000\n\u3000", "a\u0301'", "'\u0301s", "\u0e01\u0e31\u0e01", "\u0e31", "\u0e31\u0e31", "9\u0e35",
+]
+NFC_POOLS = [
+    ["e", "a", "o", "s", "A", "\u0e19", "\u0e01", "\u0915", "\u1100", "\u1112", "\uac00", "\uac01", "\ud55c", "\u0627", "\u304b"],
+    ["\u0300", "\u0301", "\u0302", "\u0304", "\u0307", "\u0308", "\u030a", "\u0316", "\u0323", "\u0327", "\u0334", "\u0345", "\u093c"],
+    ["\u0e31", "\u0e34", "\u0e38", "\u0e39", "\u0e47", "\u0e48", "\u0e49", "\u0e4a", "\u0e4b", "\u0e4c", "\u0e4d", "\u0e32", "\u0e33"],
+    ["\u1161", "\u1162", "\u11a8", "\u11ab", "\u11c2", "\u3099", "\u309a", "\u0653", "\u05b4", "\u0b3e", "\u09be"],
+    ["\u00e9", "\u00e8", "\u00fc", "\u1e69", "\u212b", "\u2126", "\u0344", "\u0958", "\u1e9b", "\u0340", "\u037e"],
+    [" ", "\n", "'", "1", "!"],
+]
+NFC_RANDOM_STRINGS = 3000
+
+
+def byte_level_alphabet() -> list:
+    """The 256 characters of the byte-level alphabet, indexed by byte (GPT-2's map)."""
+    printable = list(range(ord("!"), ord("~") + 1)) + list(range(ord("\u00a1"), ord("\u00ac") + 1)) + list(range(ord("\u00ae"), ord("\u00ff") + 1))
+    chars, moved = {b: chr(b) for b in printable}, 0
+    for b in range(256):
+        if b not in chars:
+            chars[b] = chr(256 + moved)
+            moved += 1
+    return [chars[b] for b in range(256)]
+
+
+def byte_coverage(vocab: dict) -> dict:
+    """How many of the 256 byte-level characters have a vocabulary entry, and which bytes lack one."""
+    alphabet = byte_level_alphabet()
+    missing = [b for b, c in enumerate(alphabet) if c not in vocab]
+    return {"entries": 256 - len(missing), "missing_bytes": missing}
+
+
+def qwen_extras(added_tokens: list) -> list:
+    """The cases only the second family's corpus has; deterministic and without duplicates."""
+    cases = list(NFC_CASES) + list(SPLIT_CASES)
+    for token in added_tokens:
+        cases += [token, "x" + token + "y", " " + token, token + "\n", token + token]
+    cases += [chr(cp) for cp in range(256)]
+    cases.append("".join(byte_level_alphabet()))
+    cases += ["".join(chr(cp) for cp in range(32, 127)), "".join(chr(cp) for cp in range(160, 256))]
+    rng = random.Random(SEED + 1)
+    for _ in range(NFC_RANDOM_STRINGS):
+        chosen = rng.sample(NFC_POOLS, rng.randint(1, 4))
+        cases.append("".join(rng.choice(rng.choice(chosen)) for _ in range(rng.randint(1, 12))))
+    return list(dict.fromkeys(cases))
+
+
 def random_string(rng: random.Random) -> str:
     n = rng.randint(1, 24)
     # Each string draws from a few pools so that interesting neighbours are common.
@@ -92,18 +156,59 @@ def random_ids(rng: random.Random, vocab: int, byte_ids: list[int], thai_ids: li
     return [rng.choice(rng.choice(chosen)) for _ in range(rng.randint(1, 16))]
 
 
-def main() -> int:
-    path = MODEL_DIR / "tokenizer.json"
+def unmapped_ids(model_dir: Path, tokenizer: Tokenizer, oracle_decoder) -> dict:
+    """The model's vocabulary (its logits) can be larger than the tokenizer's: what the reference does
+    with an ID that has no token, and whether its own greedy runs ever pick one (Spec §6, §19)."""
+    model_vocab = json.loads((model_dir / "config.json").read_text())["vocab_size"]
+    known = tokenizer.get_vocab_size(with_added_tokens=True)
+    # IDs are not contiguous in general: an ID is known when the tokenizer can name it.
+    unknown = [i for i in range(model_vocab) if tokenizer.id_to_token(i) is None]
+    decoded = sorted({oracle_decoder.decode([i]) for i in unknown})
+    return {
+        "model_vocab": model_vocab,
+        "tokenizer_ids": known,
+        "ids_without_token": len(unknown),
+        "first_without_token": unknown[0] if unknown else None,
+        "decode_of_each_alone": decoded,
+        "decode_of_a_run_between_tokens": oracle_decoder.decode([unknown[0], 15, unknown[-1]]) if unknown else None,
+    }
+
+
+def picked_ids(fixtures: Path, unknown: set) -> dict:
+    """Whether any greedy continuation, chat reply or prompt position's top-1 is an ID without a token."""
+    picks = {"checked": [], "ids_without_token_picked": []}
+    for name in ("manifest.json", "chat.json"):
+        path = fixtures / name
+        if not path.is_file():
+            continue
+        doc = json.loads(path.read_text())
+        picks["checked"].append(name)
+        for rec in doc.get("prompts", []) + doc.get("conversations", []):
+            for key in ("continuation_ids", "f64_continuation_ids", "reply_ids"):
+                picks["ids_without_token_picked"] += [i for i in rec.get(key, []) if i in unknown]
+    return picks
+
+
+def main(argv: list) -> int:
+    model_id = argv[0] if argv else MODEL_ID
+    files = download.files_of(model_id)  # rejects an unknown model
+    model_dir = ROOT / "models" / model_id
+    out = ROOT / "fixtures" / model_id / "tokenizer-corpus.json"
+    path = model_dir / "tokenizer.json"
     if not path.exists():
-        print(f"error: {path} is missing; run `uv run python download.py`", file=sys.stderr)
+        print(f"error: {path} is missing; run `uv run python download.py {model_id}`", file=sys.stderr)
         return 1
     tokenizer = Tokenizer.from_file(str(path))
-    prompts = [p["text"] for p in json.loads((Path(__file__).parent / "prompts.json").read_text())]
+    prompts = [p["text"] for p in prompts_for(model_id)]
 
     rng = random.Random(SEED)
     texts = list(dict.fromkeys(EDGE_CASES + prompts + [random_string(rng) for _ in range(RANDOM_STRINGS)]))
+    is_qwen = model_id.startswith("qwen")
+    if is_qwen:
+        added = [t["content"] for t in json.loads(path.read_text())["added_tokens"]]
+        texts = list(dict.fromkeys(texts + qwen_extras(added)))
 
-    oracle_decoder = AutoTokenizer.from_pretrained(MODEL_DIR)
+    oracle_decoder = AutoTokenizer.from_pretrained(model_dir)
     vocab = tokenizer.get_vocab_size()
 
     cases = []
@@ -129,11 +234,28 @@ def main() -> int:
     if differ:
         print(f"note: transformers and tokenizers decode {differ} strings differently")
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps({"seed": SEED, "cases": cases, "single_tokens": single_tokens, "sequences": sequences}, ensure_ascii=False))
-    print(f"wrote {len(cases)} cases, {len(single_tokens)} single tokens and {len(sequences)} sequences to {OUT.relative_to(ROOT)}")
+    document = {"seed": SEED, "cases": cases, "single_tokens": single_tokens, "sequences": sequences}
+    if is_qwen:
+        # What the reference normalizer does is in each case's ids (the normalizer runs before the
+        # pre-tokenizer; the pieces above are of the raw text and so are of the pre-normalization text).
+        normalizer = tokenizer.normalizer
+        for c in document["cases"]:
+            c["normalized"] = normalizer.normalize_str(c["text"])
+            c["pieces"] = [p for p, _ in tokenizer.pre_tokenizer.pre_tokenize_str(c["normalized"])]
+        report = {
+            "byte_coverage": byte_coverage(tokenizer.get_vocab()),
+            "unmapped_ids": unmapped_ids(model_dir, tokenizer, oracle_decoder),
+        }
+        unknown = {i for i in range(report["unmapped_ids"]["model_vocab"]) if tokenizer.id_to_token(i) is None}
+        report["picked"] = picked_ids(out.parent, unknown)
+        document["report"] = report
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(document, ensure_ascii=False))
+    print(f"wrote {len(cases)} cases, {len(single_tokens)} single tokens and {len(sequences)} sequences to {out.relative_to(ROOT)}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

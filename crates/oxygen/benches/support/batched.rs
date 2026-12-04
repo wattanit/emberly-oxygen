@@ -10,6 +10,7 @@ pub const INPUTS: usize = 128;
 /// projections that use them: the same shapes the prompt pass runs on every
 /// layer (the 192-row key and value projections are too small to tile well and
 /// are not timed on their own).
+#[allow(dead_code)] // the series' own shapes: the test pins `models::batched_shapes` against them
 pub const SHAPES: [(usize, usize, &str); 3] = [
     (1536, 576, "MLP gate and up"),
     (576, 1536, "MLP down"),

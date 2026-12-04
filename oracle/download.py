@@ -26,6 +26,13 @@ MODELS = {
         # Read by the oracle only (the chat template lives here); the engine never reads it.
         "oracle_files": ["tokenizer_config.json"],
     },
+    "qwen2.5-0.5b-instruct": {
+        "repo": "Qwen/Qwen2.5-0.5B-Instruct",
+        # Latest commit when pinned (2026-12-02); Spec §3, §10.
+        "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+        # Oracle only: the chat template, and the sampling defaults and the two stop IDs.
+        "oracle_files": ["tokenizer_config.json", "generation_config.json"],
+    },
 }
 FILES = ["config.json", "model.safetensors", "tokenizer.json"]
 
@@ -36,6 +43,13 @@ MODEL_ID = "smollm2-135m"
 REPO = MODELS[MODEL_ID]["repo"]
 REVISION = MODELS[MODEL_ID]["revision"]
 MODEL_DIR = ROOT / "models" / MODEL_ID
+
+
+def files_of(model_id: str) -> list[str]:
+    """The files of a pinned model: the three the engine reads, then the oracle-only ones."""
+    if model_id not in MODELS:
+        raise ValueError(f"unknown model {model_id!r}; the table has {', '.join(sorted(MODELS))}")
+    return FILES + MODELS[model_id].get("oracle_files", [])
 
 
 def download(model_id: str) -> int:
@@ -49,7 +63,7 @@ def download(model_id: str) -> int:
 
     model_dir.mkdir(parents=True, exist_ok=True)
     report = {}
-    for name in FILES + MODELS[model_id].get("oracle_files", []):
+    for name in files_of(model_id):
         path = Path(hf_hub_download(repo, name, revision=revision, local_dir=model_dir, token=False))
         if not path.is_file() or path.stat().st_size != sizes[name]:
             print(f"error: {name} is missing or has the wrong size", file=sys.stderr)
@@ -60,10 +74,14 @@ def download(model_id: str) -> int:
     return 0
 
 
-def main() -> int:
+def main_with(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Download a pinned model into models/<model-id>/.")
     parser.add_argument("model", nargs="?", default=MODEL_ID, choices=sorted(MODELS))
-    return download(parser.parse_args().model)
+    return download(parser.parse_args(argv).model)
+
+
+def main() -> int:
+    return main_with(sys.argv[1:])
 
 
 if __name__ == "__main__":

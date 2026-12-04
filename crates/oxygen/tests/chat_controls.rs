@@ -10,10 +10,15 @@ mod common;
 use common::compare::Verdict;
 use common::fixtures::{discover_chat, workspace_root, ChatFixtures, Conversation};
 use common::harness::{check_chat_template, ChatResult};
-use emberly_oxygen::{render, Error, Message, Tokenizer};
+use emberly_oxygen::{Error, Family, Message, Tokenizer};
 
 const DEFAULT: &str =
     "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n";
+
+/// SmolLM2's rendering (the Llama family), the one these tests are about.
+fn render(messages: &[Message], generation_prompt: bool) -> String {
+    emberly_oxygen::render(Family::Llama, messages, generation_prompt)
+}
 
 fn setup() -> (ChatFixtures, Tokenizer) {
     let root = workspace_root();

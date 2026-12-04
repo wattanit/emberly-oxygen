@@ -26,7 +26,7 @@ mod tokenizer;
 mod weights;
 
 pub use chat::{render, Chat, Message, Role};
-pub use config::Config;
+pub use config::{Config, Family};
 pub use error::Error;
 #[cfg(feature = "negative-controls")]
 pub use fault::Fault;

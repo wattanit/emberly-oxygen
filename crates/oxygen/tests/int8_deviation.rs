@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::deviation::{deviation, judge, pool, render, CategoryDeviation, Deviation, Thresholds};
+use common::deviation::{deviation, judge, pool, render, render_misses, CategoryDeviation, Deviation, Thresholds};
 use common::fixtures::{discover, require_model_dir, workspace_root, Fixtures};
 use emberly_oxygen::{generate, Logits, Model, Tokenizer, WeightFormat};
 
@@ -22,6 +22,22 @@ const THRESHOLDS: Thresholds = Thresholds {
     min_top1_share: Some(0.95),
     min_first_departure: None,
 };
+
+/// THE ONE SWITCH (plan 0.6.0 §9, §10): the one measurement judged as "pending owner ruling on
+/// S-12". Each entry names a model, a category and the one metric (the top-1 share) that is not
+/// judged for that pair; the miss is still measured, printed and listed in the failure-free
+/// report. Everything else stays judged. Phase 42 removes the entry (empty this list), or the
+/// owner's ruling changes the threshold; either way this list ends up empty.
+const PENDING_OWNER_RULING: &[(&str, &str)] = &[("qwen2.5-0.5b-instruct", "utf8-split")];
+
+/// The thresholds one category of one model is judged by, and whether the exception applies.
+fn thresholds_for(model: &str, category: &str, pending: &[(&str, &str)]) -> (Thresholds, bool) {
+    if pending.contains(&(model, category)) {
+        (Thresholds { min_top1_share: None, ..THRESHOLDS }, true)
+    } else {
+        (THRESHOLDS, false)
+    }
+}
 
 /// One prompt in one weight format: its logits over every position and its greedy continuation
 /// as long as the reference's, measured against the 64-bit reference.
@@ -81,7 +97,24 @@ fn int8_deviation_harness() {
         let f32 = measure(fixtures, WeightFormat::F32).unwrap_or_else(|e| panic!("{e}"));
         println!("model {}\n{}", fixtures.manifest.model_id, render(&int8, &f32));
         for category in &int8 {
-            failures.extend(judge(category, &THRESHOLDS));
+            let (thresholds, exempt) = thresholds_for(&fixtures.manifest.model_id, &category.category, PENDING_OWNER_RULING);
+            if exempt {
+                // Visible in the report, with the size behind it; only the top-1 share is excused.
+                let unjudged = THRESHOLDS.min_top1_share.is_some_and(|least| category.top1_share() < least);
+                println!(
+                    "PENDING OWNER RULING ON S-12 ({} / {} / top-1 share, {}): {}",
+                    fixtures.manifest.model_id,
+                    category.category,
+                    if unjudged { "under the threshold, not judged" } else { "over the threshold" },
+                    render_misses(category)
+                );
+            }
+            failures.extend(judge(category, &thresholds));
+        }
+        if fixtures.manifest.model_id.starts_with("qwen") {
+            for category in &int8 {
+                println!("{}", render_misses(category));
+            }
         }
     }
     assert!(failures.is_empty(), "{} categories over their thresholds (S-5):\n{}", failures.len(), failures.join("\n"));
@@ -89,6 +122,7 @@ fn int8_deviation_harness() {
 
 mod unit {
     use super::common::deviation::*;
+    use super::{thresholds_for, PENDING_OWNER_RULING, THRESHOLDS};
 
     const VOCAB: usize = 3;
 
@@ -186,11 +220,46 @@ mod unit {
         assert!(deviation(&engine(&rows), &flat(&rows), VOCAB, &wide(1), &[1], &[1, 2], &[1.0]).is_err());
     }
 
+    #[test]
+    fn missed_positions_are_counted_with_their_reference_gaps() {
+        // Two positions: the engine's top token is index 0 at both; the reference's is 0, then 1.
+        let e = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let r = [[1.0, 0.0, 0.0], [0.0, 0.25, 0.0]];
+        let d = measure(&e, &r, &[0.7, 0.25]);
+        assert_eq!((d.top1_compared, d.top1_matched), (2, 1));
+        assert_eq!(d.missed_gaps, vec![0.25]);
+        let c = pool("x", &[d]);
+        assert_eq!(c.missed_gaps, vec![0.25]);
+        assert!(render_misses(&c).contains("1 of 2 compared positions missed"));
+    }
+
+    #[test]
+    fn the_pending_exception_is_narrow() {
+        let pending = [("m", "c")];
+        let (t, exempt) = thresholds_for("m", "c", &pending);
+        assert!(exempt);
+        assert_eq!(t.min_top1_share, None);
+        // Every other metric of that pair is still judged.
+        assert_eq!((t.max_error, t.max_error_after_first, t.median_error), (THRESHOLDS.max_error, THRESHOLDS.max_error_after_first, THRESHOLDS.median_error));
+        // Another category of the model, another model with the category, and an empty list.
+        for (m, c, list) in [("m", "other", &pending[..]), ("other", "c", &pending[..]), ("m", "c", &[][..])] {
+            let (t, exempt) = thresholds_for(m, c, list);
+            assert!(!exempt);
+            assert_eq!(t, THRESHOLDS);
+        }
+    }
+
+    #[test]
+    fn the_switch_names_only_the_one_pair() {
+        assert_eq!(PENDING_OWNER_RULING, &[("qwen2.5-0.5b-instruct", "utf8-split")]);
+    }
+
     fn prompt_with_errors(errors: &[f64]) -> Deviation {
         Deviation {
             position_errors: errors.to_vec(),
             top1_compared: errors.len(),
             top1_matched: errors.len(),
+            missed_gaps: Vec::new(),
             departure: None,
             continuation: 4,
         }
@@ -222,6 +291,7 @@ mod unit {
             median_error: median,
             top1_compared: compared,
             top1_matched: matched,
+            missed_gaps: Vec::new(),
             departures,
         }
     }
@@ -277,12 +347,13 @@ mod unit {
     }
 }
 
-/// Every category of the first fixture folder in the int8 mode with `fault` injected (or none).
+/// Every category of the fixture folder of the model whose id starts with `model` in the int8 mode
+/// with `fault` injected (or none).
 #[cfg(feature = "negative-controls")]
-fn faulted(fault: Option<emberly_oxygen::Fault>) -> Vec<CategoryDeviation> {
+fn faulted(model: &str, fault: Option<emberly_oxygen::Fault>) -> Vec<CategoryDeviation> {
     let root = workspace_root();
     let all = discover(&root.join("fixtures")).unwrap_or_else(|e| panic!("{e}"));
-    let fixtures = &all[0];
+    let fixtures = all.iter().find(|f| f.manifest.model_id.starts_with(model)).expect("no fixtures for the model");
     let dir = root.join("models").join(&fixtures.manifest.model_id);
     let mut model = Model::load_with_format(&dir, 4, WeightFormat::Int8).unwrap();
     if let Some(fault) = fault {
@@ -306,13 +377,52 @@ fn faulted(fault: Option<emberly_oxygen::Fault>) -> Vec<CategoryDeviation> {
 #[cfg(feature = "negative-controls")]
 #[test]
 fn a_wrong_scale_fails_every_category() {
-    let clean = faulted(None);
+    let clean = faulted("smollm2", None);
     assert!(clean.iter().all(|c| judge(c, &THRESHOLDS).is_empty()), "the unfaulted int8 mode passes S-12");
-    let wrong = faulted(Some(emberly_oxygen::Fault::WrongScale));
+    let wrong = faulted("smollm2", Some(emberly_oxygen::Fault::WrongScale));
     for category in &wrong {
         let why = judge(category, &THRESHOLDS).join("\n");
         assert!(why.contains("median logit error"), "{}: {why}", category.category);
         assert!(why.contains("top-1 match"), "{}: {why}", category.category);
     }
     assert_eq!(wrong.len(), clean.len());
+}
+
+/// FR-67, FR-58, Spec §17: the same control on Qwen2.5, with the thresholds as they are. The clean
+/// mode is judged as the harness judges it (the one pending pair excepted); with the scales wrong
+/// every category fails the median error and the top-1 share, whatever the exception says.
+#[cfg(feature = "negative-controls")]
+#[test]
+fn a_wrong_scale_fails_every_category_on_qwen() {
+    let model = "qwen2.5-0.5b-instruct";
+    let clean = faulted("qwen2.5", None);
+    for c in &clean {
+        let (t, _) = thresholds_for(model, &c.category, PENDING_OWNER_RULING);
+        assert!(judge(c, &t).is_empty(), "the unfaulted int8 mode passes S-12 on Qwen2.5: {:?}", judge(c, &t));
+    }
+    let wrong = faulted("qwen2.5", Some(emberly_oxygen::Fault::WrongScale));
+    assert_eq!(wrong.len(), clean.len());
+    for category in &wrong {
+        let why = judge(category, &THRESHOLDS).join("\n");
+        println!("wrong scale, {}: top-1 {:.1}%, {why:?}", category.category, 100.0 * category.top1_share());
+        assert!(why.contains("median logit error"), "{}: {why}", category.category);
+    }
+    // The top-1 share is not a measure that catches it everywhere on Qwen2.5: `code` keeps 95.3%
+    // under the fault (plan 0.6.0 §9, §10); the categories that lose it are named here.
+    let top1_failures: Vec<&str> =
+        wrong.iter().filter(|c| judge(c, &THRESHOLDS).join("\n").contains("top-1 match")).map(|c| c.category.as_str()).collect();
+    assert!(top1_failures.contains(&"english") && top1_failures.contains(&"thai"), "{top1_failures:?}");
+}
+
+/// FR-61, FR-58, Spec §17: with the bias dropped the int8 mode on Qwen2.5 fails S-12 in every category
+/// (the bias is f32 in both modes, so the harness must see it missing in either).
+#[cfg(feature = "negative-controls")]
+#[test]
+fn a_dropped_bias_fails_every_category_in_int8_on_qwen() {
+    let wrong = faulted("qwen2.5", Some(emberly_oxygen::Fault::DroppedBias));
+    assert!(!wrong.is_empty());
+    for category in &wrong {
+        let why = judge(category, &THRESHOLDS).join("\n");
+        assert!(why.contains("top-1 match") || why.contains("median logit error"), "{}: {why}", category.category);
+    }
 }

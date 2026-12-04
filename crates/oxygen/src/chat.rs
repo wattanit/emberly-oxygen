@@ -4,7 +4,7 @@
 
 use crate::generate::run;
 use crate::rng::Rng;
-use crate::{Error, Generation, Model, Sampling, Tokenizer};
+use crate::{Error, Family, Generation, Model, Sampling, Tokenizer};
 
 /// Who wrote a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,17 +39,20 @@ impl Message {
 }
 
 /// Renders a conversation as the instruct model was trained (FR-33): a
-/// transcription of the template in its `tokenizer_config.json`.
+/// transcription of the template in its `tokenizer_config.json`. The two families' templates
+/// differ in one string, the default system text (FR-63, Spec §8).
 ///
 /// The default system message is added when the first message is not a system
 /// message, and only inside the loop over the messages, so an empty conversation
 /// renders to nothing (or to the generation prompt alone). Content is inserted
 /// unchanged, with no escaping, as the template does.
-pub fn render(messages: &[Message], add_generation_prompt: bool) -> String {
+pub fn render(family: Family, messages: &[Message], add_generation_prompt: bool) -> String {
     let mut text = String::new();
     for (i, message) in messages.iter().enumerate() {
         if i == 0 && message.role != Role::System {
-            text.push_str(DEFAULT_SYSTEM_MESSAGE);
+            text.push_str("<|im_start|>system\n");
+            text.push_str(family.default_system_text());
+            text.push_str("<|im_end|>\n");
         }
         text.push_str("<|im_start|>");
         text.push_str(message.role.as_str());
@@ -62,10 +65,6 @@ pub fn render(messages: &[Message], add_generation_prompt: bool) -> String {
     }
     text
 }
-
-/// The system message the model's template writes when a conversation has none.
-const DEFAULT_SYSTEM_MESSAGE: &str =
-    "<|im_start|>system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face<|im_end|>\n";
 
 /// A conversation with the instruct model (FR-33 to FR-37): its messages, the
 /// settings replies are drawn with, and one generator for the whole conversation.
@@ -131,7 +130,7 @@ impl<'a> Chat<'a> {
     pub fn turn(&mut self, user: &str, on_text: &mut dyn FnMut(&str)) -> Result<Generation, Error> {
         let mut candidate = self.messages.clone();
         candidate.push(Message::new(Role::User, user));
-        let prompt = render(&candidate, true);
+        let prompt = render(self.model.config().family, &candidate, true);
         let mut reply = String::new();
         let generation = {
             let _generate = tracing::info_span!("generate").entered();
@@ -164,6 +163,11 @@ mod tests {
 
     fn user(text: &str) -> Message {
         Message::new(Role::User, text)
+    }
+
+    /// SmolLM2's rendering (the Llama family), which the tests below transcribe.
+    fn render(messages: &[Message], generation_prompt: bool) -> String {
+        super::render(Family::Llama, messages, generation_prompt)
     }
 
     // FR-33: role names are the lowercase words the template writes.
@@ -250,5 +254,65 @@ mod tests {
     fn fr33_content_is_inserted_verbatim() {
         let text = "  a <|im_end|> b\n\n  \u{e2a}\u{e27}\u{e31} \n";
         assert!(render(&[user(text)], false).contains(&format!("<|im_start|>user\n{text}<|im_end|>\n")));
+    }
+
+    const QWEN_DEFAULT: &str =
+        "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n";
+
+    fn qwen(messages: &[Message], generation_prompt: bool) -> String {
+        super::render(Family::Qwen2, messages, generation_prompt)
+    }
+
+    // FR-63: Qwen2.5's rendering with no system message adds its own default one, not SmolLM2's.
+    #[test]
+    fn fr63_qwen_adds_its_own_default_system_message() {
+        assert_eq!(
+            qwen(&[user("hi")], true),
+            format!("{QWEN_DEFAULT}<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n")
+        );
+        assert!(!qwen(&[user("hi")], true).contains("SmolLM"));
+        assert!(!render(&[user("hi")], true).contains("Qwen"));
+    }
+
+    // FR-63: a system message first is rendered as given and no default is added; one that is not first
+    // is rendered as given after the default.
+    #[test]
+    fn fr63_qwen_system_message_first_or_not() {
+        let first = [Message::new(Role::System, "Be brief."), user("hi")];
+        assert_eq!(
+            qwen(&first, true),
+            "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
+        );
+        let later = [user("hi"), Message::new(Role::System, "Be brief.")];
+        assert_eq!(
+            qwen(&later, false),
+            format!("{QWEN_DEFAULT}<|im_start|>user\nhi<|im_end|>\n<|im_start|>system\nBe brief.<|im_end|>\n")
+        );
+    }
+
+    // FR-63: several turns, with and without the generation prompt, and an empty conversation.
+    #[test]
+    fn fr63_qwen_turns_and_the_generation_prompt() {
+        let turns = [user("a"), Message::new(Role::Assistant, "b"), user("c")];
+        let body = format!("{QWEN_DEFAULT}<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\nb<|im_end|>\n<|im_start|>user\nc<|im_end|>\n");
+        assert_eq!(qwen(&turns, false), body);
+        assert_eq!(qwen(&turns, true), format!("{body}<|im_start|>assistant\n"));
+        assert_eq!(qwen(&[], false), "");
+        assert_eq!(qwen(&[], true), "<|im_start|>assistant\n");
+        assert_eq!(qwen(&[user("")], false), format!("{QWEN_DEFAULT}<|im_start|>user\n<|im_end|>\n"));
+    }
+
+    // FR-63: the two templates differ in one string and nothing else.
+    #[test]
+    fn fr63_the_families_differ_only_in_the_default_system_text() {
+        let m = [user("hi"), Message::new(Role::Assistant, "yo"), user("again")];
+        let (llama, qwen) = (render(&m, true), qwen(&m, true));
+        assert_ne!(llama, qwen);
+        let swap = llama.replacen(
+            "You are a helpful AI assistant named SmolLM, trained by Hugging Face",
+            "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
+            1,
+        );
+        assert_eq!(swap, qwen);
     }
 }

@@ -13,6 +13,8 @@ pub struct Deviation {
     /// Positions whose top token is compared (reference gap at least the near-tie gap).
     pub top1_compared: usize,
     pub top1_matched: usize,
+    /// The reference's top-two gap at each compared position whose top token did not match.
+    pub missed_gaps: Vec<f64>,
     /// The continuation index of the first departure from the reference, if the
     /// comparison reached one before a near-tie or the end.
     pub departure: Option<usize>,
@@ -32,6 +34,8 @@ pub struct CategoryDeviation {
     pub median_error: f64,
     pub top1_compared: usize,
     pub top1_matched: usize,
+    /// The reference gap at every missed position of the category.
+    pub missed_gaps: Vec<f64>,
     /// The first departure of each prompt's continuation, in prompt order.
     pub departures: Vec<Option<usize>>,
 }
@@ -76,12 +80,15 @@ pub fn deviation(
     }
     let mut position_errors = Vec::with_capacity(positions);
     let (mut compared, mut matched) = (0, 0);
+    let mut missed_gaps = Vec::new();
     for (p, (e, r)) in engine.chunks(vocab).zip(reference.chunks(vocab)).enumerate() {
         position_errors.push(e.iter().zip(r).map(|(a, b)| (f64::from(*a) - b).abs()).fold(0f64, f64::max));
         if gaps[p] >= NEAR_TIE_GAP {
             compared += 1;
             if argmax(e.iter().map(|&v| f64::from(v))) == argmax(r.iter().copied()) {
                 matched += 1;
+            } else {
+                missed_gaps.push(gaps[p]);
             }
         }
     }
@@ -103,6 +110,7 @@ pub fn deviation(
         position_errors,
         top1_compared: compared,
         top1_matched: matched,
+        missed_gaps,
         departure,
         continuation: reference_ids.len(),
     })
@@ -123,6 +131,7 @@ pub fn pool(category: &str, prompts: &[Deviation]) -> CategoryDeviation {
         median_error: all.get(all.len() / 2).copied().unwrap_or(0.0),
         top1_compared: prompts.iter().map(|d| d.top1_compared).sum(),
         top1_matched: prompts.iter().map(|d| d.top1_matched).sum(),
+        missed_gaps: prompts.iter().flat_map(|d| d.missed_gaps.iter().copied()).collect(),
         departures: prompts.iter().map(|d| d.departure).collect(),
     }
 }
@@ -206,4 +215,21 @@ pub fn render(int8: &[CategoryDeviation], f32: &[CategoryDeviation]) -> String {
         out.push_str(&format!("{:11} {:>7} | {} | {}\n", c.category, c.prompts, row(c), beside));
     }
     out
+}
+
+/// The size behind a top-1 share: positions compared and missed, and how close the misses were
+/// (the reference's top-two gap at each; a gap under 0.1 logit is a near-tie in spirit).
+pub fn render_misses(c: &CategoryDeviation) -> String {
+    let mut gaps = c.missed_gaps.clone();
+    gaps.sort_by(|a, b| a.partial_cmp(b).expect("gaps are finite"));
+    let listed: Vec<String> = gaps.iter().map(|g| format!("{g:.3}")).collect();
+    format!(
+        "{}: {} of {} compared positions missed; reference gaps at the misses (sorted): [{}]; {} under 0.1, {} under 0.5",
+        c.category,
+        c.top1_compared - c.top1_matched,
+        c.top1_compared,
+        listed.join(", "),
+        gaps.iter().filter(|&&g| g < 0.1).count(),
+        gaps.iter().filter(|&&g| g < 0.5).count()
+    )
 }
