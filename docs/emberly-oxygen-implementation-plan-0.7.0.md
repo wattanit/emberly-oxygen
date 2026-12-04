@@ -1,0 +1,153 @@
+# Emberly Oxygen — Implementation Plan for Release 0.7.0
+
+Dec 4, 2026 · @Wattanit
+
+**Target release:** 0.7.0\
+**Owner:** Wattanit\
+**Built against:** Emberly Oxygen — Requirements 0.17 (upstream; draft, drafted on 0.16), Emberly Oxygen — Technical Specification 0.14 (upstream; draft, drafted on 0.13). The pins are updated to the approved versions when the owner approves the drafts; until then this plan is a proposal against drafts.
+
+This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M33 to M38 into six phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
+
+Phases are numbered on from 0.6.0's (Phases 37 to 43), so their to-do files in `docs/todo/` keep unique names: this release's are Phases 44 to 49.
+
+**What this release is.** One idea: chain speculative decoding. SmolLM2-135M-Instruct drafts and SmolLM2-360M-Instruct is the target, the pair that carries the correctness checks against a 64-bit reference made for the 360M alone; SmolLM2-1.7B-Instruct is a second target, measured for speed and judged against no reference (FR-70 to FR-83, the owner's decisions of 2026-12-04). Greedy output is identical to the target's own, bit for bit (FR-72, FR-73, S-13, S-14); sampled output follows the target's distribution by accept/reject with the residual (FR-75, S-15). The release adds no kernel: the target's pass over the round's positions is the batched pass with a start position and the unblocked product the engine already had (Specification §7). Tree speculation, speculation in chat and other pairs are deferred with their doors (Requirements §2.2).
+
+**What the release may find.** From weight sizes alone the 135M drafter costs about 37% of a 360M target step and about 8% of a 1.7B step (Specification §3), so the pair that carries correctness is the likelier negative result and the 1.7B the likelier gain. Either result is recorded as measured (Requirements §12, FR-83); the plan does not steer toward a gain.
+
+## 1. Working rules
+
+All of 0.6.0's rules hold. The ones this release leans on, and what it adds:
+
+- **No phase starts before the owner approves Requirements 0.17 and Specification 0.14.** Until then they are drafts and may be edited in place; after approval they are not (below).
+- **Phase order is fixed.** Phase 45 does not start until Phase 44's exit check passes; 46 not until 45's; and so on to 49. The verify pass (45) is what greedy speculation (46) rests on; the sampled step (47) reuses 46's round; the CLI (48) calls both.
+- **Nothing that exists changes output.** Every existing test passes unchanged, and the guard listing of 0.6.0 (task 44.1) is equal, for both families, in the `f32` and in the `int8` mode, at 1 and at the default thread count, after every phase that changes engine code. It includes seeded sampled runs and every chat turn. A difference is a defect, not a finding (FR-79). `prefill`'s code path for a start of 0 is the one it has now (Specification §7).
+- **One idea only.** No new kernel (the blocked product is not touched, its tile and chunk stay), no SIMD intrinsics, no `unsafe`, no tree or mask, no chat speculation, no 4-bit, no sampling control, no new family, no cache reuse across chat turns (Requirements §2.2, §2.3).
+- **Tests before code.** Each new unit is given tests first, seen to fail against a stub before the code exists, and the plan says so in §8 when a test could not be written first. The negative controls (`NoRollback`, `VerifyPositionOffset`, `AcceptAll`, `ResidualFromTarget`) are added with the code they check, in the phase of the gate they test (Specification §17).
+- **The thresholds are the owner's.** S-1 to S-4, S-9 and S-12 are applied to the 360M as they are; if a measurement exceeds one the plan stops and reports, and sets nothing (FR-82). S-13 and S-14 are exact and have no threshold. S-15's draws and pass line are S-10's, taken without measurement; the measured statistics go in §8 for the owner to set the standard from (Requirements §13).
+- **The identity gate stops the phase.** If `verify` is not bit-equal to `step` at any tested row count, start, thread count, weight mode or family (task 45.1, S-13), the plan stops and reports the case; it does not weaken the test and does not switch to the blocked product (Requirements §13: the near-tie exception is the owner's to ask for).
+- **One phase, one commit,** with a body paragraph and **no attribution line** (the owner's standing rule). Docs-only commits carry the `[docs]` prefix. Each phase ends with a passing `cargo test --no-fail-fast` whose whole summary is read.
+- **Every test names the HC, FR or S item it verifies** (Specification §17).
+- **No new Rust or Python dependency** (Specification §15). The oracle's lockfile does not change.
+- **Throwaway scripts and profiles stay out of the repository;** their results go in §8 with how they were produced.
+- **Approved documents are not edited without the owner's permission.** What the work finds goes in §9 and is absorbed by a version bump at task 49.6.
+- **Benchmarks.** The speculation group runs from a clean tree at a commit that names the version (task 49.1), under `caffeinate`, after the full test run, with the shipping run's conditions (3 recorded runs after one warm-up). Before it runs, the dry run prices it, and the owner is asked if the whole is longer than 40 minutes. While it runs, progress is reported at short intervals, waits are short, and if the owner says stop, the run is killed at once by the one who started it.
+- **The SFD is settled before any merge** (task 49.6), including the compliance review of the sfd-standard.
+- **Work happens on `release/0.7.0`,** created from `develop` with the drafts (the default branch name; the owner may rename it). Nothing is pushed, tagged or merged to `develop` or `main` without the owner's explicit order at that moment.
+
+## 2. Phase 44 — The 360M's reference and the guard (M33)
+
+**Proves:** SmolLM2 and Qwen2.5's exact 0.6.0 output is recorded before anything changes, and the pair's target has a 64-bit reference judged like the other models. **Satisfies:** FR-82, FR-79, FR-65's manner, Specification §10, §11.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 44.1 | On the unchanged 0.6.0 build (confirm `develop` is the 0.6.0 merge and the tree is clean), record the guard listing in a scratchpad (the program of plan 0.6.0 task 37.2, rebuilt if `/tmp` has been cleared: the ids of the runs, a digest of the bits of the last logits, the all-position logits with the capture, every chat turn and the seeded sampled runs), for both families, in the `f32` and in the `int8` mode, at 1 and at the default thread count. It is the 0.6.0 reference for every later phase and is read twice to be reproducible. | FR-79, FR-66 |
+| 44.2 | Find the revisions of SmolLM2-360M-Instruct and SmolLM2-1.7B-Instruct whose files equal the ones in `models/` (compare each file's SHA-256 with the repository's at its latest commits, the only network step); record the commit and the files' sizes. If no commit matches, **stop and tell the owner**: a download at the latest commit would make the fixtures from other bytes than those on disk. | FR-82, FR-4, Spec §10, §19 |
+| 44.3 | Tests first: `download.py`'s table lists both models with their files and `oracle_files`; a bad ID is rejected; the existing entries and revisions are unchanged. Then the two entries. | FR-82, Spec §10 |
+| 44.4 | Validate the prompt set for the 360M (`validate_prompts.py --model`): its tokenizer equals the 135M's, so the categories hold; record the token counts and confirm that no model-tagged prompt is needed. | FR-3, FR-71, Spec §10 |
+| 44.5 | Measure before generating: the free disk space, and the fixture size of one prompt in both precisions, scaled to the set; record the estimate against the owner's 3 GB. If the space is short, stop and ask. Then generate the fixtures, the sampling distributions and the chat fixtures for the 360M in `fixtures/smollm2-360m-instruct/`; the oracle's start-up checks pass; the existing folders are untouched. | FR-1, FR-2, FR-4, FR-31, FR-39, FR-82 |
+| 44.6 | Run the harness on the 360M in `f32`: S-1 to S-4, S-9, S-10 and S-11 per category with the 32-bit distance beside them; record the table in §8. If any category exceeds a threshold, **stop** and report the measurement to the owner (FR-82); nothing is loosened here. Run the int8 group on the 360M and record its deviation per category beside `f32`'s, reported and not judged (Requirements §13). | FR-82, S-1 to S-5, S-9 to S-11, FR-58 |
+| 44.7 | `cargo test --no-fail-fast` (no engine code has changed: the whole summary is read and the guard of 44.1 is run once to show it). | FR-79 |
+
+**Exit check:** the guard listing exists and is reproducible; both models are pinned against their bytes; the 360M's fixtures exist and it passes S-1 to S-4 and S-9 to S-11 in every category (or the owner has decided); §8 holds the sizes, the table and the int8 deviation; existing fixtures and prompts are as before.
+
+## 3. Phase 45 — The verify pass and the rollback (M34)
+
+**Proves:** the pass the technique rests on is exact against one-token steps, the cache can be rolled back, and the gate for both can fail. **Satisfies:** FR-72, FR-74, FR-79, S-13.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 45.1 | Tests first (Specification §17: the truncate tests and the verify pass tests), seen failing against stubs. The first test checks, before anything else is built, that the unblocked quantized product equals the quantized `matvec` bit for bit and that the retained 0.4.1 `matmul` equals `matvec` bit for bit, at the three SmolLM2 widths; if either is not exact, **stop** (working rules). | FR-72, S-13, Spec §4, §7, §17 |
+| 45.2 | `KvCache::truncate` and the handle invalidation it needs. | FR-74, Spec §3 |
+| 45.3 | The start position in the shared batched function: RoPE at `p + t`, attention over `p + t + 1`, the cache check against `p`; `prefill` calls it with 0 and the guard of 44.1 is run to show it is unchanged. | FR-72, FR-79, Spec §7 |
+| 45.4 | Promote `matmul` from the test and benchmark build to the library and add `Model::verify` (the unblocked product for every product including the unembedding, all rows' logits, the rejections of Specification §7). The harness's `use_unblocked_prefill` hook keeps working. | FR-72, FR-43, Spec §4, §7 |
+| 45.5 | `Fault::VerifyPositionOffset`, and the existing `UnmaskedAttention` through `verify`: the S-13 test (the tiny model and the real 135M, windows of 2, 5 and 9 rows) must fail on each. | S-13, Spec §17 |
+| 45.6 | Measure, in a scratchpad, what the pass costs against the same number of steps: `verify` of 2, 3, 5, 9 and 17 rows against that many `step` calls, on the 135M, the 360M and the 1.7B, in both weight modes, at the default thread count, median of seven; record in §8. This is the first look at whether the technique can pay (Specification §7, §19) and decides nothing; a pass that costs nearly `m` steps is reported to the owner at once. | FR-83, Spec §7, §19 |
+| 45.7 | The thread-count test for `verify` (1, 2, 3, 7, 16) in both modes with bound 0, the guard of 44.1 and `cargo test --no-fail-fast`, whole summary read. | FR-43, FR-79 |
+
+**Exit check:** `verify` equals `step` bit for bit in every tested case; `truncate` passes; both faults fail S-13; the guard is identical to 0.6.0's; no existing test changed; §8 holds the cost of the pass by row count.
+
+## 4. Phase 46 — Greedy chain speculation (M35)
+
+**Proves:** speculation changes how many target passes a generation takes and no token. **Satisfies:** FR-70, FR-71, FR-73, FR-74, FR-78, S-14.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 46.1 | Tests first (Specification §17: the pair-check tests and the speculation tests on the tiny models, with a drafter that agrees on every proposal, none and every other), seen failing against stubs. | FR-71, FR-73, FR-74, FR-78 |
+| 46.2 | `speculate.rs`: `check_pair` over the files, before any weights are read. | FR-71, FR-12, Spec §8 |
+| 46.3 | The round with greedy acceptance, the invariant and rollback of Specification §8, the stop and context rules, and `SpeculationStats`. | FR-70, FR-73, FR-74, FR-78, Spec §8 |
+| 46.4 | Run S-14 on the 135M-and-360M pair over the whole prompt set at `k` of 1, 4 and 8, in both weight modes, at 1 thread and at the default: ids, stop position and both caches at every round boundary against the target alone; then the 1.7B subset (one prompt per category, `k` 4, `f32`). Record the acceptance rate and tokens per pass per category as a by-product in §8. | S-14, FR-73, FR-82 |
+| 46.5 | `Fault::NoRollback`: S-14 must fail on it. | FR-74, S-14, Spec §17 |
+| 46.6 | The guard of 44.1 and `cargo test --no-fail-fast`, whole summary read. | FR-79 |
+
+**Exit check:** greedy speculation equals the target alone in every tested case; `NoRollback` fails S-14; the guard is identical; no existing test changed.
+
+## 5. Phase 47 — Sampled chain speculation (M36)
+
+**Proves:** the sampled output follows the target's distribution, and the test that says so can fail. **Satisfies:** FR-75, FR-76, S-15.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 47.1 | Tests first (Specification §17: the accept/reject tests against hand-computed distributions, the draw-order trace, seeded replay at thread counts), seen failing against stubs. | FR-75, FR-76 |
+| 47.2 | Expose the adjusted distribution of §8 to `speculate.rs` as the one function that builds `p` and `q`; the sampler's outputs do not change (the guard's seeded runs show it). | FR-26, FR-75, S-9, Spec §8 |
+| 47.3 | The sampled round: proposal draws, accept uniforms, the residual and the token after all proposals, in the draw order of Specification §8. | FR-75, FR-76, Spec §8 |
+| 47.4 | The two distribution tests of Specification §17 at 200,000 draws with a fixed seed. Record the chi-square statistic, its degrees of freedom and its pass line for each case in §8, so the owner can set S-15's standard from them as S-10's was set. | S-15 |
+| 47.5 | `Fault::AcceptAll` and `Fault::ResidualFromTarget`: both forms of S-15 must fail on each; record the statistics under each fault in §8. If a fault is not caught by a test at these draws, **stop** and report the power shortfall. | S-15, Spec §17 |
+| 47.6 | The guard of 44.1 and `cargo test --no-fail-fast`, whole summary read. | FR-79 |
+
+**Exit check:** both forms pass at the stated standard; both faults fail both forms; a seeded run replays at every thread count; the guard is identical.
+
+## 6. Phase 48 — The command line, statistics and logging (M37)
+
+**Proves:** the surface works as specified and logging changes nothing. **Satisfies:** FR-77, FR-80, FR-81, S-8.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 48.1 | Tests first (the CLI package's tests, run on the built binary): both options and their validation and exit codes, `--draft-length` alone, a pair that fails the check, the statistics line, standard output holding text only, output equal at every `-v` level. | FR-77, FR-80, FR-81, S-8, Spec §9 |
+| 48.2 | `--draft-model` and `--draft-length` in the generate command. | FR-80, FR-77, Spec §9 |
+| 48.3 | The statistics line and the round events (`round{n}` spans, the fields of Specification §14). | FR-81, FR-22, FR-23, Spec §14 |
+| 48.4 | The guard of 44.1 and `cargo test --no-fail-fast`, whole summary read. | FR-79 |
+
+**Exit check:** every validation behaves as Specification §9 says; output is identical at every verbosity level; the guard is identical.
+
+## 7. Phase 49 — The measurements and the release (M38)
+
+**Proves:** what chain speculation is worth against the same target without it. **Satisfies:** FR-83, FR-9, S-7, HC-4.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 49.0 | The benchmark program gains the speculation group (`--speculation`, `--draft`), its rows and its `--dry-run`, tests first (Specification §12). The program's other groups and rows are unchanged. | FR-83, FR-9, Spec §12 |
+| 49.1 | Bump the workspace version to 0.7.0 and confirm a clean tree (its own commit, so the rows are recorded from a clean tree at a commit that names the version). | Spec §12, §16 |
+| 49.2 | Run `cargo test --no-fail-fast`, then the dry run, which prices the 48 cells; ask the owner if the whole is over 40 minutes. Then run the speculation group under `caffeinate` with progress reports at short intervals. Rows that were disturbed are recorded again whole, and only the repeat is kept. | FR-83, S-7, Spec §12 |
+| 49.3 | Run the speculation report (acceptance and tokens per pass per category and `k`) for the 360M. | FR-83, FR-3 |
+| 49.4 | Record in §8: the rows per target and mode (acceptance, tokens per pass, speed and first token against the same target alone, peak memory with both models, load times), the best `k` per target by the rule that the owner sets before the numbers are read (the plan proposes: the `k` with the highest generation speed on the long workload, ties within 2% to the smaller `k`, as the thread sweep's rule did), and what the pair did or did not pay. | FR-83, FR-77 |
+| 49.5 | Release note `docs/releases/0.7.0.md` and the README (status, the pair, the options, the equality rule, speed and memory figures against the target alone, any negative result, the test count). | Requirements §12 |
+| 49.6 | Settle the SFD before the merge question: this plan's §9 rows written into the documents as the owner permits, S-15's standard and the default `k` set from §8 by the owner, the sfd-standard compliance review over Requirements and Specification, every pin checked here and in the release note, and the owner's approval of the statuses. | SFD, Spec §19 |
+| 49.7 | Owner's review of the rows and the note. Then **stop and ask** before merging or tagging `v0.7.0`. | Spec §16 |
+
+**Exit check:** §8 holds the rows; the note and README exist; the owner has reviewed them.
+
+## 8. Measurements and decisions
+
+Filled in as the phases land. Scratchpads are outside the repository; machine: Apple M4 Max, macOS, release builds.
+
+**Known when this plan was drafted (2026-12-04; read from files on disk, not run).** `models/` holds `smollm2-360m-instruct` and `smollm2-1.7b-instruct` beside the 135M's, with `config.json`, `model.safetensors`, `tokenizer.json` and `tokenizer_config.json`; `oracle/download.py` pins neither, so their revisions are unknown until task 44.2. Weight files 269,060,552 (135M), 723,674,912 (360M) and 3,422,777,952 bytes (1.7B), 16-bit. All three: `LlamaForCausalLM`, 49,152 tokens, context 8,192, `eos_token_id` 2, tied embeddings; the 360M's and the 1.7B's `tokenizer.json` equal the 135M's as parsed JSON. The matrix widths (576 and 1,536; 960 and 2,560; 2,048 and 8,192) are all multiples of 32. The 0.4.0 and 0.4.1 notes record an exactly 0 difference between the batched pass and the one-token pass (Specification §11), and the library's `matmul` is documented to equal `matvec` bit for bit; both are checked by task 45.1 and neither is yet shown on this build.
+
+## 9. Upstream feedback
+
+Recorded here for the upstream owner; Requirements 0.17 and Specification 0.14 are drafts written with this plan and carry these in their "Feedback absorbed in 0.17" and "in 0.14" sections. This section is a permanent record; rows from the work's phases are added below as they are found.
+
+| Found in | Finding | Proposed wording |
+| --- | --- | --- |
+| Drafting (Specification §7, Requirements FR-72) | The batched pass asserts an empty cache and its blocked product sums in another order than the one-token step, so neither can be the target's pass of a round: it needs a start position and the unblocked product. | Absorbed into FR-72, FR-73 and Specification §7. |
+| Drafting (Specification §10, Requirements FR-82) | The 360M and 1.7B are on disk and not pinned in `oracle/download.py`. | Plan task 44.2 and Specification §19; no change to the Requirements. |
+| Drafting (Specification §3, FR-83) | By weight size the 135M drafter costs about 37% of a 360M step: the pair that carries correctness is the likelier negative result. | Stated in Specification §3 and this plan's opening; the release note reports whichever result is measured. |
+
+## 10. Open Questions
+
+Open at the drafting of this plan; each has its resolver in Requirements §13 or Specification §19, which are the places to read them:
+
+- Whether greedy identity may carry a near-tie exception instead of the exact one the drafts take (owner).
+- Whether speculation runs in int8 and whether the 360M's int8 deviation is judged by S-12 or reported (owner).
+- Whether chat takes speculation in this release (owner).
+- The default `k` and the list measured; S-15's draws and pass line (owner, from §8's measurements).
+- The two models' revisions and the exactness of the unblocked quantized product (this plan, tasks 44.2 and 45.1; the owner only if the bytes differ or the product is not exact).
