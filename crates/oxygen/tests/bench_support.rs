@@ -17,6 +17,9 @@ mod threads;
 #[path = "../benches/support/batched.rs"]
 mod batched;
 
+#[path = "../benches/support/models.rs"]
+mod models;
+
 use record::{rfc3339, row, Conditions, Machine};
 use serde_json::json;
 use stats::{spread, Spread};
@@ -70,6 +73,7 @@ fn conditions() -> Conditions {
         warmup_runs: 1,
         recorded_runs: 5,
         weights: "f32".into(),
+        model: "smollm2-135m".into(),
     }
 }
 
@@ -86,7 +90,7 @@ fn a_row_carries_its_conditions_and_results() {
             "memory_bytes": 137_438_953_472u64, "os": "macos", "os_version": "26.3", "arch": "aarch64",
         },
         "build": {"profile": "bench", "debug_assertions": false},
-        "warmup_runs": 1, "recorded_runs": 5, "weights": "f32",
+        "warmup_runs": 1, "recorded_runs": 5, "weights": "f32", "model": "smollm2-135m",
         "group": "workloads", "workload": "short", "prompt_tokens": 32, "new_tokens": 128,
         "results": {"generation_tokens_per_s": {"median": 20.3, "min": 20.2, "max": 20.4}},
     });
@@ -326,4 +330,86 @@ fn a_row_names_its_weight_format() {
     assert_eq!(row(&c, json!({}), &[])["weights"], "f32");
     c.weights = "int8".into();
     assert_eq!(row(&c, json!({"group": "threads"}), &[])["weights"], "int8");
+}
+
+// FR-68, FR-9, Spec §12: a row names the model it measured, so rows of two models are never mixed.
+#[test]
+fn a_row_names_its_model() {
+    let r = row(&conditions(), json!({"group": "workloads"}), &[]);
+    assert_eq!(r["model"], "smollm2-135m");
+    let mut other = conditions();
+    other.model = "qwen2.5-0.5b-instruct".into();
+    assert_eq!(row(&other, json!({"group": "workloads"}), &[])["model"], "qwen2.5-0.5b-instruct");
+}
+
+const SMOLLM2: models::Dims = models::Dims { hidden: 576, layers: 30, heads: 9, kv_heads: 3, head_dim: 64, inter: 1536, vocab: 49152, context: 8192 };
+const QWEN: models::Dims = models::Dims { hidden: 896, layers: 24, heads: 14, kv_heads: 2, head_dim: 64, inter: 4864, vocab: 151_936, context: 32_768 };
+
+// FR-68, Spec §12: the kernel group's shapes are the model's own; SmolLM2's are exactly the shapes of
+// the series (so its rows stay comparable) and Qwen2.5's are its own.
+#[test]
+fn the_kernel_shapes_are_the_models_own() {
+    assert_eq!(
+        models::kernel_sizes(&SMOLLM2),
+        [
+            (576, 576, "query and attention output"),
+            (192, 576, "key and value"),
+            (1536, 576, "MLP gate and up"),
+            (576, 1536, "MLP down"),
+            (49152, 576, "tied output projection"),
+        ]
+    );
+    assert_eq!(
+        models::kernel_sizes(&QWEN),
+        [
+            (896, 896, "query and attention output"),
+            (128, 896, "key and value"),
+            (4864, 896, "MLP gate and up"),
+            (896, 4864, "MLP down"),
+            (151_936, 896, "tied output projection"),
+        ]
+    );
+}
+
+#[test]
+fn the_batched_shapes_are_the_models_own() {
+    let own: Vec<(usize, usize, &str)> = batched::SHAPES.to_vec();
+    assert_eq!(models::batched_shapes(&SMOLLM2), own);
+    assert_eq!(
+        models::batched_shapes(&QWEN),
+        [(4864, 896, "MLP gate and up"), (896, 4864, "MLP down"), (896, 896, "query and attention output")]
+    );
+}
+
+// FR-68: the key-value cache at the full context: keys and values, every layer, f32.
+#[test]
+fn the_cache_at_the_full_context_is_counted_from_the_dimensions() {
+    assert_eq!(models::kv_cache_bytes(&SMOLLM2, SMOLLM2.context), 2 * 30 * 3 * 64 * 8192 * 4);
+    assert_eq!(models::kv_cache_bytes(&QWEN, QWEN.context), 805_306_368);
+    assert_eq!(models::kv_cache_bytes(&QWEN, 1), 2 * 24 * 2 * 64 * 4);
+}
+
+fn entry(id: &str, model: Option<&str>, tokens: usize) -> models::Entry {
+    models::Entry { id: id.into(), model: model.map(String::from), prompt_tokens: tokens }
+}
+
+// Spec §12: a model uses its own text for a workload when prompts.json has one, and the shared text
+// otherwise; no other model's text is ever used.
+#[test]
+fn a_model_uses_its_own_workload_text_or_the_shared_one() {
+    let list = [
+        entry("short", None, 32),
+        entry("long", None, 512),
+        entry("short", Some("qwen2.5-0.5b-instruct"), 32),
+        entry("long", Some("qwen2.5-0.5b-instruct"), 512),
+        entry("long", Some("another"), 7),
+    ];
+    let qwen = models::select(&list, "qwen2.5-0.5b-instruct");
+    assert_eq!(qwen.iter().map(|e| (e.id.as_str(), e.model.as_deref())).collect::<Vec<_>>(), [("short", Some("qwen2.5-0.5b-instruct")), ("long", Some("qwen2.5-0.5b-instruct"))]);
+    let smollm2 = models::select(&list, "smollm2-135m");
+    assert_eq!(smollm2.iter().map(|e| (e.id.as_str(), e.model.as_deref())).collect::<Vec<_>>(), [("short", None), ("long", None)]);
+    // A model with its own text for only one workload uses the shared text for the other.
+    let partial = [entry("short", None, 32), entry("long", None, 512), entry("long", Some("m"), 512)];
+    let chosen = models::select(&partial, "m");
+    assert_eq!(chosen.iter().map(|e| (e.id.as_str(), e.model.as_deref())).collect::<Vec<_>>(), [("short", None), ("long", Some("m"))]);
 }

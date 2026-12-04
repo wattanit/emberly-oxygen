@@ -57,6 +57,8 @@
 
 #[path = "support/batched.rs"]
 mod batched;
+#[path = "support/models.rs"]
+mod models;
 #[path = "support/prefill.rs"]
 mod prefill;
 #[path = "support/threads.rs"]
@@ -144,18 +146,58 @@ fn root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
+/// The model this run measures: `--model <id>` (a folder of `models/`), or SmolLM2-135M, the model
+/// of every earlier release's rows (FR-68). Every row records it.
+fn model_id() -> String {
+    let args: Vec<String> = std::env::args().collect();
+    match args.iter().position(|a| a == "--model") {
+        None => "smollm2-135m".to_owned(),
+        Some(at) => args.get(at + 1).cloned().unwrap_or_else(|| fail("--model needs a model id")),
+    }
+}
+
 fn model_dir() -> PathBuf {
-    let dir = root().join("models/smollm2-135m");
+    let dir = root().join("models").join(model_id());
     if !dir.exists() {
-        fail(&format!("{}: missing; run `cd oracle && uv run python download.py`", dir.display()));
+        fail(&format!("{}: missing; run `cd oracle && uv run python download.py {}`", dir.display(), model_id()));
     }
     dir
+}
+
+/// The dimensions of the model this run measures, from its own `config.json`.
+fn dims() -> models::Dims {
+    let config = emberly_oxygen::Config::load(&model_dir()).unwrap_or_else(|e| fail(&e.to_string()));
+    models::Dims {
+        hidden: config.hidden_size,
+        layers: config.layers,
+        heads: config.heads,
+        kv_heads: config.kv_heads,
+        head_dim: config.head_dim,
+        inter: config.intermediate_size,
+        vocab: config.vocab_size,
+        context: config.context_length,
+    }
 }
 
 fn workloads() -> Vec<Workload> {
     let doc: Value = serde_json::from_str(include_str!("prompts.json")).expect("prompts.json is valid JSON");
     let list = doc["workloads"].as_array().expect("prompts.json lists workloads");
+    let entries: Vec<models::Entry> = list
+        .iter()
+        .map(|w| models::Entry {
+            id: w["id"].as_str().expect("workload id").to_owned(),
+            model: w["model"].as_str().map(str::to_owned),
+            prompt_tokens: w["prompt_tokens"].as_u64().expect("prompt_tokens") as usize,
+        })
+        .collect();
+    // This model's own text for a workload when the file has one, else the shared text (Spec §12).
+    let chosen = models::select(&entries, &model_id());
     list.iter()
+        .filter(|w| {
+            let id = w["id"].as_str().unwrap_or_default();
+            let model = w["model"].as_str();
+            chosen.iter().any(|e| e.id == id && e.model.as_deref() == model)
+        })
         .map(|w| Workload {
             id: w["id"].as_str().expect("workload id").to_owned(),
             text: w["text"].as_str().expect("workload text").to_owned(),
@@ -237,9 +279,21 @@ fn parent() {
         rows.extend(batched_kernel_rows(&conditions));
         rows.extend(sampling_rows(&conditions));
     }
+    rows.push(cache_row(&conditions));
     rows.extend(prefill_rows(&conditions));
     rows.extend(thread_rows(&conditions));
     write_rows(&rows, dry_run);
+}
+
+/// The key-value cache at the model's full context (FR-68): a size counted from the dimensions, not a
+/// timing, so its three figures are one value. Recorded in every run, in both weight formats (the cache
+/// is f32 in both).
+fn cache_row(conditions: &record::Conditions) -> Value {
+    let d = dims();
+    let bytes = models::kv_cache_bytes(&d, d.context) as f64;
+    println!("cache: {} bytes for {} positions", bytes, d.context);
+    let fields = json!({"group": "memory", "threads": 1, "what": "kv_cache_at_full_context", "context_tokens": d.context});
+    record::row(conditions, fields, &[("kv_cache_bytes", stats::Spread { median: bytes, min: bytes, max: bytes })])
 }
 
 /// The prefill group (FR-42): the time to process a prompt of each length, up to
@@ -376,7 +430,7 @@ fn batched_kernel_rows(conditions: &record::Conditions) -> Vec<Value> {
     println!("  {:>12} {:>9} {:>9} {:>15}", "shape", "matmul", "blocked", "matrixmultiply");
     let mut rows = Vec::new();
     let n = batched::INPUTS;
-    for (seed, (m, k, role)) in batched::SHAPES.into_iter().enumerate() {
+    for (seed, (m, k, role)) in models::batched_shapes(&dims()).into_iter().enumerate() {
         let weight = Tensor::new(vec![m, k], pseudo_random(m * k, 2 * seed as u64 + 11)).expect("shape matches data");
         let input = pseudo_random(n * k, 2 * seed as u64 + 12);
         let mut old = vec![0f32; n * m];
@@ -431,16 +485,6 @@ fn batched_kernel_rows(conditions: &record::Conditions) -> Vec<Value> {
     rows
 }
 
-/// Every matrix shape in the forward pass of SmolLM2-135M, as `[rows, columns]`
-/// with the projections that use it.
-const KERNEL_SIZES: [(usize, usize, &str); 5] = [
-    (576, 576, "query and attention output"),
-    (192, 576, "key and value"),
-    (1536, 576, "MLP gate and up"),
-    (576, 1536, "MLP down"),
-    (49152, 576, "tied output projection"),
-];
-
 /// The kernel group (HC-2, FR-25): at every matrix size in the model, the
 /// engine's own `matvec` against `matrixmultiply`'s `sgemm` with one column and
 /// against the 0.1.0 index-order loop and the partial-sum kernel at widths 4,
@@ -465,7 +509,7 @@ fn kernel_rows(conditions: &record::Conditions) -> Vec<Value> {
     }
     println!();
     let mut rows = Vec::new();
-    for (seed, (m, k, role)) in KERNEL_SIZES.into_iter().enumerate() {
+    for (seed, (m, k, role)) in models::kernel_sizes(&dims()).into_iter().enumerate() {
         let weight = Tensor::new(vec![m, k], pseudo_random(m * k, 2 * seed as u64 + 1)).expect("shape matches data");
         let input = pseudo_random(k, 2 * seed as u64 + 2);
         let mut ours = vec![0f32; m];
@@ -542,8 +586,6 @@ fn kernel_rows(conditions: &record::Conditions) -> Vec<Value> {
     rows
 }
 
-/// The size of SmolLM2-135M's vocabulary: the length of one step's logits.
-const VOCAB: usize = 49152;
 
 /// One sampling step (the controls, the softmax and the draw) for each setting of
 /// the sampling reference's kind, on logits spread over a realistic range and a
@@ -551,8 +593,10 @@ const VOCAB: usize = 49152;
 /// (the short workload's generation throughput), so the release note can state
 /// what a sampled step adds.
 fn sampling_rows(conditions: &record::Conditions) -> Vec<Value> {
-    let logits: Vec<f32> = pseudo_random(VOCAB, 77).iter().map(|v| v * 6.0).collect();
-    let context: Vec<u32> = (0..32).map(|i| (i * 1531 % VOCAB) as u32).collect();
+    // The length of one step's logits: the model's vocabulary (49,152 for SmolLM2-135M, 151,936 for Qwen2.5).
+    let vocab = dims().vocab;
+    let logits: Vec<f32> = pseudo_random(vocab, 77).iter().map(|v| v * 6.0).collect();
+    let context: Vec<u32> = (0..32).map(|i| (i * 1531 % vocab) as u32).collect();
     let neutral = Sampling { temperature: 1.0, top_k: 0, top_p: 1.0, repetition_penalty: 1.0, seed: Some(1) };
     let settings: [(&str, Sampling); 6] = [
         ("neutral", neutral),
@@ -562,7 +606,7 @@ fn sampling_rows(conditions: &record::Conditions) -> Vec<Value> {
         ("penalty-1.3", Sampling { repetition_penalty: 1.3, ..neutral }),
         ("combined", Sampling { temperature: 0.7, top_k: 40, top_p: 0.9, repetition_penalty: 1.3, seed: Some(1) }),
     ];
-    println!("sampling: one step on {VOCAB} logits, median microseconds over {RECORDED_RUNS} runs");
+    println!("sampling: one step on {vocab} logits, median microseconds over {RECORDED_RUNS} runs");
     let mut rows = Vec::new();
     for (name, sampling) in settings {
         let ns = time_calls(|| {
@@ -574,7 +618,7 @@ fn sampling_rows(conditions: &record::Conditions) -> Vec<Value> {
             "group": "sampling",
             "threads": 1,
             "setting": name,
-            "vocab": VOCAB,
+            "vocab": vocab,
             "context_tokens": context.len(),
         });
         rows.push(record::row(conditions, fields, &[("ns_per_step", spread)]));
@@ -657,6 +701,7 @@ fn conditions() -> record::Conditions {
         warmup_runs: WARMUP_RUNS,
         recorded_runs: RECORDED_RUNS,
         weights: weight_format().name().to_owned(),
+        model: model_id(),
     }
 }
 
@@ -743,7 +788,7 @@ fn summarize(runs: &[Value], metric: &str) -> stats::Spread {
 fn run_child(id: &str) -> Value {
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find this program: {e}")));
     let out = Command::new(exe)
-        .args(["--child", id, "--weights", weight_format().name()])
+        .args(["--child", id, "--weights", weight_format().name(), "--model", &model_id()])
         .output()
         .unwrap_or_else(|e| fail(&format!("cannot start a child process: {e}")));
     if !out.status.success() {
