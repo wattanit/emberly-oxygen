@@ -22,7 +22,7 @@ use common::harness::{
     ChatReported, ChatResult, SamplingResult,
 };
 use common::report::{render, render_chat, render_with_sampling};
-use emberly_oxygen::{distribution, generate, render as render_template, Model, Tokenizer};
+use emberly_oxygen::{distribution, generate, render as render_template, Message, Model, Tokenizer};
 
 #[test]
 fn correctness_harness() {
@@ -214,7 +214,7 @@ fn check_chat() -> (Vec<ChatResult>, Vec<ChatReported>) {
             results.push(check_chat_template(
                 &fixtures.chat.model_id,
                 conversation,
-                &render_template,
+                &|messages: &[Message], generation_prompt: bool| render_template(model.config().family, messages, generation_prompt),
                 &|text| tokenizer.encode(text),
             ));
             reported.push(report_chat(&model, &tokenizer, fixtures, conversation).unwrap_or_else(|e| panic!("{e}")));

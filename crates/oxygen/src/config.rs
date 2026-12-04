@@ -34,6 +34,26 @@ impl Family {
     }
 
     /// Whether the query, key and value projections carry a bias (FR-61).
+    /// The text the chat template writes as the system message when a conversation has none,
+    /// transcribed from the published template (FR-63, Spec §8); S-11 judges it against the reference.
+    pub(crate) fn default_system_text(self) -> &'static str {
+        match self {
+            Family::Llama => "You are a helpful AI assistant named SmolLM, trained by Hugging Face",
+            Family::Qwen2 => "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
+        }
+    }
+
+    /// The sampling a chat uses when the user sets nothing (FR-37, FR-64): constants transcribed from
+    /// what each model publishes, at the pinned revision (Spec §8). SmolLM2: temperature 0.2 and top-p
+    /// 0.9 from the model card; Qwen2.5: temperature 0.7, top-p 0.8, top-k 20 and repetition penalty 1.1
+    /// from `generation_config.json`. The other controls are neutral, and there is no seed.
+    pub fn chat_sampling(self) -> crate::Sampling {
+        match self {
+            Family::Llama => crate::Sampling { temperature: 0.2, top_k: 0, top_p: 0.9, repetition_penalty: 1.0, seed: None },
+            Family::Qwen2 => crate::Sampling { temperature: 0.7, top_k: 20, top_p: 0.8, repetition_penalty: 1.1, seed: None },
+        }
+    }
+
     pub fn has_qkv_bias(self) -> bool {
         self == Family::Qwen2
     }
@@ -423,5 +443,17 @@ mod tests {
     fn a_llama_configuration_with_a_sliding_window_is_rejected_too() {
         let msg = message(parse(&altered("use_sliding_window", Some(Value::from(true)))));
         assert!(msg.contains("use_sliding_window") && msg.contains("true"), "{msg}");
+    }
+
+    // FR-37, FR-64: each family's chat defaults are the published constants, and no seed.
+    #[test]
+    fn chat_sampling_is_the_published_constants_of_each_family() {
+        let llama = Family::Llama.chat_sampling();
+        assert_eq!((llama.temperature, llama.top_k, llama.top_p, llama.repetition_penalty, llama.seed), (0.2, 0, 0.9, 1.0, None));
+        let qwen = Family::Qwen2.chat_sampling();
+        assert_eq!((qwen.temperature, qwen.top_k, qwen.top_p, qwen.repetition_penalty, qwen.seed), (0.7, 20, 0.8, 1.1, None));
+        for family in [Family::Llama, Family::Qwen2] {
+            assert!(family.chat_sampling().validate().is_ok());
+        }
     }
 }

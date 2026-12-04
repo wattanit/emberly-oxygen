@@ -4,7 +4,12 @@
 mod common;
 
 use common::fixtures::{require_model_dir, workspace_root};
-use emberly_oxygen::{generate, render, Chat, Error, Message, Model, Role, Sampling, Tokenizer};
+use emberly_oxygen::{generate, Chat, Error, Family, Message, Model, Role, Sampling, Tokenizer};
+
+/// SmolLM2's rendering (the Llama family), the one these tests are about.
+fn render(messages: &[Message], generation_prompt: bool) -> String {
+    emberly_oxygen::render(Family::Llama, messages, generation_prompt)
+}
 
 fn load() -> (Model, Tokenizer) {
     let dir = workspace_root().join("models").join("smollm2-135m-instruct");

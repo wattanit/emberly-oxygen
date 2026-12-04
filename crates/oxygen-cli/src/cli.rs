@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use emberly_oxygen::{generate_with, Chat, Error, Model, Sampling, Stats, Tokenizer, WeightFormat};
+use emberly_oxygen::{generate_with, Chat, Error, Family, Model, Sampling, Stats, Tokenizer, WeightFormat};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
@@ -121,25 +121,28 @@ struct ChatArgs {
     #[arg(long, value_name = "N", default_value_t = 256)]
     max_new_tokens: usize,
 
-    /// Temperature: logits are divided by it. The default is 0.2, the instruct model's
-    /// published example. 0 is greedy replies; the other sampling options are then ignored.
-    #[arg(long, value_name = "T", default_value_t = 0.2)]
-    temperature: f32,
+    /// Temperature: logits are divided by it. The default is the loaded model's published
+    /// one (SmolLM2 0.2, Qwen2.5 0.7). 0 is greedy replies; the other sampling options are
+    /// then ignored.
+    #[arg(long, value_name = "T")]
+    temperature: Option<f32>,
 
     /// Sample only among the K highest-scoring tokens (ties with the K-th stay). 0 is off.
-    #[arg(long, value_name = "K", default_value_t = 0)]
-    top_k: usize,
+    /// The default is the loaded model's published one (SmolLM2 off, Qwen2.5 20).
+    #[arg(long, value_name = "K")]
+    top_k: Option<usize>,
 
     /// Sample only among the smallest set of most likely tokens whose probabilities add
-    /// up to at least P, 0 < P <= 1. The default is 0.9, or 1 (off) when --temperature
-    /// is 0 and this is not given.
+    /// up to at least P, 0 < P <= 1. The default is the loaded model's published one
+    /// (SmolLM2 0.9, Qwen2.5 0.8), or 1 (off) when --temperature is 0 and this is not given.
     #[arg(long, value_name = "P")]
     top_p: Option<f32>,
 
     /// Divide the positive scores and multiply the negative ones of every token already
     /// in the conversation or the reply by R, as the reference library does; R > 0. 1 is off.
-    #[arg(long, value_name = "R", default_value_t = 1.0)]
-    repetition_penalty: f32,
+    /// The default is the loaded model's published one (SmolLM2 off, Qwen2.5 1.1).
+    #[arg(long, value_name = "R")]
+    repetition_penalty: Option<f32>,
 
     /// Seed of the random number generator for the whole conversation. When sampling
     /// without one, a seed is taken from the clock and printed once, before the first prompt.
@@ -224,15 +227,16 @@ fn run_chat(args: ChatArgs) -> Result<(), String> {
     let model = load_model(&args.model, args.threads, &args.weights)?;
     let tokenizer = Tokenizer::load(&args.model).map_err(|e| e.to_string())?;
 
-    let mut sampling = Sampling {
-        temperature: args.temperature,
-        top_k: args.top_k,
-        // Greedy chat asked for with --temperature 0 alone is not answered with a warning about
-        // a top-p the user never set; one the user did set is still reported ignored (Spec §9).
-        top_p: args.top_p.unwrap_or(if args.temperature == 0.0 { 1.0 } else { 0.9 }),
-        repetition_penalty: args.repetition_penalty,
-        seed: args.seed,
-    };
+    let mut sampling = chat_sampling(
+        model.config().family,
+        &ChatControls {
+            temperature: args.temperature,
+            top_k: args.top_k,
+            top_p: args.top_p,
+            repetition_penalty: args.repetition_penalty,
+            seed: args.seed,
+        },
+    );
     // The seed is reported once, before the first prompt marker, so the whole conversation can be replayed (FR-28).
     if sampling.temperature > 0.0 && sampling.validate().is_ok() {
         let seed = sampling.seed.unwrap_or_else(clock_seed);
@@ -274,6 +278,33 @@ fn run_chat(args: ChatArgs) -> Result<(), String> {
             Err(e @ Error::Rejected(_)) => eprintln!("error: {e}"),
             Err(e) => return Err(e.to_string()),
         }
+    }
+}
+
+/// The sampling controls a user gave the chat command; `None` is not given.
+#[derive(Debug, Clone, Copy, Default)]
+struct ChatControls {
+    temperature: Option<f32>,
+    top_k: Option<usize>,
+    top_p: Option<f32>,
+    repetition_penalty: Option<f32>,
+    seed: Option<u64>,
+}
+
+/// The settings a chat samples with (Spec §9, FR-37, FR-64): each control the user gave, else the
+/// loaded model's family default. When the temperature is 0 the controls the user did not set are
+/// neutral, so greedy chat asked for with `--temperature 0` alone is not answered with a warning
+/// about a control never set; one the user did set is still reported ignored by the library.
+fn chat_sampling(family: Family, user: &ChatControls) -> Sampling {
+    let default = family.chat_sampling();
+    let temperature = user.temperature.unwrap_or(default.temperature);
+    let greedy = temperature == 0.0;
+    Sampling {
+        temperature,
+        top_k: user.top_k.unwrap_or(if greedy { 0 } else { default.top_k }),
+        top_p: user.top_p.unwrap_or(if greedy { 1.0 } else { default.top_p }),
+        repetition_penalty: user.repetition_penalty.unwrap_or(if greedy { 1.0 } else { default.repetition_penalty }),
+        seed: user.seed,
     }
 }
 
@@ -360,4 +391,47 @@ fn print_stats(load_time: Duration, format: WeightFormat, stats: &Stats) {
         stats.generated_tokens,
     );
     let _ = io::stderr().write_all(report.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: ChatControls = ChatControls { temperature: None, top_k: None, top_p: None, repetition_penalty: None, seed: None };
+
+    fn sampling(temperature: f32, top_k: usize, top_p: f32, penalty: f32, seed: Option<u64>) -> Sampling {
+        Sampling { temperature, top_k, top_p, repetition_penalty: penalty, seed }
+    }
+
+    // FR-37, FR-64: with nothing given, each family chats with its own published defaults.
+    #[test]
+    fn each_family_chats_with_its_own_defaults() {
+        assert_eq!(chat_sampling(Family::Llama, &NONE), sampling(0.2, 0, 0.9, 1.0, None));
+        assert_eq!(chat_sampling(Family::Qwen2, &NONE), sampling(0.7, 20, 0.8, 1.1, None));
+    }
+
+    // FR-30, FR-64: an option the user gives replaces that control's default and no other.
+    #[test]
+    fn a_users_option_replaces_only_its_own_default() {
+        let user = ChatControls { top_p: Some(0.5), seed: Some(9), ..NONE };
+        assert_eq!(chat_sampling(Family::Qwen2, &user), sampling(0.7, 20, 0.5, 1.1, Some(9)));
+        let user = ChatControls { temperature: Some(1.0), repetition_penalty: Some(1.3), ..NONE };
+        assert_eq!(chat_sampling(Family::Qwen2, &user), sampling(1.0, 20, 0.8, 1.3, None));
+        assert_eq!(chat_sampling(Family::Llama, &user), sampling(1.0, 0, 0.9, 1.3, None));
+        let user = ChatControls { top_k: Some(0), ..NONE };
+        assert_eq!(chat_sampling(Family::Qwen2, &user), sampling(0.7, 0, 0.8, 1.1, None), "an explicit 0 turns top-k off");
+    }
+
+    // Spec §9: `--temperature 0` makes the controls the user did not set neutral, for each family,
+    // so asking for greedy chat is not answered with a warning about a control never set.
+    #[test]
+    fn temperature_zero_makes_the_unset_controls_neutral() {
+        let user = ChatControls { temperature: Some(0.0), ..NONE };
+        for family in [Family::Llama, Family::Qwen2] {
+            assert_eq!(chat_sampling(family, &user), sampling(0.0, 0, 1.0, 1.0, None), "{family:?}");
+        }
+        // A control the user set is kept (and reported ignored by the library).
+        let user = ChatControls { temperature: Some(0.0), top_k: Some(40), repetition_penalty: Some(1.3), ..NONE };
+        assert_eq!(chat_sampling(Family::Qwen2, &user), sampling(0.0, 40, 1.0, 1.3, None));
+    }
 }

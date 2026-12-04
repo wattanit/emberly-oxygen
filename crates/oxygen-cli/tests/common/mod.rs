@@ -70,3 +70,21 @@ pub fn chat(extra: &[&str], input: &str) -> Run {
     args.extend(extra);
     run(&args, Some(input.as_bytes()))
 }
+
+pub fn qwen_model_dir() -> String {
+    let dir = root().join("models/qwen2.5-0.5b-instruct");
+    assert!(
+        dir.exists(),
+        "{}: missing; run `cd oracle && uv run python download.py qwen2.5-0.5b-instruct`",
+        dir.display()
+    );
+    dir.to_str().unwrap().to_owned()
+}
+
+/// Runs the chat command on Qwen2.5 with `extra` options, giving it `input` on standard input.
+pub fn qwen_chat(extra: &[&str], input: &str) -> Run {
+    let model = qwen_model_dir();
+    let mut args = vec!["chat", "--model", &model];
+    args.extend(extra);
+    run(&args, Some(input.as_bytes()))
+}
