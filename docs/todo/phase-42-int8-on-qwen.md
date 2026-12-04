@@ -8,16 +8,18 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 
 ## 42.1
 
-- [ ] See the plan's task 42.1.
+- [x] See the plan's task 42.1.
 
 ## 42.2
 
-- [ ] See the plan's task 42.2.
+- [x] See the plan's task 42.2.
 
 ## 42.3
 
-- [ ] See the plan's task 42.3.
+- [x] See the plan's task 42.3.
 
 ## 42.4
 
-- [ ] See the plan's task 42.4.
+- [x] See the plan's task 42.4.
+
+Notes: the exit check's S-12 clause waits on the owner's ruling for Qwen int8 `utf8-split` top-1 (plan §9, §10); 42.2 is recorded as a stop, not as a pass.

@@ -179,6 +179,23 @@ Filled in as the phases land. Scratchpads are outside the repository; machine: A
 - **The Qwen chat fixtures are restored** (`chat.parked.json` renamed back to `chat.json`), so `chat_harness` judges Qwen2.5's four conversations from now on.
 - **Task 41.4.** The guard of 37.2 equals the 0.5.0 reference line for line in both modes at 1 and 12 threads (it includes every SmolLM2 chat turn). `cargo test --no-fail-fast`: **599 passed, 0 failed, 2 ignored** (578 before; whole summary read).
 
+**Phase 42 (int8 on Qwen2.5, 2026-12-04).** **The exit check is not met as written: it needs every category to pass S-12 "or the owner has decided", and the owner has not ruled on `utf8-split`'s top-1 share (below). Everything else in the phase holds. The harness's pending exception (`PENDING_OWNER_RULING`, one entry) is still in place and is NOT removed by this phase.**
+
+- **Task 42.1, the table** (the harness's int8 group on Qwen2.5, with `f32` beside it, which is zero to the printed digits against the 64-bit reference's own f32 copy; the figures of SmolLM2 are the same group's, for comparison):
+
+| category | prompts | median error | largest | largest after the first position | top-1 match | greedy departed (first index) |
+| --- | --- | --- | --- | --- | --- | --- |
+| english | 2 | 0.311 | 2.137 | 1.039 | 96.6% (3 of 89 missed) | 1 of 2 (20) |
+| thai | 2 | 0.351 | 2.298 | 0.768 | 96.9% (4 of 128) | 1 of 2 (18) |
+| code | 3 | 0.365 | 2.119 | 0.791 | 98.5% (5 of 340) | 0 of 3 |
+| utf8-split | 2 | 0.275 | 2.554 | 0.561 | **93.7% (4 of 63)** | 0 of 2 |
+| long | 3 | 0.311 | 1.749 | 0.970 | 99.4% (10 of 1,560) | 0 of 3 |
+
+  SmolLM2 for comparison: median 0.449 to 0.545, largest 6.394 to 8.453, after the first position 1.077 to 2.941, top-1 97.5% to 98.1%. **Where the vocabulary and the biases move it:** Qwen2.5's logit errors are smaller than SmolLM2's (the largest is 2.554 against 8.453, the median 0.275 to 0.365 against 0.449 to 0.545) and its top-1 shares are more spread (93.7% to 99.4% against 97.5% to 98.1%). The biases are f32 in both modes and add no quantization error of their own. I did not isolate why the shares are lower on the short categories (a smaller logit scale giving closer gaps is a hypothesis I did not test); the misses are almost all at reference gaps under 0.1 logit (§9 Phase 40).
+- **Task 42.2, S-12.** Over a threshold: `utf8-split` top-1 match, 93.7% against 95% (59 of 63; 60 of 63 would pass), reported at the end of Phase 40 and left to the owner. Every other category and every other metric passes with margin: the median error is at most 0.365 against 1.1, the largest at most 2.554 against 20, the largest after the first position at most 1.039 against 6, the other top-1 shares 96.6% to 99.4% against 95%. **Nothing was loosened.**
+- **Task 42.3, the faults, on Qwen2.5 with the thresholds as they are** (`tests/int8_deviation.rs`). With every scale of the middle layer's `down_proj` doubled, every category fails S-12 on the median error (2.397, 1.758, 3.740, 1.863, 3.072 against 1.1), and four of five also on the top-1 share (80.9%, 89.1%, 77.8%, 89.7%); **`code` keeps 95.3% under the fault**, so the top-1 share alone does not catch it there (the median error and the largest error after the first position, 12.044 against 6, do). The unfaulted Qwen int8 mode passes the same measurement with the one pending pair excepted. With the bias dropped, the int8 mode on Qwen2.5 fails S-12 in every category. This differs from Specification §17's "on the median error and the top-1 share, in every category" for `WrongScale` (written for SmolLM2); see §10.
+- **Task 42.4.** The thread-count test on Qwen2.5 in int8 (`tests/qwen_threads.rs`, Phase 40: batched and one token at a time, 1, 3 and the default) is bit-identical, bound 0. The guard of 37.2 equals the 0.5.0 reference in both modes at 1 and 12 threads. `cargo test --no-fail-fast`: **601 passed, 0 failed, 2 ignored** (599 before; whole summary read). No engine code changed in this phase.
+
 ## 10. Upstream feedback
 
 Recorded here for the upstream owner; the approved documents are not edited from this plan without the owner's permission. This section is a permanent record. No row yet: the two documents were drafted with this plan, and what reading Qwen2.5's published files found is already in Requirements 0.15 and Specification 0.12 (their feedback sections).
@@ -194,6 +211,7 @@ Recorded here for the upstream owner; the approved documents are not edited from
 | Task 40.4, 42.2 (Specification §11, S-12) | Qwen2.5 in int8 misses S-12's top-1 share in one category (`utf8-split`, 93.7%, 4 of 63 positions; see §9 Phase 40). The harness names it as a pending exception, one entry. | The owner rules: the model or the threshold; a change enters by version bump. |
 | Task 40.6 (Specification §4, §19) | The bias addition never repays a hand-over (a negative result, like the multiply and the add); the strict 10% rule at Qwen's widths would give larger thresholds than the SmolLM2 ones (§9). | Specification §4: name the bias with the multiply and the add among the operations left serial; §19: say the constants count elements for both families and were not changed. |
 | Task 41.2 (Specification §8, §9, plan Phase 41) | The plan says the existing SmolLM2 tests stay unchanged, and Specification §8 gives `render` a family argument, which every existing caller must pass; and the chat command's sampling options had fixed defaults (SmolLM2's) that cannot also be Qwen's. | Plan: say "assertions unchanged". Handled here: a local one-line `render` in the test files, and the four options made optional in the command. |
+| Task 42.3 (Specification §17) | The `WrongScale` control is specified as failing S-12 in every category on the median error and the top-1 share. On Qwen2.5 it fails every category on the median error, but `code` keeps a top-1 share of 95.3% under the fault (four categories fail on it). | Specification §17: say the control fails every category on the median error, and the top-1 share in the categories where the fault moves it (Qwen2.5: not `code`). |
 
 
 ## 11. Open Questions

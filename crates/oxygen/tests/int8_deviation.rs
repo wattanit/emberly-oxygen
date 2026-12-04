@@ -347,12 +347,13 @@ mod unit {
     }
 }
 
-/// Every category of the first fixture folder in the int8 mode with `fault` injected (or none).
+/// Every category of the fixture folder of the model whose id starts with `model` in the int8 mode
+/// with `fault` injected (or none).
 #[cfg(feature = "negative-controls")]
-fn faulted(fault: Option<emberly_oxygen::Fault>) -> Vec<CategoryDeviation> {
+fn faulted(model: &str, fault: Option<emberly_oxygen::Fault>) -> Vec<CategoryDeviation> {
     let root = workspace_root();
     let all = discover(&root.join("fixtures")).unwrap_or_else(|e| panic!("{e}"));
-    let fixtures = &all[0];
+    let fixtures = all.iter().find(|f| f.manifest.model_id.starts_with(model)).expect("no fixtures for the model");
     let dir = root.join("models").join(&fixtures.manifest.model_id);
     let mut model = Model::load_with_format(&dir, 4, WeightFormat::Int8).unwrap();
     if let Some(fault) = fault {
@@ -376,13 +377,52 @@ fn faulted(fault: Option<emberly_oxygen::Fault>) -> Vec<CategoryDeviation> {
 #[cfg(feature = "negative-controls")]
 #[test]
 fn a_wrong_scale_fails_every_category() {
-    let clean = faulted(None);
+    let clean = faulted("smollm2", None);
     assert!(clean.iter().all(|c| judge(c, &THRESHOLDS).is_empty()), "the unfaulted int8 mode passes S-12");
-    let wrong = faulted(Some(emberly_oxygen::Fault::WrongScale));
+    let wrong = faulted("smollm2", Some(emberly_oxygen::Fault::WrongScale));
     for category in &wrong {
         let why = judge(category, &THRESHOLDS).join("\n");
         assert!(why.contains("median logit error"), "{}: {why}", category.category);
         assert!(why.contains("top-1 match"), "{}: {why}", category.category);
     }
     assert_eq!(wrong.len(), clean.len());
+}
+
+/// FR-67, FR-58, Spec §17: the same control on Qwen2.5, with the thresholds as they are. The clean
+/// mode is judged as the harness judges it (the one pending pair excepted); with the scales wrong
+/// every category fails the median error and the top-1 share, whatever the exception says.
+#[cfg(feature = "negative-controls")]
+#[test]
+fn a_wrong_scale_fails_every_category_on_qwen() {
+    let model = "qwen2.5-0.5b-instruct";
+    let clean = faulted("qwen2.5", None);
+    for c in &clean {
+        let (t, _) = thresholds_for(model, &c.category, PENDING_OWNER_RULING);
+        assert!(judge(c, &t).is_empty(), "the unfaulted int8 mode passes S-12 on Qwen2.5: {:?}", judge(c, &t));
+    }
+    let wrong = faulted("qwen2.5", Some(emberly_oxygen::Fault::WrongScale));
+    assert_eq!(wrong.len(), clean.len());
+    for category in &wrong {
+        let why = judge(category, &THRESHOLDS).join("\n");
+        println!("wrong scale, {}: top-1 {:.1}%, {why:?}", category.category, 100.0 * category.top1_share());
+        assert!(why.contains("median logit error"), "{}: {why}", category.category);
+    }
+    // The top-1 share is not a measure that catches it everywhere on Qwen2.5: `code` keeps 95.3%
+    // under the fault (plan 0.6.0 §9, §10); the categories that lose it are named here.
+    let top1_failures: Vec<&str> =
+        wrong.iter().filter(|c| judge(c, &THRESHOLDS).join("\n").contains("top-1 match")).map(|c| c.category.as_str()).collect();
+    assert!(top1_failures.contains(&"english") && top1_failures.contains(&"thai"), "{top1_failures:?}");
+}
+
+/// FR-61, FR-58, Spec §17: with the bias dropped the int8 mode on Qwen2.5 fails S-12 in every category
+/// (the bias is f32 in both modes, so the harness must see it missing in either).
+#[cfg(feature = "negative-controls")]
+#[test]
+fn a_dropped_bias_fails_every_category_in_int8_on_qwen() {
+    let wrong = faulted("qwen2.5", Some(emberly_oxygen::Fault::DroppedBias));
+    assert!(!wrong.is_empty());
+    for category in &wrong {
+        let why = judge(category, &THRESHOLDS).join("\n");
+        assert!(why.contains("top-1 match") || why.contains("median logit error"), "{}: {why}", category.category);
+    }
 }
