@@ -6,11 +6,11 @@ instruct model in float64 on CPU (the same reference as the base model's, see
 reference_common.py), and stores the logits at every prompt position and a greedy
 reply produced by this script's own argmax loop, stopping after <|im_end|>.
 
-Output, in fixtures/smollm2-135m-instruct/: `chat.json` (no manifest.json, so the
-harness's manifest discovery never judges this model by S-1 to S-4) and one
+Output, in fixtures/<model-id>/: `chat.json` (SmolLM2's instruct folder has no manifest.json,
+so the harness's manifest discovery never judges that model by S-1 to S-4; Qwen2.5's folder has one) and one
 `<id>.f64.safetensors` per conversation holding `logits`.
 
-usage: uv run python chat_reference.py [--out DIR]
+usage: uv run python chat_reference.py [--model MODEL-ID] [--out DIR]
 """
 
 import argparse
@@ -28,8 +28,48 @@ from download import MODELS, ROOT
 from reference_common import check_float64_pure_ops, float64_pure_ops, machine, top2_gaps
 
 MODEL_ID = "smollm2-135m-instruct"
-MODEL_DIR = ROOT / "models" / MODEL_ID
 REPLY_TOKENS = 64  # initial; tune with use
+
+# What the engine's chat defaults are (Spec §8, FR-63, FR-64). The oracle checks them against the
+# published template and generation_config.json, so a changed revision fails here (S-11).
+# SmolLM2's sampling defaults come from its model card, not from a file, so none is checked.
+CHAT_CONSTANTS = {
+    "smollm2-135m-instruct": {
+        "system": "You are a helpful AI assistant named SmolLM, trained by Hugging Face",
+        "sampling": None,
+        "markers": {"<|im_start|>": 1, "<|im_end|>": 2},
+    },
+    "qwen2.5-0.5b-instruct": {
+        "system": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
+        "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1},
+        "markers": {"<|im_start|>": 151644, "<|im_end|>": 151645},
+    },
+}
+
+
+def check_default_system(tok, text: str) -> None:
+    """The published template's default system message must be the engine's constant."""
+    rendered = tok.apply_chat_template([{"role": "user", "content": "x"}], tokenize=False, add_generation_prompt=True)
+    expected = f"<|im_start|>system\n{text}<|im_end|>\n<|im_start|>user\nx<|im_end|>\n<|im_start|>assistant\n"
+    assert rendered == expected, f"the template renders {rendered!r}, the engine's constant gives {expected!r}"
+
+
+def check_sampling_constants(model_dir: Path, expected: dict) -> None:
+    """Each engine sampling constant must equal the model's generation_config.json value."""
+    published = json.loads((model_dir / "generation_config.json").read_text())
+    for key, value in expected.items():
+        assert key in published, f"generation_config.json has no {key}"
+        assert published[key] == value, f"{key}: the engine has {value}, generation_config.json {published[key]}"
+    sampling_keys = {"temperature", "top_p", "top_k", "repetition_penalty", "min_p", "typical_p"}
+    extra = (set(published) & sampling_keys) - set(expected)
+    assert not extra, f"generation_config.json sets {sorted(extra)}, which the engine's constants lack"
+
+
+def second_stop_ids(generation_config: dict, eos: int) -> list[int]:
+    """The configuration's other end-of-sequence IDs, which the engine does not stop on."""
+    listed = generation_config.get("eos_token_id", [])
+    listed = [listed] if isinstance(listed, int) else list(listed)
+    return [i for i in listed if i != eos]
 
 
 def ids_of(encoded) -> list[int]:
@@ -48,30 +88,42 @@ def render(tok, messages: list[dict]) -> tuple[str, list[int]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", type=Path, default=ROOT / "fixtures" / MODEL_ID)
-    out_dir = parser.parse_args().out
-    if not MODEL_DIR.joinpath("model.safetensors").is_file():
-        print(f"error: model files missing in {MODEL_DIR}; run `uv run python download.py {MODEL_ID}`", file=sys.stderr)
+    parser.add_argument("--model", default=MODEL_ID, choices=sorted(CHAT_CONSTANTS))
+    parser.add_argument("--out", type=Path, default=None)
+    args = parser.parse_args()
+    MODEL_ID_ = args.model
+    model_dir = ROOT / "models" / MODEL_ID_
+    out_dir = args.out or ROOT / "fixtures" / MODEL_ID_
+    constants = CHAT_CONSTANTS[MODEL_ID_]
+    if not model_dir.joinpath("model.safetensors").is_file():
+        print(f"error: model files missing in {model_dir}; run `uv run python download.py {MODEL_ID_}`", file=sys.stderr)
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    tok = AutoTokenizer.from_pretrained(MODEL_DIR)
+    tok = AutoTokenizer.from_pretrained(model_dir)
     conversations = json.loads((Path(__file__).parent / "conversations.json").read_text())
 
     records = []
+    check_default_system(tok, constants["system"])
+    if constants["sampling"] is not None:
+        check_sampling_constants(model_dir, constants["sampling"])
+    for marker, marker_id in constants["markers"].items():
+        assert tok.convert_tokens_to_ids(marker) == marker_id, f"{marker} is not ID {marker_id}"
     with float64_pure_ops():
         check_float64_pure_ops()
         model = AutoModelForCausalLM.from_pretrained(
-            MODEL_DIR, dtype=torch.float64, attn_implementation="eager"
+            model_dir, dtype=torch.float64, attn_implementation="eager"
         ).eval()
         assert next(model.parameters()).dtype == torch.float64
         assert next(model.parameters()).device.type == "cpu"
         eos = model.config.eos_token_id
-        assert eos == tok.convert_tokens_to_ids("<|im_end|>") == 2
+        assert isinstance(eos, int) and eos == tok.convert_tokens_to_ids("<|im_end|>") == constants["markers"]["<|im_end|>"]
+        gen_config = json.loads(model_dir.joinpath("generation_config.json").read_text()) if model_dir.joinpath("generation_config.json").is_file() else {}
+        others = second_stop_ids(gen_config, eos)
 
         for c in conversations:
             text, ids = render(tok, c["messages"])
-            start = tok.convert_tokens_to_ids("<|im_start|>")
+            start = constants["markers"]["<|im_start|>"]
             assert ids[0] == start and ids.count(start) >= 2, "the markers must be single tokens"
             tensor = torch.tensor([ids])
             with torch.no_grad():
@@ -103,6 +155,7 @@ def main() -> int:
                     "reply_text": tok.decode(shown),
                     "reply_top2_gaps": gaps,
                     "stopped_at_eos": hit_eos,
+                    "produced_other_stop_ids": sorted(set(reply) & set(others)),
                     "tensors_file": file,
                 }
             )
@@ -116,9 +169,9 @@ def main() -> int:
         raise AssertionError("the float64 replacement was not undone")
 
     config = model.config
-    spec = MODELS[MODEL_ID]
+    spec = MODELS[MODEL_ID_]
     chat = {
-        "model_id": MODEL_ID,
+        "model_id": MODEL_ID_,
         "repo": spec["repo"],
         "commit": spec["revision"],
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -128,6 +181,7 @@ def main() -> int:
         "dims": {"vocab": config.vocab_size},
         "reply_tokens": REPLY_TOKENS,
         "eos_token_id": eos,
+        "other_stop_ids_not_used": others,
         "conversations": records,
     }
     (out_dir / "chat.json").write_text(json.dumps(chat, ensure_ascii=False, indent=2) + "\n")

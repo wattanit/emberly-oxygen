@@ -1,6 +1,9 @@
 mod bpe;
 pub(crate) mod byte_map;
 mod components;
+// The generated tables NFC is built from (Spec §6, task 39.2 uses them); nothing reads them yet.
+#[allow(dead_code)]
+mod nfc_tables;
 mod pretokenize;
 mod stream;
 mod unicode_classes;
@@ -410,5 +413,83 @@ mod tests {
         let t = Tokenizer::load(&model_dir()).unwrap();
         assert_eq!(t.encode("<|endoftext|>").unwrap(), [0]);
         assert_eq!(t.encode("<|im_start|><|im_end|>").unwrap(), [1, 2]);
+    }
+}
+
+/// The generated tables of NFC and of Qwen's number class (FR-62, Spec §6, §19), read as data.
+#[cfg(test)]
+mod table_tests {
+    use super::nfc_tables::{CCC, COMPOSITIONS, DECOMPOSITION_DATA, DECOMPOSITION_INDEX};
+    use super::unicode_classes::{NUMBERS, QWEN_NUMBERS};
+
+    fn ccc(c: u32) -> u8 {
+        CCC.iter().find(|&&(a, b, _)| a <= c && c <= b).map_or(0, |&(_, _, k)| k)
+    }
+
+    fn decomposition(c: u32) -> Option<&'static [u32]> {
+        let i = DECOMPOSITION_INDEX.binary_search_by_key(&c, |&(cp, _, _)| cp).ok()?;
+        let (_, start, len) = DECOMPOSITION_INDEX[i];
+        Some(&DECOMPOSITION_DATA[start as usize..start as usize + len as usize])
+    }
+
+    fn composition(a: u32, b: u32) -> Option<u32> {
+        let i = COMPOSITIONS.binary_search_by_key(&(a, b), |&(x, y, _)| (x, y)).ok()?;
+        Some(COMPOSITIONS[i].2)
+    }
+
+    #[test]
+    fn fr62_the_combining_classes_hold_the_known_values() {
+        assert_eq!(ccc(0x0301), 230);
+        assert_eq!(ccc(0x0323), 220);
+        assert_eq!(ccc(0x0E48), 107); // Thai mai ek
+        assert_eq!(ccc(0x0345), 240);
+        assert_eq!(ccc(0x0041), 0);
+        assert_eq!(ccc(0x0E01), 0);
+    }
+
+    #[test]
+    fn fr62_the_decompositions_are_full_and_sorted() {
+        assert_eq!(decomposition(0x00E9), Some(&[0x65, 0x301][..]));
+        assert_eq!(decomposition(0x1E69), Some(&[0x73, 0x323, 0x307][..]));
+        assert_eq!(decomposition(0x212B), Some(&[0x41, 0x30A][..]));
+        assert_eq!(decomposition(0x0958), Some(&[0x915, 0x93C][..]));
+        assert_eq!(decomposition(0x0041), None);
+        assert_eq!(decomposition(0xD55C), None, "Hangul syllables are algorithmic");
+        assert!(DECOMPOSITION_INDEX.windows(2).all(|w| w[0].0 < w[1].0));
+        let end = DECOMPOSITION_INDEX.last().map(|&(_, s, n)| s as usize + n as usize);
+        assert_eq!(end, Some(DECOMPOSITION_DATA.len()));
+    }
+
+    #[test]
+    fn fr62_the_compositions_leave_out_exclusions_and_singletons() {
+        assert_eq!(composition(0x65, 0x301), Some(0xE9));
+        assert_eq!(composition(0x1E63, 0x307), Some(0x1E69));
+        assert_eq!(composition(0x915, 0x93C), None, "U+0958 is a composition exclusion");
+        assert_eq!(composition(0x41, 0x30A), Some(0xC5));
+        assert_eq!(composition(0x1100, 0x1161), None, "Hangul is algorithmic");
+        assert!(COMPOSITIONS.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)));
+        // Every composite decomposes back to its pair.
+        for &(a, b, c) in COMPOSITIONS {
+            let d = decomposition(c).unwrap_or_else(|| panic!("U+{c:04X} has no decomposition"));
+            assert_eq!(*d.last().unwrap(), b, "U+{c:04X}");
+            assert!(d.len() >= 2);
+            assert!(a != 0);
+        }
+    }
+
+    #[test]
+    fn fr62_qwens_number_class_is_the_reference_regex_class_and_a_subset_of_smollm2s() {
+        // `\p{N}` of Qwen's pattern is the regex engine's Unicode version, which is older than the
+        // Digits stage of SmolLM2's pre-tokenizer: 13 characters (U+11DE0 to U+11DE9 and U+16FF4 to U+16FF6) differ.
+        let count = |r: &[(u32, u32)]| r.iter().map(|&(a, b)| (b - a + 1) as usize).sum::<usize>();
+        assert_eq!(count(NUMBERS) - count(QWEN_NUMBERS), 13);
+        assert!(QWEN_NUMBERS.windows(2).all(|w| w[0].1 < w[1].0));
+        for &(a, b) in QWEN_NUMBERS {
+            for c in a..=b {
+                assert!(NUMBERS.iter().any(|&(x, y)| x <= c && c <= y), "U+{c:04X}");
+            }
+        }
+        let in_q = |c: u32| QWEN_NUMBERS.iter().any(|&(a, b)| a <= c && c <= b);
+        assert!(in_q('7' as u32) && in_q(0x0E55) && !in_q(0x11DE0));
     }
 }

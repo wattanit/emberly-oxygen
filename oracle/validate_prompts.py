@@ -1,25 +1,29 @@
-"""Check prompts.json against the category rules (FR-3) with the reference tokenizer.
+"""Check the prompts that apply to a model against the category rules (FR-3, Spec §10).
 
-Prints prompt and token counts per category. Exits non-zero if a rule fails.
+Prints prompt and token counts per category, under that model's tokenizer. Exits
+non-zero if a rule fails. The rules are properties of a tokenizer (two
+vocabularies split the same text differently), so they are checked per model; a
+prompt that fails for a model is replaced for it by an appended, model-tagged
+prompt and never edited (prompt_set.py).
+
+usage: uv run python validate_prompts.py [model-id]
 """
 
-import json
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 from transformers import AutoTokenizer
 
-from download import MODEL_DIR
+import download
+from prompt_set import prompts_for
 
 CATEGORIES = ["english", "thai", "code", "utf8-split", "long"]
 LONG_TOKENS = (480, 544)  # about 512, the longest benchmark prompt
 SHORT_TOKENS = (24, 40)  # about 32, the shortest benchmark prompt
 
 
-def main() -> int:
-    prompts = json.loads((Path(__file__).parent / "prompts.json").read_text())
-    tok = AutoTokenizer.from_pretrained(MODEL_DIR)
+def check(prompts: list[dict], tok, report=lambda line: None) -> list[str]:
+    """The rule violations of `prompts` under `tok`; `report` is given one line per prompt."""
     errors = []
     ids = [p["id"] for p in prompts]
     if len(set(ids)) != len(ids):
@@ -31,7 +35,7 @@ def main() -> int:
         # A token that alone decodes to U+FFFD carries a partial multi-byte character.
         partial = sum("�" in tok.decode([t]) for t in tokens)
         by_cat[p["category"]].append(p["id"])
-        print(f"{p['category']:<11} {p['id']:<18} tokens={len(tokens):>4} partial-char tokens={partial:>4}")
+        report(f"{p['category']:<11} {p['id']:<18} tokens={len(tokens):>4} partial-char tokens={partial:>4}")
         if p["category"] == "utf8-split" and partial == 0:
             errors.append(f"{p['id']}: no token splits a multi-byte character")
         if p["category"] == "long" and not LONG_TOKENS[0] <= len(tokens) <= LONG_TOKENS[1]:
@@ -45,11 +49,21 @@ def main() -> int:
     for c in by_cat:
         if c not in CATEGORIES:
             errors.append(f"unknown category {c}")
+    return errors
 
+
+def main(argv: list[str]) -> int:
+    model_id = argv[0] if argv else download.MODEL_ID
+    files = download.files_of(model_id)  # rejects an unknown model
+    model_dir = download.ROOT / "models" / model_id
+    if not model_dir.joinpath(files[1]).is_file():
+        print(f"error: {model_dir} is missing; run `uv run python download.py {model_id}`", file=sys.stderr)
+        return 1
+    errors = check(prompts_for(model_id), AutoTokenizer.from_pretrained(model_dir), report=print)
     for e in errors:
         print("error:", e, file=sys.stderr)
     return 1 if errors else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

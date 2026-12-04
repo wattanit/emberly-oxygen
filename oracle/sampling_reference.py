@@ -1,6 +1,6 @@
 """Writes the expected adjusted distributions for sampling (FR-31, Spec section 10).
 
-Run after generate.py, from this directory:  uv run python sampling_reference.py
+Run after generate.py, from this directory:  uv run python sampling_reference.py [model-id]
 
 For every prompt and every setting in sampling_settings.json it takes the f64
 logits at the prompt's last position from the stored f64 fixtures (the model is
@@ -32,10 +32,15 @@ from transformers.generation.logits_process import (
     TopPLogitsWarper,
 )
 
-from download import MODEL_ID
+from download import MODEL_ID, MODELS
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ROOT / "fixtures" / MODEL_ID
+
+
+def fixtures_for(model_id: str) -> Path:
+    if model_id not in MODELS:
+        raise ValueError(f"unknown model {model_id!r}; the table has {', '.join(sorted(MODELS))}")
+    return ROOT / "fixtures" / model_id
 
 
 def apply(setting: dict, ids: torch.Tensor, logits: torch.Tensor) -> tuple[torch.Tensor, dict]:
@@ -91,7 +96,8 @@ def assert_f64(t: torch.Tensor) -> None:
     assert t.dtype == torch.float64, f"processors returned {t.dtype}, not float64"
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
+    FIXTURES = fixtures_for(argv[0] if argv else MODEL_ID)
     manifest_path = FIXTURES / "manifest.json"
     if not manifest_path.is_file():
         print(f"error: {manifest_path} missing; run generate.py first", file=sys.stderr)
@@ -129,4 +135,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
