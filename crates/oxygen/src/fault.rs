@@ -47,6 +47,22 @@ pub enum Fault {
     /// bias tensors, or a forward pass that skipped the addition, would leave it (FR-61, Spec §17).
     /// Acts only where there is a bias: a model without one is unchanged.
     DroppedBias,
+    /// RoPE of the verify pass is applied at the position after each row's own, as a verify pass that
+    /// counted its start from the wrong place would (FR-72, Spec §17). Acts only in `verify`: the
+    /// prompt pass, the one-token step and generation without speculation are unchanged.
+    VerifyPositionOffset,
+    /// The target's cache is not truncated after a round: the positions of rejected proposals stay
+    /// and are read by the next round, as a speculation that forgot its rollback would (FR-74,
+    /// Spec §17). Acts only in speculation.
+    NoRollback,
+    /// Every proposal is accepted in the sampled step, whatever `q / p` says (FR-75, Spec §17): the
+    /// output follows the drafter's distribution where it differs from the target's. Acts only in
+    /// sampled speculation.
+    AcceptAll,
+    /// A rejection draws the round's token from `q` and not from the residual `max(0, q - p)`
+    /// (FR-75, Spec §17): the output is biased towards what the drafter proposes too often. Acts
+    /// only in sampled speculation.
+    ResidualFromTarget,
 }
 
 /// Uninhabited: there is no way to build one.
@@ -79,6 +95,22 @@ impl Fault {
     pub(crate) fn drops_bias(self) -> bool {
         self == Fault::DroppedBias
     }
+
+    pub(crate) fn offsets_verify_position(self) -> bool {
+        self == Fault::VerifyPositionOffset
+    }
+
+    pub(crate) fn skips_rollback(self) -> bool {
+        self == Fault::NoRollback
+    }
+
+    pub(crate) fn accepts_all(self) -> bool {
+        self == Fault::AcceptAll
+    }
+
+    pub(crate) fn residual_from_target(self) -> bool {
+        self == Fault::ResidualFromTarget
+    }
 }
 
 #[cfg(not(feature = "negative-controls"))]
@@ -104,6 +136,22 @@ impl Fault {
     }
 
     pub(crate) fn drops_bias(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn offsets_verify_position(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn skips_rollback(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn accepts_all(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn residual_from_target(self) -> bool {
         match self {}
     }
 }

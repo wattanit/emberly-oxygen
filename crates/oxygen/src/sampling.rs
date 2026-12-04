@@ -71,26 +71,31 @@ impl<'r> Sampler<'r> {
     pub(crate) fn choose(&mut self, logits: &[f32]) -> Choice {
         let distribution = distribution(logits, &self.context, &self.sampling).expect("settings were validated");
         let draw = self.rng.next_f64();
-        let mut cumulative = 0.0;
-        let mut chosen = None;
-        let mut last_possible = 0;
-        let mut kept = 0;
-        for (token, &p) in distribution.iter().enumerate() {
-            if p > 0.0 {
-                kept += 1;
-                last_possible = token;
-            }
-            cumulative += p;
-            // Summed in token-ID order: the first token whose running sum exceeds the draw.
-            if chosen.is_none() && cumulative > draw {
-                chosen = Some(token);
-            }
-        }
-        // The sum can fall just short of 1 in f64, so a draw near 1 takes the last possible token.
-        let token = chosen.unwrap_or(last_possible);
+        let (token, kept) = pick(&distribution, draw);
         self.context.push(token as u32);
         Choice { token: token as u32, probability: distribution[token], kept }
     }
+}
+
+/// The token a uniform `draw` in `[0, 1)` selects from `distribution`, and how many tokens have a
+/// non-zero probability: the first token whose running sum, in token-ID order, exceeds the draw
+/// (Spec §8). The sum can fall just short of 1 in f64, so a draw near 1 takes the last possible token.
+pub(crate) fn pick(distribution: &[f64], draw: f64) -> (usize, usize) {
+    let mut cumulative = 0.0;
+    let mut chosen = None;
+    let mut last_possible = 0;
+    let mut kept = 0;
+    for (token, &p) in distribution.iter().enumerate() {
+        if p > 0.0 {
+            kept += 1;
+            last_possible = token;
+        }
+        cumulative += p;
+        if chosen.is_none() && cumulative > draw {
+            chosen = Some(token);
+        }
+    }
+    (chosen.unwrap_or(last_possible), kept)
 }
 
 /// Repetition penalty (FR-27): for each distinct token already in the context,

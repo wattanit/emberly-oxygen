@@ -188,10 +188,32 @@ impl Model {
         }
     }
 
+    /// A model from weights in either format and a thread count, for tests that need an int8
+    /// model or a pool of several threads without a file (Spec §17).
+    #[cfg(test)]
+    pub(crate) fn from_model_weights(config: Config, weights: ModelWeights, threads: usize) -> Model {
+        Model { config, weights, fault: None, pool: Pool::new(threads).expect("threads"), blocked: true }
+    }
+
     /// A model built from parts already in memory, for tests that need a tiny one.
     #[cfg(test)]
     pub(crate) fn from_parts(config: Config, weights: Weights) -> Model {
         Model { config, weights: ModelWeights::F32(weights), fault: None, pool: Pool::new(1).expect("one thread"), blocked: true }
+    }
+
+    /// Whether the injected fault is `NoRollback` (speculation only).
+    pub(crate) fn skips_rollback(&self) -> bool {
+        self.fault.is_some_and(|f| f.skips_rollback())
+    }
+
+    /// Whether the injected fault is `AcceptAll` (sampled speculation only).
+    pub(crate) fn accepts_all(&self) -> bool {
+        self.fault.is_some_and(|f| f.accepts_all())
+    }
+
+    /// Whether the injected fault is `ResidualFromTarget` (sampled speculation only).
+    pub(crate) fn residual_from_target(&self) -> bool {
+        self.fault.is_some_and(|f| f.residual_from_target())
     }
 
     /// Makes the forward pass deliberately wrong in one known way, so a test can
@@ -259,6 +281,36 @@ impl Session<'_> {
             ModelWeights::F32(w) => forward::prefill(config, w, pool, &mut self.cache, tokens, logits, capture, fault, blocked),
             ModelWeights::Int8(w) => forward::prefill(config, w, pool, &mut self.cache, tokens, logits, capture, fault, blocked),
         }
+    }
+
+    /// Scores `tokens` at the positions after the ones already in the session, in one pass that
+    /// reads each weight once, and returns every row's logits, `tokens.len() × vocab_size` values
+    /// (FR-72, Spec §7). Row `t` equals, bit for bit, what [`Session::step`] would return for that
+    /// token after the same earlier tokens, and the keys and values it leaves in the cache are
+    /// the same too. An empty `tokens`, a token outside the vocabulary or more positions than the
+    /// context holds is rejected and leaves the session as it was.
+    pub fn verify(&mut self, tokens: &[u32]) -> Result<Vec<f32>, Error> {
+        let (config, pool, fault) = (&self.model.config, &self.model.pool, self.model.fault);
+        match &self.model.weights {
+            ModelWeights::F32(w) => forward::verify(config, w, pool, &mut self.cache, tokens, fault),
+            ModelWeights::Int8(w) => forward::verify(config, w, pool, &mut self.cache, tokens, fault),
+        }
+    }
+
+    /// A read-only view of the cache, for the tests of speculation.
+    #[doc(hidden)]
+    pub fn cache_view(&self) -> crate::speculate::CacheView<'_> {
+        crate::speculate::CacheView::new(self)
+    }
+
+    /// How many positions the session's cache holds.
+    pub(crate) fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Drops the cache's positions from `len` on: the rollback of a rejected proposal (FR-74).
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.cache.truncate(len);
     }
 
     /// Capture of the last step; `None` when capture is off.

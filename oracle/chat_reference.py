@@ -39,6 +39,11 @@ CHAT_CONSTANTS = {
         "sampling": None,
         "markers": {"<|im_start|>": 1, "<|im_end|>": 2},
     },
+    "smollm2-360m-instruct": {
+        "system": "You are a helpful AI assistant named SmolLM, trained by Hugging Face",
+        "sampling": None,
+        "markers": {"<|im_start|>": 1, "<|im_end|>": 2},
+    },
     "qwen2.5-0.5b-instruct": {
         "system": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
         "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1},

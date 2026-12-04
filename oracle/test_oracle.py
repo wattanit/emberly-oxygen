@@ -38,6 +38,19 @@ class DownloadTable(unittest.TestCase):
         self.assertEqual(download.MODELS["smollm2-135m-instruct"]["revision"], "12fd25f77366fa6b3b4b768ec3050bf629380bac")
         self.assertEqual(download.files_of("smollm2-135m-instruct")[-1], "tokenizer_config.json")
 
+    def test_fr82_the_table_lists_the_two_larger_smollm2_models_at_pinned_revisions(self):
+        small = download.MODELS["smollm2-360m-instruct"]
+        self.assertEqual(small["repo"], "HuggingFaceTB/SmolLM2-360M-Instruct")
+        self.assertEqual(small["revision"], "a10cc1512eabd3dde888204e902eca88bddb4951")
+        large = download.MODELS["smollm2-1.7b-instruct"]
+        self.assertEqual(large["repo"], "HuggingFaceTB/SmolLM2-1.7B-Instruct")
+        self.assertEqual(large["revision"], "31b70e2e869a7173562077fd711b654946d38674")
+        for model_id in ("smollm2-360m-instruct", "smollm2-1.7b-instruct"):
+            self.assertEqual(
+                download.files_of(model_id),
+                ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"],
+            )
+
     def test_fr65_a_bad_model_id_is_rejected(self):
         with self.assertRaises(ValueError) as e:
             download.files_of("qwen2.5-7b")

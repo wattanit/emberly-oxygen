@@ -33,6 +33,18 @@ MODELS = {
         # Oracle only: the chat template, and the sampling defaults and the two stop IDs.
         "oracle_files": ["tokenizer_config.json", "generation_config.json"],
     },
+    "smollm2-360m-instruct": {
+        "repo": "HuggingFaceTB/SmolLM2-360M-Instruct",
+        # Latest commit when pinned (2026-12-04); its four files equal the bytes in models/ (weights by SHA-256); Spec §10.
+        "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+        "oracle_files": ["tokenizer_config.json"],
+    },
+    "smollm2-1.7b-instruct": {
+        "repo": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        # Latest commit when pinned (2026-12-04); measured for speed only, no fixtures (FR-82).
+        "revision": "31b70e2e869a7173562077fd711b654946d38674",
+        "oracle_files": ["tokenizer_config.json"],
+    },
 }
 FILES = ["config.json", "model.safetensors", "tokenizer.json"]
 

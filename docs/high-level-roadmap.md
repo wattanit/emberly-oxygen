@@ -102,22 +102,23 @@ Versions v0 to v3 are firm. Later versions are a provisional order and will be r
 
 **Goal:** lower memory and higher speed by storing weights in fewer bits.
 
-- int8, then 4-bit block quantization, with dequantization inside the kernels.
-- First deliberately lossy version: deviation measured per prompt category.
+- int8 block quantization at load, with the dequantization inside the kernels. **Done in 0.5.0**; judged per prompt category, the first deliberately lossy version.
+- 4-bit block quantization. **Still open, as its own line:** it was always the second half of v5, 0.5.0 took int8 alone, and no release is planned for it yet. It enters by version bump of the Requirements when planned (Requirements §2.2).
 
 ### v6: Second model family
 
-**Goal:** generalize the forward pass for the first time.
+**Goal:** generalize the forward pass for the first time. **Done in 0.6.0.**
 
-- Add Qwen2.5 (QKV bias, different tokenizer and chat template); the first model with usable Thai.
-- Configurable components are introduced here, driven by the real differences between two families.
+- Add Qwen2.5 (QKV bias, different tokenizer and chat template); the first model with usable Thai. Qwen2.5-0.5B-Instruct was the one model added.
+- Configurable components are introduced here, driven by the real differences between two families. Only the differences were generalized: no family-wide abstraction was designed ahead.
+- Shipped with one known miss, recorded and accepted by the owner: Qwen2.5 in int8 does not pass the per-category top-1 floor in one category (Requirements §13).
 
 ### v7: Speculative decoding
 
-**Goal:** more than one token per expensive forward pass.
+**Goal:** more than one token per expensive forward pass. **Done in 0.7.0** (chain speculation, greedy and sampled, in the generate command; the release is awaiting the owner's review and tag). **Measured result: it did not pay for speed** on this machine at a draft length of 4 (slower than the target alone in 45 of 48 cases, faster in three on one code prompt with the 1.7B). **Speculation in chat is planned as 0.7.1**; tree speculation is deferred.
 
-- Chain speculation first, with a smaller model of the same family as drafter (they share a tokenizer), then tree speculation with a tree attention mask.
-- Leviathan accept/reject with the residual distribution; distribution-equality tests.
+- Chain speculation first, with a smaller model of the same family as drafter (they share a tokenizer): SmolLM2-135M-Instruct drafts for SmolLM2-360M-Instruct, which carries the correctness checks, and SmolLM2-1.7B-Instruct is measured as a target for speed only. Then tree speculation with a tree attention mask, **deferred to a later release** with its door named in the Requirements (§2.2). Qwen2.5 has no smaller sibling and is not part of v7. Speculation in the chat command is planned as 0.7.1 (the owner's decision of 2026-12-04).
+- Greedy output identical to the target's own; Leviathan accept/reject with the residual distribution for sampling, with a sanity test of the step instead of the exact distribution-equality tests first planned (the owner's decision of 2026-12-04).
 
 ### v8: Constrained decoding
 
