@@ -845,7 +845,6 @@ pub(super) const SPACES: &[(u32, u32)] = &[
     (0x3000, 0x3000),
 ];
 
-#[allow(dead_code)] // read by Qwen's splitter (plan 0.6.0, task 39.3)
 pub(super) const QWEN_NUMBERS: &[(u32, u32)] = &[
     (0x0030, 0x0039),
     (0x00B2, 0x00B3),

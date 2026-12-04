@@ -3,6 +3,7 @@ pub(crate) mod byte_map;
 mod components;
 // The generated tables NFC is built from (Spec §6, task 39.2 uses them); nothing reads them yet.
 #[allow(dead_code)]
+mod nfc;
 mod nfc_tables;
 mod pretokenize;
 mod stream;
@@ -16,6 +17,7 @@ use serde_json::Value;
 use crate::Error;
 use bpe::Bpe;
 use byte_map::ByteMap;
+use components::{Components, Normalizer, Splitter};
 pub use stream::StreamDecoder;
 
 /// Byte-level BPE tokenizer (Spec §6).
@@ -26,6 +28,11 @@ pub struct Tokenizer {
     byte_map: ByteMap,
     /// Added tokens, matched in raw text before anything else is done to it.
     added: Vec<(String, u32)>,
+    /// The normalizer and the splitter the file declares (SmolLM2's by default).
+    components: Components,
+    /// The model's vocabulary size when `config.json` gives one: the IDs from the number of tokens
+    /// up to it are the embedding table's padding, have no token and decode to nothing.
+    model_vocab: Option<usize>,
 }
 
 impl Tokenizer {
@@ -41,8 +48,11 @@ impl Tokenizer {
             path: path.clone(),
             reason: e.to_string(),
         })?;
-        components::check(&json)?;
-        Tokenizer::from_json(&json, &path)
+        let components = components::check(&json)?;
+        let mut tokenizer = Tokenizer::from_json(&json, &path)?;
+        tokenizer.components = components;
+        tokenizer.model_vocab = model_vocab_size(model_dir);
+        Ok(tokenizer)
     }
 
     pub(crate) fn from_json(json: &Value, path: &Path) -> Result<Tokenizer, Error> {
@@ -101,12 +111,29 @@ impl Tokenizer {
             let (Some(content), Some(id)) = (content, id) else {
                 return Err(malformed(format!("added token {token} has no content or ID")));
             };
-            if pieces.get(id as usize).map(String::as_str) != Some(content) {
-                return Err(malformed(format!("added token {content:?} is not in the vocabulary with ID {id}")));
-            }
             added.push((content.to_owned(), id));
         }
-        Ok(Tokenizer { bpe, pieces, byte_map: ByteMap::new(), added })
+        // An added token is either an entry of the vocabulary (SmolLM2's) or, in IDs that follow
+        // the vocabulary one by one, a token the vocabulary lacks (Qwen2.5's 22).
+        let in_vocabulary = pieces.len();
+        let mut beyond: Vec<&(String, u32)> = added.iter().filter(|(_, id)| *id as usize >= in_vocabulary).collect();
+        beyond.sort_by_key(|(_, id)| *id);
+        for (content, id) in &added {
+            if (*id as usize) < in_vocabulary && pieces[*id as usize] != *content {
+                return Err(malformed(format!("added token {content:?} is not in the vocabulary with ID {id}")));
+            }
+        }
+        for (content, id) in beyond {
+            if *id as usize != pieces.len() {
+                return Err(malformed(format!(
+                    "added token {content:?} has ID {id}, which is neither in the vocabulary nor the next ID ({})",
+                    pieces.len()
+                )));
+            }
+            pieces.push(content.clone());
+        }
+        let components = Components { normalizer: Normalizer::None, splitter: Splitter::SmolLm2 };
+        Ok(Tokenizer { bpe, pieces, byte_map: ByteMap::new(), added, components, model_vocab: None })
     }
 
     /// Text to token IDs (FR-13). Added tokens are matched first, then the
@@ -136,7 +163,16 @@ impl Tokenizer {
     }
 
     fn encode_plain(&self, text: &str, ids: &mut Vec<u32>) -> Result<(), Error> {
-        for piece in pretokenize::split(text) {
+        // The text between added tokens is normalized, then split, one stretch at a time.
+        let text = match self.components.normalizer {
+            Normalizer::None => std::borrow::Cow::Borrowed(text),
+            Normalizer::Nfc => nfc::normalize(text),
+        };
+        let pieces = match self.components.splitter {
+            Splitter::SmolLm2 => pretokenize::split(&text),
+            Splitter::Qwen2 => pretokenize::split_qwen(&text),
+        };
+        for piece in pieces {
             let written: String = piece.bytes().map(|b| self.byte_map.char_for(b)).collect();
             ids.extend(self.bpe.encode_piece(&written)?);
         }
@@ -158,13 +194,28 @@ impl Tokenizer {
     /// The raw bytes one token stands for. A character outside the byte-level
     /// alphabet stands for no byte and is skipped, as the reference does.
     fn append_bytes(&self, id: u32, out: &mut Vec<u8>) -> Result<(), Error> {
-        let piece = self
-            .pieces
-            .get(id as usize)
-            .ok_or_else(|| Error::Rejected(format!("token ID {id} is not in the vocabulary (size {})", self.pieces.len())))?;
+        let Some(piece) = self.pieces.get(id as usize) else {
+            // The embedding table can be larger than the tokenizer's vocabulary: the reference's
+            // decode skips an ID it has no token for, and so does this (Spec §6).
+            if (id as usize) < self.model_vocab.unwrap_or(0) {
+                return Ok(());
+            }
+            return Err(Error::Rejected(format!(
+                "token ID {id} is not in the vocabulary (size {})",
+                self.model_vocab.unwrap_or(self.pieces.len()).max(self.pieces.len())
+            )));
+        };
         out.extend(piece.chars().filter_map(|c| self.byte_map.byte_for(c)));
         Ok(())
     }
+}
+
+/// The `vocab_size` of the model's `config.json`, when there is one: the tokenizer decodes the IDs
+/// between its own count and this to nothing instead of rejecting them.
+fn model_vocab_size(model_dir: &Path) -> Option<usize> {
+    let text = std::fs::read_to_string(model_dir.join("config.json")).ok()?;
+    let config: Value = serde_json::from_str(&text).ok()?;
+    config["vocab_size"].as_u64().and_then(|n| usize::try_from(n).ok())
 }
 
 #[cfg(test)]
@@ -356,6 +407,14 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
+    pub(super) fn qwen_corpus() -> Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/qwen2.5-0.5b-instruct/tokenizer-corpus.json");
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+            panic!("{path}: {e}; run `cd oracle && uv run python tokenizer_corpus.py qwen2.5-0.5b-instruct`")
+        });
+        serde_json::from_str(&text).unwrap()
+    }
+
     pub(super) fn ids_of(value: &Value) -> Vec<u32> {
         value.as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect()
     }
@@ -491,5 +550,195 @@ mod table_tests {
         }
         let in_q = |c: u32| QWEN_NUMBERS.iter().any(|&(a, b)| a <= c && c <= b);
         assert!(in_q('7' as u32) && in_q(0x0E55) && !in_q(0x11DE0));
+    }
+}
+
+/// The Qwen2.5 tokenizer end to end (FR-13, FR-14, FR-15, FR-62), against the reference's corpus.
+#[cfg(test)]
+mod qwen_tests {
+    use std::path::{Path, PathBuf};
+
+    use serde_json::Value;
+
+    use super::tests::{ids_of, qwen_corpus};
+    use super::*;
+
+    fn qwen_dir() -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/qwen2.5-0.5b-instruct");
+        assert!(dir.exists(), "{}: missing; run `cd oracle && uv run python download.py qwen2.5-0.5b-instruct`", dir.display());
+        dir
+    }
+
+    fn qwen() -> Tokenizer {
+        Tokenizer::load(&qwen_dir()).unwrap()
+    }
+
+    fn report(failures: &[String], total: usize) {
+        assert!(failures.is_empty(), "{} of {total} differ, first: {:#?}", failures.len(), &failures[..failures.len().min(5)]);
+    }
+
+    // FR-13, FR-62: encoding equals the reference's IDs on every corpus case: NFC, the splitter, the
+    // merges and the added tokens together.
+    #[test]
+    fn qwen_matches_the_reference_on_the_corpus() {
+        let corpus = qwen_corpus();
+        let t = qwen();
+        let cases = corpus["cases"].as_array().unwrap();
+        assert!(cases.len() > 7000);
+        let mut failures = Vec::new();
+        for case in cases {
+            let input = case["text"].as_str().unwrap();
+            let expected = ids_of(&case["ids"]);
+            let ours = t.encode(input).unwrap();
+            if ours != expected {
+                failures.push(format!("{input:?}: ours {ours:?}, reference {expected:?}"));
+            }
+        }
+        report(&failures, cases.len());
+    }
+
+    // FR-14: decoding equals the oracle's for every corpus case, every single token and the random sequences.
+    #[test]
+    fn qwen_decoding_matches_the_reference() {
+        let corpus = qwen_corpus();
+        let t = qwen();
+        let mut failures = Vec::new();
+        let mut check = |what: &str, ids: Vec<u32>, expected: &str| {
+            let ours = t.decode(&ids).unwrap();
+            if ours != expected {
+                failures.push(format!("{what} {ids:?}: ours {ours:?}, reference {expected:?}"));
+            }
+        };
+        for case in corpus["cases"].as_array().unwrap() {
+            check("case", ids_of(&case["ids"]), case["decoded"].as_str().unwrap());
+        }
+        let singles = corpus["single_tokens"].as_array().unwrap();
+        assert_eq!(singles.len(), 151_665);
+        for (id, expected) in singles.iter().enumerate() {
+            check("token", vec![id as u32], expected.as_str().unwrap());
+        }
+        let sequences = corpus["sequences"].as_array().unwrap();
+        assert!(sequences.len() >= 4000);
+        for seq in sequences {
+            check("sequence", ids_of(&seq["ids"]), seq["decoded"].as_str().unwrap());
+        }
+        report(&failures, singles.len() + sequences.len());
+    }
+
+    // FR-62: every added token of the file is matched literally, the eight that are not flagged
+    // special included, and encodes to its own ID; the markers are IDs 151,644 and 151,645.
+    #[test]
+    fn qwen_added_tokens_are_matched_literally() {
+        let t = qwen();
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(qwen_dir().join("tokenizer.json")).unwrap()).unwrap();
+        for token in json["added_tokens"].as_array().unwrap() {
+            let (content, id) = (token["content"].as_str().unwrap(), token["id"].as_u64().unwrap() as u32);
+            assert_eq!(t.encode(content).unwrap(), [id], "{content}");
+            assert_eq!(t.encode(&format!("a{content}b")).unwrap().len(), 3, "{content}");
+            assert_eq!(t.decode(&[id]).unwrap(), content);
+        }
+        assert_eq!(t.encode("<|im_start|><|im_end|>").unwrap(), [151_644, 151_645]);
+        assert_eq!(t.encode("<tool_call>").unwrap(), [151_657]);
+    }
+
+    // FR-62, Spec §6: tokenizer_config.json sets no beginning-of-sequence token, so none is added.
+    #[test]
+    fn qwen_adds_no_beginning_of_sequence_token() {
+        let t = qwen();
+        assert_eq!(t.encode("").unwrap(), Vec::<u32>::new());
+        assert_eq!(t.encode("Hello").unwrap().len(), 1);
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(qwen_dir().join("tokenizer_config.json")).unwrap()).unwrap();
+        assert_eq!(config["add_bos_token"], false);
+        assert!(config["bos_token"].is_null());
+    }
+
+    // FR-62, Spec §6: normalization does not cross an added token (the reference normalizes the
+    // text between added tokens, one stretch at a time).
+    #[test]
+    fn qwen_normalizes_each_stretch_between_added_tokens() {
+        let t = qwen();
+        let composed = t.encode("\u{e9}").unwrap();
+        assert_eq!(t.encode("e\u{301}").unwrap(), composed, "NFC is applied");
+        let around = t.encode("e<|im_end|>\u{301}").unwrap();
+        assert_ne!(around, [composed.clone(), vec![151_645]].concat(), "the mark after the token does not join the e before it");
+        assert!(around.contains(&151_645));
+    }
+
+    // FR-14, Spec §6: the model's vocabulary is 151,936 and the tokenizer names 151,665 IDs; an ID
+    // with no token decodes to nothing and does not vanish from a run; an ID beyond the model's is rejected.
+    #[test]
+    fn qwen_ids_without_a_token_decode_to_nothing() {
+        let t = qwen();
+        assert_eq!(t.decode(&[151_665]).unwrap(), "");
+        assert_eq!(t.decode(&[151_935]).unwrap(), "");
+        assert_eq!(t.decode(&[151_665, 15, 151_935]).unwrap(), "0");
+        assert_eq!(t.decode(&[151_664]).unwrap(), "<|file_sep|>");
+        let err = t.decode(&[151_936]).unwrap_err();
+        assert!(matches!(err, Error::Rejected(_)) && err.to_string().contains("151936"), "{err}");
+        let mut stream = t.stream_decoder();
+        assert_eq!(stream.push(151_700).unwrap(), "");
+        assert!(stream.push(151_936).is_err());
+        assert_eq!(stream.finish(), "");
+    }
+
+    // FR-14: SmolLM2's vocabulary and its model's are the same size, so nothing is padding there.
+    #[test]
+    fn smollm2_has_no_ids_without_a_token() {
+        let t = Tokenizer::load(&super::tests::model_dir()).unwrap();
+        assert!(t.decode(&[49_151]).is_ok());
+        assert!(t.decode(&[49_152]).is_err());
+    }
+
+    // FR-15: streaming Thai and emoji across tokens equals the one-shot decode, token by token, and
+    // never emits half a character.
+    #[test]
+    fn qwen_streaming_equals_the_one_shot_decode() {
+        let t = qwen();
+        let corpus = qwen_corpus();
+        let mut split_characters = 0;
+        for case in corpus["cases"].as_array().unwrap() {
+            let ids = ids_of(&case["ids"]);
+            let mut stream = t.stream_decoder();
+            let mut text = String::new();
+            for &id in &ids {
+                let piece = stream.push(id).unwrap();
+                assert!(!piece.contains('\u{fffd}') || t.decode(&ids).unwrap().contains('\u{fffd}'), "{:?}", case["text"]);
+                split_characters += usize::from(piece.is_empty() && t.decode(&[id]).unwrap().contains('\u{fffd}'));
+                text.push_str(&piece);
+            }
+            text.push_str(&stream.finish());
+            assert_eq!(text, t.decode(&ids).unwrap(), "{:?}", case["text"]);
+        }
+        assert!(split_characters > 0, "the corpus must contain tokens that carry part of a character");
+    }
+
+    // FR-15: the utf8-split prompts of the oracle's set, token by token.
+    #[test]
+    fn qwen_utf8_split_prompts_stream_whole_characters() {
+        let t = qwen();
+        let manifest = serde_json::from_str::<Value>(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/qwen2.5-0.5b-instruct/manifest.parked.json"))
+                .or_else(|_| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/qwen2.5-0.5b-instruct/manifest.json")))
+                .unwrap(),
+        )
+        .unwrap();
+        let mut seen = 0;
+        for p in manifest["prompts"].as_array().unwrap() {
+            if p["category"] != "utf8-split" && p["category"] != "thai" {
+                continue;
+            }
+            seen += 1;
+            let text = p["text"].as_str().unwrap();
+            let ids = t.encode(text).unwrap();
+            assert_eq!(ids, ids_of(&p["token_ids"]), "{}", p["id"]);
+            let mut stream = t.stream_decoder();
+            let mut out = String::new();
+            for &id in &ids {
+                out += &stream.push(id).unwrap();
+            }
+            out += &stream.finish();
+            assert_eq!(out, text, "{}", p["id"]);
+        }
+        assert_eq!(seen, 4);
     }
 }

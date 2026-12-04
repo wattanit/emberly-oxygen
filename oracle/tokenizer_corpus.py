@@ -92,6 +92,12 @@ NFC_CASES = [
     "\u1ea0\u0302", "\u1ec7", "e\u0323\u0302", "e\u0302\u0323", "\u0061\u0300\u0323", "\u3099", "\u304b\u3099", "\u304c",
     "\ufb4e", "\u1fef", "`", "\u0340", "\u0341", "\u0343", "\u037e", ";", "\u0387", "\u00b7", "\u2000", "\u2001", "\u2002",
 ]
+# The splitter's own edge cases for Qwen2.5: characters whose class or case folding the pattern may treat unusually.
+SPLIT_CASES = [
+    "a\U00011de0b", "\U00011de0", "1\U00011de1", "\U00016ff4", "\U00016ff6x", "'\u017f", "'\u017fs", "'\u212a", "'S\u017f", "I'M", "x'\u0130",
+    "\u00a0 x", " \u00a0x", "\u0085x", "x\u2028y", "x\u2029\u2028", "\u1680a", "\u180ea", "\u200bx", "\ufeffx", "\r", "\r\r\n", "\n\r", "a\r\n\r\nb",
+    "  \n  \n", "x  \n", "x \n y", "\u3000\n\u3000", "a\u0301'", "'\u0301s", "\u0e01\u0e31\u0e01", "\u0e31", "\u0e31\u0e31", "9\u0e35",
+]
 NFC_POOLS = [
     ["e", "a", "o", "s", "A", "\u0e19", "\u0e01", "\u0915", "\u1100", "\u1112", "\uac00", "\uac01", "\ud55c", "\u0627", "\u304b"],
     ["\u0300", "\u0301", "\u0302", "\u0304", "\u0307", "\u0308", "\u030a", "\u0316", "\u0323", "\u0327", "\u0334", "\u0345", "\u093c"],
@@ -123,7 +129,7 @@ def byte_coverage(vocab: dict) -> dict:
 
 def qwen_extras(added_tokens: list) -> list:
     """The cases only the second family's corpus has; deterministic and without duplicates."""
-    cases = list(NFC_CASES)
+    cases = list(NFC_CASES) + list(SPLIT_CASES)
     for token in added_tokens:
         cases += [token, "x" + token + "y", " " + token, token + "\n", token + token]
     cases += [chr(cp) for cp in range(256)]

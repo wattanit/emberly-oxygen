@@ -91,8 +91,6 @@ def main() -> int:
     classes["qwen-number"] = qwen["number"]
     for kind, name in [("letter", "LETTERS"), ("number", "NUMBERS"), ("space", "SPACES"), ("qwen-number", "QWEN_NUMBERS")]:
         rs = ranges(classes[kind])
-        if name == "QWEN_NUMBERS":
-            lines.append("#[allow(dead_code)] // read by Qwen's splitter (plan 0.6.0, task 39.3)")
         lines.append(f"pub(super) const {name}: &[(u32, u32)] = &[")
         for a, b in rs:
             lines.append(f"    (0x{a:04X}, 0x{b:04X}),")
