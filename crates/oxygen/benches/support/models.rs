@@ -67,3 +67,19 @@ pub fn select<'a>(entries: &'a [Entry], model: &str) -> Vec<&'a Entry> {
         })
         .collect()
 }
+
+/// The groups of rows a run records (FR-68, Spec §12). `shipping` is the shipping configuration's
+/// run: the two workloads and the cache size only, for either weight format. The full run adds the
+/// kernel, sampling, prefill and thread groups (the kernel and sampling groups only in `f32`, as they
+/// do not read the weights).
+pub fn groups(shipping: bool, f32: bool) -> Vec<&'static str> {
+    if shipping {
+        return vec!["workloads", "memory"];
+    }
+    let mut groups = vec!["workloads"];
+    if f32 {
+        groups.extend(["kernels", "batched", "sampling"]);
+    }
+    groups.extend(["memory", "prefill", "threads"]);
+    groups
+}

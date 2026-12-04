@@ -27,6 +27,11 @@
 //! the version, commit, dirty flag, machine, build and timestamp. With
 //! `cargo bench -- --dry-run` the lines are printed instead of appended.
 //!
+//! The shipping configuration (release 0.6.0, FR-68): `cargo bench -- --shipping --model <id>
+//! [--weights int8]` records the two workloads and the key-value cache size and nothing else, in
+//! either weight format, with 3 recorded runs (one warm-up). The kernel, sampling, prefill and thread
+//! groups are the full run's, which stays available without `--shipping`.
+//!
 //! The kernel group (HC-2) times the in-house matrix-vector product against
 //! `matrixmultiply`'s at every matrix size in the model, in this process, and
 //! records one line per size with `"group": "kernels"`.
@@ -81,7 +86,8 @@ use emberly_oxygen::{generate, kernels, Logits, Model, Sampling, Tensor, Tokeniz
 use serde_json::{json, Value};
 
 const WARMUP_RUNS: usize = 1;
-const RECORDED_RUNS: usize = 5;
+/// Recorded runs per measurement (3 from release 0.6.0, the owner's decision of 2026-12-04; 5 before).
+const RECORDED_RUNS: usize = 3;
 
 /// The measurements a child reports, in the order they are summarized.
 const METRICS: [&str; 6] = [
@@ -232,6 +238,8 @@ fn parent() {
         write_rows(&thread_rows(&conditions), dry_run);
         return;
     }
+    let shipping = std::env::args().any(|a| a == "--shipping");
+    let groups = models::groups(shipping, weight_format() == WeightFormat::F32);
     let workloads = workloads();
     // The prompts must be exactly the lengths Spec §12 names, or the rows
     // would not measure the same work as the series they join.
@@ -255,7 +263,7 @@ fn parent() {
                 recorded.push(measured);
             }
         }
-        println!("  {:<24} {:>14} {:>14} {:>14}", "over 5 runs", "median", "min", "max");
+        println!("  {:<24} {:>14} {:>14} {:>14}", format!("over {RECORDED_RUNS} runs"), "median", "min", "max");
         let mut results = Vec::new();
         for metric in METRICS {
             let s = summarize(&recorded, metric);
@@ -273,15 +281,22 @@ fn parent() {
         let used = recorded[0]["threads"].as_u64().unwrap_or_else(|| fail("a child did not report its thread count")) as usize;
         rows.push(record::row(&conditions, threads::with_threads(fields, used), &results));
     }
-    // The kernel and sampling groups do not read the model's weights: the default run records them.
-    if weight_format() == WeightFormat::F32 {
+    // The kernel and sampling groups do not read the model's weights: the full run records them in
+    // `f32` only. `--shipping` records the workloads and the cache size and nothing else (FR-68).
+    if groups.contains(&"kernels") {
         rows.extend(kernel_rows(&conditions));
         rows.extend(batched_kernel_rows(&conditions));
         rows.extend(sampling_rows(&conditions));
     }
-    rows.push(cache_row(&conditions));
-    rows.extend(prefill_rows(&conditions));
-    rows.extend(thread_rows(&conditions));
+    if groups.contains(&"memory") {
+        rows.push(cache_row(&conditions));
+    }
+    if groups.contains(&"prefill") {
+        rows.extend(prefill_rows(&conditions));
+    }
+    if groups.contains(&"threads") {
+        rows.extend(thread_rows(&conditions));
+    }
     write_rows(&rows, dry_run);
 }
 
@@ -502,7 +517,7 @@ fn kernel_rows(conditions: &record::Conditions) -> Vec<Value> {
     ];
     assert!(variants.iter().map(|v| v.0).eq(record::KERNEL_VARIANTS), "variants and their record names must agree");
 
-    println!("kernels: matrix-vector product, median GFLOP/s over 5 runs (single-threaded)");
+    println!("kernels: matrix-vector product, median GFLOP/s over {RECORDED_RUNS} runs (single-threaded)");
     print!("  {:>12} {:>8} {:>8}", "shape", "engine", "matmul");
     for (name, _) in &variants {
         print!(" {name:>11}");

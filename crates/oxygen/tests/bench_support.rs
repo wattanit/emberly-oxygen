@@ -413,3 +413,13 @@ fn a_model_uses_its_own_workload_text_or_the_shared_one() {
     let chosen = models::select(&partial, "m");
     assert_eq!(chosen.iter().map(|e| (e.id.as_str(), e.model.as_deref())).collect::<Vec<_>>(), [("short", None), ("long", Some("m"))]);
 }
+
+// FR-68, Spec §12: the shipping run records the workloads and the cache size and nothing else, in
+// either weight format; the full run records every group, the kernel and sampling ones in f32 only.
+#[test]
+fn the_shipping_run_records_only_the_workloads_and_the_cache() {
+    assert_eq!(models::groups(true, true), ["workloads", "memory"]);
+    assert_eq!(models::groups(true, false), ["workloads", "memory"]);
+    assert_eq!(models::groups(false, true), ["workloads", "kernels", "batched", "sampling", "memory", "prefill", "threads"]);
+    assert_eq!(models::groups(false, false), ["workloads", "memory", "prefill", "threads"]);
+}
