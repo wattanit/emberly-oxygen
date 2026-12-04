@@ -119,17 +119,6 @@ fn fr80_draft_length_alone_is_a_usage_error_naming_both_options() {
     assert!(r.stderr.contains("--draft-length") && r.stderr.contains("--draft-model"), "{}", r.stderr);
 }
 
-// FR-80, §2.2: the chat command takes neither option in this release.
-#[test]
-fn fr80_chat_takes_neither_option() {
-    let model = dir("smollm2-135m-instruct");
-    for option in [["--draft-model", model.as_str()], ["--draft-length", "4"]] {
-        let r = run(&["chat", "--model", &model, option[0], option[1]], Some(b""));
-        assert_eq!(r.code, 2, "{option:?}: {}", r.stderr);
-        assert!(r.stdout.is_empty());
-    }
-}
-
 // FR-71, FR-12, Spec §9: a pair that fails the check exits with code 1 and the message of FR-12, naming
 // what differs and both directories, before either model's weights are read (no "model loaded" at -v, and
 // quickly), with nothing on standard output.

@@ -8,20 +8,20 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, a new kernel, t
 
 ## 51.1
 
-- [ ] See the plan's task 51.1.
+- [x] See the plan's task 51.1.
 
 ## 51.2
 
-- [ ] See the plan's task 51.2.
+- [x] See the plan's task 51.2.
 
 ## 51.3
 
-- [ ] See the plan's task 51.3.
+- [x] See the plan's task 51.3.
 
 ## 51.4
 
-- [ ] See the plan's task 51.4.
+- [x] See the plan's task 51.4.
 
 ## 51.5
 
-- [ ] See the plan's task 51.5.
+- [x] See the plan's task 51.5.
