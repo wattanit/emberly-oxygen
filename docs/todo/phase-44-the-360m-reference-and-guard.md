@@ -8,30 +8,30 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, a new kernel, t
 
 ## 44.1
 
-- [ ] See the plan's task 44.1.
+- [x] See the plan's task 44.1.
 
 ## 44.2
 
-- [ ] See the plan's task 44.2.
+- [x] See the plan's task 44.2.
 
 ## 44.3
 
-- [ ] See the plan's task 44.3.
+- [x] See the plan's task 44.3.
 
 ## 44.4
 
-- [ ] See the plan's task 44.4.
+- [x] See the plan's task 44.4.
 
 ## 44.5
 
-- [ ] See the plan's task 44.5.
+- [x] See the plan's task 44.5.
 
 ## 44.6
 
-- [ ] See the plan's task 44.6.
+- [x] See the plan's task 44.6.
 
 ## 44.7
 
-- [ ] See the plan's task 44.7.
+- [x] See the plan's task 44.7.
 
 Notes: 44.2 and 44.6 stop and report on a mismatch or a threshold miss; nothing is loosened.
