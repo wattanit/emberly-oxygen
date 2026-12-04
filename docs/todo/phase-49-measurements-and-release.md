@@ -8,27 +8,27 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, a new kernel, t
 
 ## 49.0
 
-- [ ] See the plan's task 49.0.
+- [x] See the plan's task 49.0.
 
 ## 49.1
 
-- [ ] See the plan's task 49.1.
+- [x] See the plan's task 49.1.
 
 ## 49.2
 
-- [ ] See the plan's task 49.2.
+- [x] See the plan's task 49.2.
 
 ## 49.3
 
-- [ ] See the plan's task 49.3.
+- [x] See the plan's task 49.3.
 
 ## 49.4
 
-- [ ] See the plan's task 49.4.
+- [x] See the plan's task 49.4.
 
 ## 49.5
 
-- [ ] See the plan's task 49.5.
+- [x] See the plan's task 49.5.
 
 ## 49.6
 
@@ -38,4 +38,4 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, a new kernel, t
 
 - [ ] See the plan's task 49.7.
 
-Notes: 49.6 and 49.7 are the lead's and the owner's.
+Notes: 49.6 and 49.7 are the lead's and the owner's, and are left open. 49.0, 49.2 and 49.4 were done in the owner's reduced form of 2026-12-04 (six prompts, one `k`, both pairs and modes) and 49.3 is covered by Phase 46's table; see the plan's §8, Phase 49.
