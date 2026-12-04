@@ -1,0 +1,143 @@
+# Emberly Oxygen — Implementation Plan for Release 0.6.0
+
+Dec 2, 2026 · @Wattanit
+
+**Target release:** 0.6.0\
+**Owner:** Wattanit\
+**Built against:** Emberly Oxygen — Requirements 0.15 (upstream; approved on 2026-12-04), Emberly Oxygen — Technical Specification 0.12 (upstream; approved on 2026-12-04)
+
+This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M27 to M32 into seven phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
+
+Phases are numbered on from 0.5.0's (Phases 32 to 36), so their to-do files in `docs/todo/` keep unique names: this release's are Phases 37 to 43.
+
+**What this release is.** One idea: a second model family. Qwen2.5-0.5B-Instruct (and no other Qwen model) runs through the engine, proved against the 64-bit reference like SmolLM2 (FR-60 to FR-69). The forward pass is generalized only where the two families differ: a bias on the query, key and value projections (FR-61), the tokenizer's own pre-tokenizer and NFC normalization (FR-62), the chat template and its default system message (FR-63) and the published chat sampling defaults (FR-64), selected by a closed `Family` enum (Specification §3). SmolLM2's output is identical to 0.5.0's in both weight modes (FR-66); int8 is judged on Qwen by S-12 (FR-67). The release is not a speed release: it records what a second family costs (FR-68).
+
+## 1. Working rules
+
+All of 0.5.0's rules hold. The ones this release leans on, and what it adds:
+
+- **Phase order is fixed.** Phase 38 does not start until Phase 37's exit check passes; 39 not until 38's; and so on to 43. The tokenizer (39) needs the oracle's corpus and tables (38); the forward pass (40) needs the tokenizer to encode the fixtures' prompts.
+- **SmolLM2 is not touched.** Every existing test passes unchanged, and the guard listing of 0.5.0 (task 37.2) is equal, in the `f32` and in the `int8` mode, at 1 and at the default thread count, after every phase that changes engine code. A difference is a defect, not a finding (FR-66). SmolLM2's fixtures, prompts and chat conversations are not regenerated or edited: a prompt a new model needs is added with a model tag, never changed in place (Specification §10).
+- **One idea only.** No SIMD intrinsics, `unsafe`, 4-bit, quantized activations or KV cache, no Qwen3 and no hybrid attention, no sliding window, no other Qwen size, no trait for families (Requirements §2.2, Specification §3).
+- **Changes to the kernels are output-neutral or they do not happen.** A hand-over threshold decides who does a sum, so it may change (task 40.6); the tile shape or the chunk of the blocked product changes the order of additions and so SmolLM2's output, which FR-66 forbids, so they stay as 0.4.2 set them.
+- **Tests before code.** Each new unit is given tests first, seen to fail before the code exists. `Fault::DroppedBias` is added with the forward pass in Phase 40 (Specification §17).
+- **The thresholds are the owner's.** S-1 to S-4, S-9 and S-12 are applied to Qwen2.5 as they are; if a measurement exceeds one the plan stops and reports, and sets nothing (FR-65, FR-67).
+- **One phase, one commit,** with a body paragraph and **no attribution line** (the owner's standing rule). Docs-only commits carry the `[docs]` prefix. Each phase ends with a passing `cargo test --no-fail-fast` whose whole summary is read.
+- **Every test names the HC, FR or S item it verifies** (Specification §17).
+- **No new Rust or Python dependency** (Specification §15). The oracle's lockfile changes only if the pinned `transformers` cannot load Qwen2 (task 37.3), and then the owner is asked first. NFC is in this project (Specification §6, §19).
+- **Throwaway scripts and profiles stay out of the repository;** their results go in §9 with how they were produced.
+- **Approved documents are not edited without the owner's permission.** What the work finds goes in §10. Requirements 0.15 and Specification 0.12 were approved on 2026-12-04 after the compliance review, so they are not edited in place: what a phase finds is recorded in §10 and absorbed by a version bump at task 43.5.
+- **The SFD is settled before any merge** (task 43.5), including the compliance review of the sfd-standard.
+- **Work happens on `release/0.6.0`,** created from `develop` in task 37.1 (the default branch name, by the plan's author; the owner may rename it). Nothing is pushed, tagged or merged to `develop` or `main` without the owner's explicit order at that moment.
+
+## 2. Phase 37 — The opening: the branch, the guard and the oracle's feasibility (before M27)
+
+**Proves:** SmolLM2's exact 0.5.0 output is recorded before anything changes, and the oracle can run Qwen2.5 at all. **Satisfies:** FR-66, FR-65, Specification §10.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 37.1 | Create `release/0.6.0` from `develop` (confirm `develop` is the 0.5.0 merge and the tree is clean); commit Requirements 0.15, Specification 0.12 and this plan with their to-do files as one `[docs]` commit. | Spec §16 |
+| 37.2 | On the unchanged 0.5.0 build, record the guard listing in a scratchpad (the program of plan 0.4.3 task 26.3 as adapted in plan 0.5.0 task 32.3: the ids of the runs and a digest of the bits of the last logits, the all-position logits with the capture and every chat turn), in the `f32` and in the `int8` mode, at 1 and at the default thread count. It is the 0.5.0 reference for every later phase. | FR-66, Spec §11 |
+| 37.3 | Oracle feasibility: download Qwen2.5-0.5B-Instruct at the pinned revision (the only network step; confirm the revision is still what Specification §3 lists and record the files' sizes), load it in the pinned `transformers` as `Qwen2ForCausalLM` in 64-bit with eager attention, run the 512-token `long` prompt once, and record peak memory, time and free disk. If the pinned library cannot load it, stop and ask the owner before changing the lockfile. | FR-65, Spec §10 |
+| 37.4 | Read the benchmark harness and `benches/prompts.json` and record in §9 how the 32 and 512 token prompts are built, and what has to change for another tokenizer (Specification §12, §19). | FR-68, Spec §19 |
+
+**Exit check:** the branch exists with the docs committed; the guard listing exists and is read twice to be reproducible; the oracle runs Qwen2.5; §9 holds the findings of 37.3 and 37.4.
+
+## 3. Phase 38 — The Qwen oracle (M27)
+
+**Proves:** the second reference exists, for every category, for sampling and for chat, with the tables the tokenizer needs. **Satisfies:** FR-65, FR-39, FR-31, FR-62, S-11.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 38.1 | `download.py` gains the `qwen2.5-0.5b-instruct` entry (repository, revision, the three files and the two oracle-only files); the existing entries are untouched. Test first: the table lists the files and a bad model ID is rejected. | FR-65, Spec §10 |
+| 38.2 | Prompt validation per model: `validate_prompts.py` takes a model, checks that the `utf8-split` prompts split a multi-byte character and that `long` is about 512 tokens under its tokenizer; a failing category gets model-tagged prompts, appended and never edited (SmolLM2's fixtures stay valid). | FR-3, Spec §10 |
+| 38.3 | Generate the fixtures: both precisions, the greedy continuations, the intermediates and the manifest, in `fixtures/qwen2.5-0.5b-instruct/`; the oracle's own start-up checks pass. Record the fixtures' sizes in §9. | FR-1, FR-2, FR-4, FR-65 |
+| 38.4 | The sampling reference for Qwen2.5 (the same settings) and the chat reference (the four conversations through its template, stopping on `<|im_end|>` only; the script asserts the engine's default system text and sampling constants equal the published files' and records whether any reply produced `<|endoftext|>`). | FR-31, FR-39, FR-63, FR-64 |
+| 38.5 | The tokenizer corpus for Qwen2.5 (contractions, digits, white-space runs, emoji, Thai, all 256 bytes, the added tokens' spellings, composed and decomposed sequences), `oracle/unicode_norm.py` writing `tokenizer/nfc_tables.rs`, and the character classes extended if Qwen's pattern needs them. Record in §9: the byte coverage (Requirements §13), what the reference does with an ID that has no token and whether either model ever picks one, and the Unicode version of the tables. | FR-13, FR-62, Spec §6, §19 |
+| 38.6 | `cargo test --no-fail-fast` (no engine code has changed: the whole summary is read and the guard of 37.2 is run once to show it). | FR-66 |
+
+**Exit check:** the fixtures, the sampling and chat references, the corpus and the tables exist; §9 holds the sizes and the findings of 38.5; SmolLM2's fixtures and prompts are byte-for-byte as before (`git status` of the tracked files shows nothing changed in them).
+
+## 4. Phase 39 — The Qwen tokenizer (M28)
+
+**Proves:** the tokenizer reproduces the reference on Qwen2.5 and SmolLM2's is unchanged. **Satisfies:** FR-13, FR-14, FR-15, FR-62, FR-66.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 39.1 | Tests first: a test pins the file's facts of Specification §6; the splitter against the corpus per piece; NFC against the reference on composed, decomposed, reordered, Hangul and ASCII text; the added tokens matched literally, the non-special ones included; no beginning-of-sequence token; an ID with no token decodes to nothing; an unknown component or pattern is rejected naming it. Seen to fail. | FR-62, FR-12, Spec §17 |
+| 39.2 | NFC in `tokenizer/` from the generated tables, with the ASCII fast path. | FR-62, HC-1, Spec §6 |
+| 39.3 | Qwen's splitter, selected by the exact pattern text, and the component dispatch; SmolLM2's splitter is not edited. | FR-62, HC-1, Spec §6 |
+| 39.4 | Streaming and decoding on Qwen2.5 (Thai across tokens, the `utf8-split` prompts), through the existing streaming decoder. | FR-14, FR-15 |
+| 39.5 | The guard of 37.2 and `cargo test --no-fail-fast`, whole summary read. | FR-66 |
+
+**Exit check:** every corpus case equals the reference; the streaming checks pass; the guard is identical to 0.5.0's; no existing test changed.
+
+## 5. Phase 40 — The family and the bias (M29)
+
+**Proves:** the forward pass runs a second family to the same standard as the first, the harness fails when it should, and the first family did not move. **Satisfies:** FR-60, FR-61, FR-65, FR-66, S-1 to S-4.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 40.1 | Tests first (Specification §17): the real `config.json` parses to §3's values; the rejections (sliding window on, untied, disagreeing `architectures`, several end-of-sequence IDs); a missing and an unexpected bias; `add_bias` by hand; the biased tiny model by hand and `prefill` against `step`; the biased product equal to `round(dot) + bias` at thread counts 1, 2, 3, 7 and 16, in both weight modes. | FR-60, FR-61, FR-43, FR-57 |
+| 40.2 | `Family`, the configuration and the loader (Specification §3, §5): the biases read and widened, kept f32 in both weight modes, required for `Qwen2` and unexpected for `Llama`. | FR-60, FR-61, FR-12 |
+| 40.3 | `add_bias` and its use in `step` and `prefill`, divided by row on the pool above the small operations' hand-over in the batched pass. | FR-61, FR-43, FR-49 |
+| 40.4 | Run the harness on Qwen2.5: S-1 to S-4 per category, with the 32-bit distance beside them; record the table in §9. If any category fails a threshold, **stop**: report the measurement to the owner, who decides whether the model or the threshold is wrong (FR-65); nothing is loosened here. | FR-65, S-1 to S-5 |
+| 40.5 | `Fault::DroppedBias` and its test: S-1 and S-3 fail on it on Qwen2.5 in every category. | FR-61, Spec §17 |
+| 40.6 | Re-measure the hand-over thresholds at Qwen2.5's shapes (Specification §4) with the method of plan 0.4.4 §5, and record in §9; a change to a threshold is the owner's decision and changes no output. The tile and the chunk are not re-tuned (working rules). | FR-68, Spec §4, §19 |
+| 40.7 | The guard of 37.2 (both weight modes, 1 and the default count), the thread-count test on Qwen2.5 at 1, 3 and the default, and `cargo test --no-fail-fast`, whole summary read. | FR-66, FR-43 |
+
+**Exit check:** Qwen2.5 passes S-1 to S-4 in every category (or the owner has decided); `DroppedBias` fails the harness; the guard is identical to 0.5.0's; no existing test changed.
+
+## 6. Phase 41 — Qwen chat and sampling (M30)
+
+**Proves:** the per-model parts around the forward pass are right and checked. **Satisfies:** FR-63, FR-64, FR-65, FR-33, FR-37, S-9, S-10, S-11.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 41.1 | Tests first: `render` for `Qwen2` against hand-written strings (its default system text, a system message first, several turns, the generation prompt); the markers as IDs 151,644 and 151,645; the family's chat defaults; the CLI's defaults for each model and a user's option replacing one; `--temperature 0` making the unset controls neutral; a faulty renderer using SmolLM2's default text that S-11 must fail. | FR-63, FR-64, Spec §17 |
+| 41.2 | `render` by family and `Family::chat_sampling` (Specification §8), and the CLI's family defaults (Specification §9); the existing SmolLM2 tests unchanged. | FR-63, FR-64, FR-37 |
+| 41.3 | Run S-11 (rendering and token ids), S-9 and S-10 on Qwen2.5 and print the reported-only chat table; record in §9, including whether a reference reply produced the second stop token (38.4). | S-9, S-10, S-11, FR-39 |
+| 41.4 | The guard of 37.2 and `cargo test --no-fail-fast`, whole summary read. | FR-66 |
+
+**Exit check:** S-11, S-9 and S-10 pass on Qwen2.5; the faulty renderer fails S-11; SmolLM2's chat is unchanged; the guard is identical.
+
+## 7. Phase 42 — Int8 on Qwen2.5 (M31)
+
+**Proves:** the lossy mode is judged on a model it was not designed on. **Satisfies:** FR-67, FR-58, S-12, S-5.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 42.1 | Run the harness's int8 group on Qwen2.5 (`--weights int8`) and record the table beside `f32`'s in §9: the median, the largest with and without each prompt's first position, the top-1 share and the first departure, per category; report where the 151,936-token vocabulary or the biases move it. | FR-67, FR-58, S-12 |
+| 42.2 | If a category is over a threshold of S-12, **stop** and report it: the owner decides, from the measurement, whether the model or the threshold is wrong, and any change enters by version bump (FR-67). If all pass, say so with the margins. | FR-67, S-12 |
+| 42.3 | `WrongScale` on Qwen2.5: the harness must fail on it with the thresholds as they are; `DroppedBias` in the int8 mode also fails. | FR-58, FR-61, Spec §17 |
+| 42.4 | The thread-count test in the int8 mode on Qwen2.5 with bound 0, the guard of 37.2 and `cargo test --no-fail-fast`, whole summary read. | FR-57, FR-66 |
+
+**Exit check:** the table is recorded and every category passes S-12 (or the owner has decided); both faults fail the harness; the guard is identical.
+
+## 8. Phase 43 — The sweeps and the release (M32)
+
+**Proves:** what a second family costs, and that the first paid nothing. **Satisfies:** FR-68, FR-69, FR-8, FR-9, S-7, HC-4.
+
+| # | Task | Cites |
+| --- | --- | --- |
+| 43.0 | The benchmark program records `model` on every row, builds the 32 and 512 token workloads per tokenizer (37.4), runs the kernel group at each model's shapes and the sampling group at each vocabulary's size, and reports the KV cache at the full context. Test first: a row names its model. | FR-68, FR-9, Spec §12 |
+| 43.1 | Bump the workspace version to 0.6.0 and confirm a clean tree (its own commit, so the rows are recorded from a clean tree at a commit that names the version). | Spec §12, §16 |
+| 43.2 | Run `cargo test --no-fail-fast`, then `cargo bench` for both models in both weight modes, at the default log level, under `caffeinate`: the two workloads, the prefill sweep, the decode group and the thread sweep. SmolLM2's rows are read against 0.5.0's; Qwen2.5's are its baseline. A failing test run stops here. Rerun the guard. | FR-68, FR-9, S-7 |
+| 43.3 | Record in §9: the rows, peak memory, the load time and the weights' size for each model and mode, and the KV cache at 32,768 tokens; the Thai replies of both instruct models side by side with a plain account of the difference (FR-69); what the second family cost, and any negative result as one. | FR-68, FR-69, Req §12 |
+| 43.4 | Release note `docs/releases/0.6.0.md` and the README (status, the models, the chat defaults per model, speed and memory figures, the equality rule for SmolLM2). | Requirements §12 |
+| 43.5 | Settle the SFD before the merge question: this plan's §10 rows written into the documents as the owner permits, the sfd-standard compliance review over Requirements and Specification, every pin checked here and in the release note, and the owner's approval of the bumped documents' statuses. | G-14, G-16, G-24, G-25 |
+| 43.6 | Owner's review of the rows and the note. Then **stop and ask** before merging or tagging `v0.6.0`. | Spec §16 |
+
+**Exit check:** §9 holds the rows and the Thai comparison; the note and README exist; the owner has reviewed them.
+
+## 9. Measurements and decisions
+
+Filled in as the phases land. Scratchpads are outside the repository; machine: Apple M4 Max, macOS, release builds.
+
+## 10. Upstream feedback
+
+Recorded here for the upstream owner; the approved documents are not edited from this plan without the owner's permission. This section is a permanent record. No row yet: the two documents were drafted with this plan, and what reading Qwen2.5's published files found is already in Requirements 0.15 and Specification 0.12 (their feedback sections).
+
+## 11. Open Questions
+
+Settled by the owner on 2026-12-04: NFC is built in this project, not taken from a crate (task 39.2, Specification §6). Open at the start: whether the hand-over thresholds hold at Qwen2.5's shapes (task 40.6); what the reference does with an ID that has no token (task 38.5); how the benchmark builds prompts for another tokenizer (task 37.4); whether the thresholds of S-1 to S-4 and S-12 hold for a 151,936-token vocabulary (tasks 40.4, 42.2). The first three are settled by measurement; the last two by the owner if a measurement exceeds a threshold.
