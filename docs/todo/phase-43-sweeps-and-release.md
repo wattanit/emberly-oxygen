@@ -8,23 +8,23 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 
 ## 43.0
 
-- [ ] See the plan's task 43.0.
+- [x] See the plan's task 43.0.
 
 ## 43.1
 
-- [ ] See the plan's task 43.1.
+- [x] See the plan's task 43.1.
 
 ## 43.2
 
-- [ ] See the plan's task 43.2.
+- [x] See the plan's task 43.2.
 
 ## 43.3
 
-- [ ] See the plan's task 43.3.
+- [x] See the plan's task 43.3.
 
 ## 43.4
 
-- [ ] See the plan's task 43.4.
+- [x] See the plan's task 43.4.
 
 ## 43.5
 
@@ -33,3 +33,5 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 ## 43.6
 
 - [ ] See the plan's task 43.6.
+
+Notes: 43.2 was run as the shipping configuration (owner's decision, plan §9); 43.5 and 43.6 are the lead's and the owner's.
