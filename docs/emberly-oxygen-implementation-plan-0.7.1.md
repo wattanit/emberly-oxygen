@@ -4,7 +4,7 @@ Dec 4, 2026 · @Wattanit
 
 **Target release:** 0.7.1\
 **Owner:** Wattanit\
-**Built against:** Emberly Oxygen — Requirements 0.19 (upstream; approved on 2026-12-04; opened on 0.18), Emberly Oxygen — Technical Specification 0.16 (upstream; approved on 2026-12-04; opened on 0.15).
+**Built against:** Emberly Oxygen — Requirements 0.20 (upstream; approved on 2026-12-04; opened on 0.18), Emberly Oxygen — Technical Specification 0.17 (upstream; approved on 2026-12-04; opened on 0.15).
 
 This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M39 to M41 into three phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
 
@@ -105,6 +105,8 @@ Filled in as the phases land. Scratchpads are outside the repository; machine: A
 - **Task 52.3.** The workspace version is 0.7.1 (`Cargo.toml`, `Cargo.lock`), in this phase's commit: nothing is benchmarked, so no clean-tree row needs a commit of its own.
 - **Task 52.2.** `scripts/fast-tier.sh` on the final code: 665 passed, 0 failed, 7 ignored in 273 s (the seventh ignored test is the new sweep). The guard on the final code: byte-identical to `ref070a` in the four configurations. The slow test, once, detached (`cargo test --release -p emberly-oxygen --test chat_speculation -- --ignored`): **1 passed, 0 failed; 96 speculative turns, all equal; 185.5 s** (187 s with the start). No benchmark was run and no row was written to `results/benchmarks.jsonl` (FR-88); the older slow sweeps were not run (Requirements §13, taken as proposed).
 - **Task 52.4.** `docs/releases/0.7.1.md` and the README (status, the options in chat, the greedy-equality and replay rules, the Qwen2.5 statement, the test counts, the slow tier's new sweep); the roadmap was settled in the drafting commit. Both say plainly that chat speculation was added without a measurement of speed, by the owner's choice, and point at 0.7.0's negative result. The comment of `scripts/slow-tests.sh` names the new sweep.
+
+**Task 52.5 (the settling, by the lead, 2026-12-04).** The rows of §6 were absorbed by Specification 0.17 (§8, §9, §11, §17); Requirements 0.20 absorbs none and only states that the default k stayed unmeasured and pins the Specification; the roadmap's v7 entry and the release note's pins were brought up to date; the three Open Questions of Requirements §13 stay open for the owner, release 0.7.1 having been built on the proposals. The compliance review found the README, release note, roadmap and pins to agree with the tree; the review is the lead's reading, with no tool.
 
 ## 6. Upstream feedback
 

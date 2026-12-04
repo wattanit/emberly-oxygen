@@ -2,11 +2,11 @@
 
 Oct 27, 2026 · @Wattanit
 
-**Version:** 0.19\
+**Version:** 0.20\
 **Status:** approved\
 **Date:** 2026-12-04\
 **Owner:** Wattanit\
-**Companion documents:** Emberly Oxygen — Technical Specification 0.16 (downstream)
+**Companion documents:** Emberly Oxygen — Technical Specification 0.17 (downstream)
 
 This document owns WHAT Emberly Oxygen must do and WHY it exists. It defers HOW it is built (architecture, algorithms, data layouts, dependencies, testing strategy, milestones) to the Technical Specification. There is no Design Guideline: the only human-facing surface is a command-line interface, so naming and output wording are decided here.
 
@@ -226,7 +226,7 @@ These are requirements because the project's second purpose (§1), a measured an
 - **Whether the pre-quantized weight file is built (§2.2).** Loading quantizes in 0.31 s against 0.06 s for f32; a file stored in int8 would remove it and halve the file's size. Resolver: owner, in a later release (decided on 2026-12-02 to keep it for future work).
 - **Whether a byte the vocabulary cannot represent should be warned about or rejected instead of silently dropped (FR-13).** Resolver: owner, when a release changes tokenization behavior; the engine and the reference agree today.
 - **Whether int8 is judged on a model larger than the 0.5B Qwen (S-12).** Carried from 0.14, narrowed twice: Qwen2.5-0.5B was judged in 0.6.0; in 0.7.0 the 360M would be a larger model, and FR-82 reports its int8 deviation without judging it (the next question); the 1.7B SmolLM2 and the 1.5B Qwen2.5 remain unjudged. Resolver: owner, when a release needs a larger model judged.
-- **The default k and the list of k measured (FR-77, FR-83).** The draft's 4 and the list 2, 4, 6 and 8 are initial, and release 0.7.0 measured k of 4 alone: speculation was slower than the target alone in 45 of 48 cells, and an unrecorded probe on the 360M in f32 found no smaller k clearly better. Resolver: owner, in the release that measures the list, and whether that is worth doing before chat speculation (release 0.7.1) is the owner's call.
+- **The default k and the list of k measured (FR-77, FR-83).** The draft's 4 and the list 2, 4, 6 and 8 are initial, and release 0.7.0 measured k of 4 alone: speculation was slower than the target alone in 45 of 48 cells, and an unrecorded probe on the 360M in f32 found no smaller k clearly better. Release 0.7.1 added chat speculation without measuring anything (FR-88), so the question is unchanged. Resolver: owner, in the release that measures the list.
 - **Whether `--stats` also belongs to the chat command without a drafter (FR-81, FR-38).** The chat command has no `--stats` today. This draft gives it one, per turn, with or without `--draft-model`, because FR-81 says chat reports the same as generate and a statistics option that exists only with a drafter would be an exception to learn; the alternative is to accept it only together with `--draft-model`, which leaves chat without a drafter byte for byte as in 0.7.0, a new option included. Resolver: owner, when reviewing this version.
 - **Whether a model named as its own drafter is accepted (FR-71, FR-84).** FR-71 is a condition on the pair's files, so a Qwen2.5 chat with Qwen2.5 as its own drafter, or any model drafting for itself, passes it, as it does for the generate command, and speculates correctly without a smaller model to gain from; the tests use such a pair. The alternative is to reject a pair whose two directories hold the same model. The draft keeps FR-71 as it is, so "Qwen2.5 fails the pair check" holds for a SmolLM2 drafter only (FR-84). Resolver: owner.
 - **Whether the older slow sweeps run again before 0.7.1 (S-14, S-16).** The release changes no line of the speculation round, the verify pass, `prefill` or `step`, so the draft runs, once, before the release, only the new slow test (S-16, about the stored conversations of the 360M); the 0.7.0 sweeps of S-14 (about 28 minutes) and the whole-model sweeps of earlier phases are left, and the fast tier still runs S-14 on the tiny models and the real-pair smoke. Resolver: owner, who may ask for the whole slow tier.
@@ -318,6 +318,10 @@ From plan 0.1.0 §9 (G-25). Every row addressed to this document, absorbed or re
 | Task 6.1, §13 machine | Absorbed: resolved ledger above. |
 | Task 6.5, HC-2 | Rejected as a requirement change: HC-2 stays as written. The weak baseline is a Specification matter (§12). |
 | Phase 4 exit, S-1 and S-2 | Absorbed: thresholds kept, measured errors recorded in the resolved ledger above. |
+
+### Feedback absorbed in 0.20
+
+Change summary: this version carries no new requirement. It states in §13 that release 0.7.1 left the default k and the list of k unmeasured, as FR-88 says, and pins the Specification at 0.17. Plan 0.7.1 §6 had no row for this document: its findings (the statistics blocks, the digests of the guard, the value of `Chat::speculation()` after a turn of 0 new tokens, the seeded replay compared across thread counts, and that equality tests alone do not show that speculation ran) are the Specification's and are absorbed there in 0.17. The three questions opened in 0.19 (whether `--stats` belongs to chat without a drafter, whether a model named as its own drafter is accepted, whether the older slow sweeps run again) are still open and release 0.7.1 was built on the proposals.
 
 ### Feedback absorbed in 0.19
 

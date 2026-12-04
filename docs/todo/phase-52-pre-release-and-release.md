@@ -24,7 +24,7 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, a new kernel, t
 
 ## 52.5
 
-- [ ] See the plan's task 52.5.
+- [x] Done by the lead (Requirements 0.20, Specification 0.17); see the plan's task 52.5.
 
 ## 52.6
 
