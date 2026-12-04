@@ -32,6 +32,16 @@
 //! either weight format, with 3 recorded runs (one warm-up). The kernel, sampling, prefill and thread
 //! groups are the full run's, which stays available without `--shipping`.
 //!
+//! The speculation group (release 0.7.0, FR-83, owner's reduced set of 2026-12-04): `cargo bench --
+//! --speculation --model <target> --draft <drafter> [--weights int8]` runs six prompts of
+//! `oracle/prompts.json` at the default draft length (4) and the default thread count. One cell is one
+//! prompt, run in a fresh child process that loads both models once and generates the target alone
+//! (greedy and sampled) and with the drafter (greedy and sampled, and the sampled once more to show that a
+//! seed replays), one warm-up child and 3 recorded children per cell. It records, per prompt and mode, the
+//! speed and time to first token and, with the drafter, acceptance and tokens per pass, whether the greedy
+//! speculative ids equal the target alone's and the sampled run replays, and the load times and peak memory
+//! with both models loaded. `--dry-run` lists the cells without running them.
+//!
 //! The kernel group (HC-2) times the in-house matrix-vector product against
 //! `matrixmultiply`'s at every matrix size in the model, in this process, and
 //! records one line per size with `"group": "kernels"`.
@@ -66,6 +76,8 @@ mod batched;
 mod models;
 #[path = "support/prefill.rs"]
 mod prefill;
+#[path = "support/speculation.rs"]
+mod speculation;
 #[path = "support/threads.rs"]
 mod threads;
 
@@ -82,7 +94,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::hint::black_box;
 use std::time::Duration;
 
-use emberly_oxygen::{generate, kernels, Logits, Model, Sampling, Tensor, Tokenizer, WeightFormat};
+use emberly_oxygen::{
+    check_pair, generate, generate_speculative, generate_with, kernels, Logits, Model, Sampling, Tensor, Tokenizer, WeightFormat,
+};
 use serde_json::{json, Value};
 
 const WARMUP_RUNS: usize = 1;
@@ -111,6 +125,11 @@ fn main() {
         fail("refusing to benchmark a build with debug assertions on: its timings measure the build settings, not the engine (FR-10); run `cargo bench`");
     }
     let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == "--child-speculation") {
+        let id = args.get(at + 1).unwrap_or_else(|| fail("--child-speculation needs a prompt id"));
+        speculation_child(id);
+        return;
+    }
     match args.iter().position(|a| a == "--child") {
         Some(at) => {
             let id = args.get(at + 1).unwrap_or_else(|| fail("--child needs a workload"));
@@ -226,6 +245,10 @@ fn parent() {
     let dry_run = std::env::args().any(|a| a == "--dry-run");
     // Taken before any run, so the commit and dirty flag describe the code measured.
     let conditions = conditions();
+    if std::env::args().any(|a| a == "--speculation") {
+        write_rows(&speculation_rows(&conditions, dry_run), dry_run);
+        return;
+    }
     if std::env::args().any(|a| a == "--sampling-only") {
         write_rows(&sampling_rows(&conditions), dry_run);
         return;
@@ -867,4 +890,190 @@ fn peak_rss_bytes() -> Option<u64> {
     } else {
         None
     }
+}
+
+// ---- The speculation group (FR-83) -------------------------------------------------------------------
+
+/// The drafter this run uses: `--draft <id>` (a folder of `models/`).
+fn draft_id() -> String {
+    let args: Vec<String> = std::env::args().collect();
+    match args.iter().position(|a| a == "--draft") {
+        None => fail("--speculation needs --draft <id>, the drafter's folder in models/"),
+        Some(at) => args.get(at + 1).cloned().unwrap_or_else(|| fail("--draft needs a model id")),
+    }
+}
+
+fn draft_dir() -> PathBuf {
+    let dir = root().join("models").join(draft_id());
+    if !dir.exists() {
+        fail(&format!("{}: missing", dir.display()));
+    }
+    dir
+}
+
+/// The text of a prompt of `oracle/prompts.json`, and an untagged entry only (the shared text).
+fn prompt_text(id: &str) -> String {
+    let path = root().join("oracle/prompts.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    let list: Value = serde_json::from_str(&text).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    list.as_array()
+        .and_then(|l| l.iter().find(|p| p["id"] == id && p.get("models").is_none()))
+        .and_then(|p| p["text"].as_str())
+        .unwrap_or_else(|| fail(&format!("no prompt {id:?} in oracle/prompts.json")))
+        .to_owned()
+}
+
+fn sampled_settings() -> Sampling {
+    Sampling {
+        temperature: speculation::SAMPLED_TEMPERATURE,
+        top_p: speculation::SAMPLED_TOP_P,
+        seed: Some(speculation::SEED),
+        ..Sampling::default()
+    }
+}
+
+/// One generation's timings as the child reports them.
+fn timings(stats: &emberly_oxygen::Stats, extra: Value) -> Value {
+    let first = stats.time_to_first_token.map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    let rate = stats.generation_tokens_per_second();
+    let mut v = json!({
+        "time_to_first_token_ms": first,
+        "generation_tokens_per_s": rate,
+        "ms_per_generated_token": rate.map(|r| 1000.0 / r),
+        "generated_tokens": stats.generated_tokens,
+    });
+    if let (Some(v), Value::Object(extra)) = (v.as_object_mut(), extra) {
+        v.extend(extra);
+    }
+    v
+}
+
+/// In the child: load both models, generate in the four modes (then the sampled speculation again), and
+/// print one JSON line with the measurements and the checks.
+fn speculation_child(prompt_id: &str) {
+    let text = prompt_text(prompt_id);
+    let format = weight_format();
+    let (target_dir, drafter_dir) = (model_dir(), draft_dir());
+    check_pair(&target_dir, &drafter_dir).unwrap_or_else(|e| fail(&e.to_string()));
+    let load = |dir: &PathBuf| {
+        let start = Instant::now();
+        let model = Model::load_with_default_threads(dir, format).unwrap_or_else(|e| fail(&e.to_string()));
+        (model, start.elapsed())
+    };
+    let (target, target_load) = load(&target_dir);
+    let (drafter, drafter_load) = load(&drafter_dir);
+    let tokenizer = Tokenizer::load(&target_dir).unwrap_or_else(|e| fail(&e.to_string()));
+    let n = speculation::NEW_TOKENS;
+    let sampled = sampled_settings();
+    let greedy = Sampling::default();
+    let fail_err = |e: emberly_oxygen::Error| -> ! { fail(&e.to_string()) };
+
+    let plain_greedy = generate_with(&target, &tokenizer, &text, n, &greedy, &mut |_| {}).unwrap_or_else(|e| fail_err(e));
+    // An instruct model may end its answer early on a raw prompt (the 1.7B does on two of the six); the
+    // run is kept if it is long enough for a speed, and every row records the tokens it generated.
+    if plain_greedy.stats.generated_tokens < speculation::MIN_TOKENS {
+        fail(&format!("prompt {prompt_id}: the target alone stopped at the end-of-sequence token after {} of {n} tokens, fewer than {}", plain_greedy.stats.generated_tokens, speculation::MIN_TOKENS));
+    }
+    let plain_sampled = generate_with(&target, &tokenizer, &text, n, &sampled, &mut |_| {}).unwrap_or_else(|e| fail_err(e));
+    let k = speculation::DRAFT_LENGTH;
+    let spec_greedy = generate_speculative(&target, &drafter, &tokenizer, &text, n, &greedy, k, &mut |_| {}).unwrap_or_else(|e| fail_err(e));
+    let spec_sampled = generate_speculative(&target, &drafter, &tokenizer, &text, n, &sampled, k, &mut |_| {}).unwrap_or_else(|e| fail_err(e));
+    let replay = generate_speculative(&target, &drafter, &tokenizer, &text, n, &sampled, k, &mut |_| {}).unwrap_or_else(|e| fail_err(e));
+
+    let speculation = |g: &emberly_oxygen::SpeculativeGeneration| {
+        let s = g.speculation;
+        json!({
+            "acceptance_rate": s.acceptance_rate(),
+            "tokens_per_pass": s.tokens_per_pass(),
+            "rounds": s.rounds,
+            "proposed": s.proposed,
+            "accepted": s.accepted,
+        })
+    };
+    println!(
+        "{}",
+        json!({
+            "plain_greedy": timings(&plain_greedy.stats, json!({})),
+            "plain_sampled": timings(&plain_sampled.stats, json!({})),
+            "speculative_greedy": timings(&spec_greedy.stats, speculation(&spec_greedy)),
+            "speculative_sampled": timings(&spec_sampled.stats, speculation(&spec_sampled)),
+            "prompt_tokens": plain_greedy.stats.prompt_tokens,
+            "greedy_identical": spec_greedy.ids == plain_greedy.ids,
+            "replay_identical": spec_sampled.ids == replay.ids,
+            "target_load_ms": target_load.as_secs_f64() * 1000.0,
+            "drafter_load_ms": drafter_load.as_secs_f64() * 1000.0,
+            "threads": target.threads(),
+            "peak_rss_bytes": peak_rss_bytes(),
+            "weight_bytes": target.weight_bytes() + drafter.weight_bytes(),
+        })
+    );
+}
+
+/// One cell's child, in a fresh process.
+fn run_speculation_child(prompt_id: &str) -> Value {
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find this program: {e}")));
+    let out = Command::new(exe)
+        .args(["--child-speculation", prompt_id, "--weights", weight_format().name(), "--model", &model_id(), "--draft", &draft_id()])
+        .output()
+        .unwrap_or_else(|e| fail(&format!("cannot start a child process: {e}")));
+    if !out.status.success() {
+        fail(&format!("prompt {prompt_id}: the child failed ({}):\n{}", out.status, String::from_utf8_lossy(&out.stderr)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str(text.trim()).unwrap_or_else(|e| fail(&format!("prompt {prompt_id}: unreadable child output ({e}): {text:?}")))
+}
+
+/// The speculation group's rows, or, for a dry run, its cells listed and no rows.
+fn speculation_rows(conditions: &record::Conditions, dry_run: bool) -> Vec<Value> {
+    let (target, drafter) = (model_id(), draft_id());
+    let weights = weight_format().name();
+    if dry_run {
+        for line in speculation::dry_run_lines(&target, &drafter, weights, WARMUP_RUNS, RECORDED_RUNS) {
+            println!("{line}");
+        }
+        return Vec::new();
+    }
+    let tokenizer = Tokenizer::load(&model_dir()).unwrap_or_else(|e| fail(&e.to_string()));
+    let mut rows = Vec::new();
+    for id in speculation::PROMPTS {
+        let prompt_tokens = tokenizer.encode(&prompt_text(id)).unwrap_or_else(|e| fail(&e.to_string())).len();
+        println!("prompt {id}: {prompt_tokens} prompt tokens, {} new tokens", speculation::NEW_TOKENS);
+        let mut recorded = Vec::new();
+        for run in 0..WARMUP_RUNS + RECORDED_RUNS {
+            let child = run_speculation_child(id);
+            let label = if run < WARMUP_RUNS { "warm-up".to_string() } else { format!("run {}", run - WARMUP_RUNS + 1) };
+            let ms = |mode: &str| child[mode]["ms_per_generated_token"].as_f64().unwrap_or(f64::NAN);
+            println!(
+                "  {label:<8} ms/token: plain {:.2}, speculative {:.2}; sampled plain {:.2}, speculative {:.2}; greedy identical {}, replay identical {}",
+                ms("plain_greedy"), ms("speculative_greedy"), ms("plain_sampled"), ms("speculative_sampled"),
+                child["greedy_identical"], child["replay_identical"]
+            );
+            if run >= WARMUP_RUNS {
+                recorded.push(child);
+            }
+        }
+        let identical = |key: &str| speculation::all_true(&recorded.iter().map(|r| r[key].clone()).collect::<Vec<_>>());
+        let (greedy_identical, replay_identical) = (identical("greedy_identical"), identical("replay_identical"));
+        let used = recorded[0]["threads"].as_u64().unwrap_or_else(|| fail("a child did not report its thread count")) as usize;
+        for mode in speculation::MODES {
+            let sub: Vec<Value> = recorded.iter().map(|r| r[mode.name()].clone()).collect();
+            let results: Vec<(&str, stats::Spread)> = speculation::metrics(mode).into_iter().map(|m| (m, summarize(&sub, m))).collect();
+            let mut fields = speculation::fields(&target, &drafter, id, prompt_tokens, speculation::NEW_TOKENS, mode);
+            if mode.speculative() {
+                let check = if mode.sampled() { ("replay_identical", replay_identical) } else { ("greedy_identical", greedy_identical) };
+                fields[check.0] = json!(check.1);
+            }
+            for (m, s) in &results {
+                println!("  {:<20} {m:<24} median {:>10.3} min {:>10.3} max {:>10.3}", mode.name(), s.median, s.min, s.max);
+            }
+            rows.push(record::row(conditions, threads::with_threads(fields, used), &results));
+        }
+        let results: Vec<(&str, stats::Spread)> =
+            ["target_load_ms", "drafter_load_ms", "peak_rss_bytes", "weight_bytes"].into_iter().map(|m| (m, summarize(&recorded, m))).collect();
+        let mut fields = speculation::fields(&target, &drafter, id, prompt_tokens, speculation::NEW_TOKENS, speculation::MODES[2]);
+        fields["what"] = json!("load_and_memory");
+        fields.as_object_mut().expect("an object").remove("sampling");
+        rows.push(record::row(conditions, threads::with_threads(fields, used), &results));
+    }
+    rows
 }

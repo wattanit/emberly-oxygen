@@ -20,6 +20,9 @@ mod batched;
 #[path = "../benches/support/models.rs"]
 mod models;
 
+#[path = "../benches/support/speculation.rs"]
+mod speculation;
+
 use record::{rfc3339, row, Conditions, Machine};
 use serde_json::json;
 use stats::{spread, Spread};
@@ -422,4 +425,94 @@ fn the_shipping_run_records_only_the_workloads_and_the_cache() {
     assert_eq!(models::groups(true, false), ["workloads", "memory"]);
     assert_eq!(models::groups(false, true), ["workloads", "kernels", "batched", "sampling", "memory", "prefill", "threads"]);
     assert_eq!(models::groups(false, false), ["workloads", "memory", "prefill", "threads"]);
+}
+
+// ---- The speculation group (FR-83, Spec §12, the owner's reduced set of 2026-12-04) ---------------------
+
+// The reduced set: six prompts of `oracle/prompts.json`, one of each of the five categories and one more,
+// one draft length of 4, the default thread count, f32 and int8 by the run's `--weights`.
+#[test]
+fn the_speculation_group_runs_six_prompts_at_one_draft_length() {
+    assert_eq!(speculation::PROMPTS.len(), 6);
+    assert_eq!(speculation::DRAFT_LENGTH, 4);
+    assert!(speculation::MIN_TOKENS <= speculation::NEW_TOKENS);
+    let mut unique = speculation::PROMPTS.to_vec();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 6, "the prompts are distinct");
+    for category in ["english", "code", "thai", "utf8-split", "long"] {
+        assert!(speculation::PROMPTS.iter().any(|id| id.starts_with(category)), "no prompt of {category}");
+    }
+}
+
+// Each prompt is one child process running the four generations that are compared in one process (so one
+// load): the target alone greedy and sampled, then speculation greedy and sampled, in that order, and the
+// sampled speculation again to show that a seed replays.
+#[test]
+fn a_cell_has_four_modes_and_a_replay() {
+    let modes = speculation::MODES;
+    assert_eq!(modes.map(|m| m.name()), ["plain_greedy", "plain_sampled", "speculative_greedy", "speculative_sampled"]);
+    assert_eq!(modes.map(|m| m.draft_length()), [0, 0, speculation::DRAFT_LENGTH, speculation::DRAFT_LENGTH]);
+    assert_eq!(modes.map(|m| m.speculative()), [false, false, true, true]);
+    assert_eq!(modes.map(|m| m.sampled()), [false, true, false, true]);
+}
+
+// FR-37, FR-76: the sampled mode uses the instruct model's chat defaults (temperature 0.2, top-p 0.9) and a
+// fixed seed.
+#[test]
+fn the_sampled_mode_uses_the_chat_defaults_and_a_fixed_seed() {
+    assert_eq!(speculation::SAMPLED_TEMPERATURE, 0.2);
+    assert_eq!(speculation::SAMPLED_TOP_P, 0.9);
+    assert_eq!(speculation::SEED, 20241204);
+}
+
+// FR-9, Spec §12: a row names its group, both models, the prompt, `k` (0 for the target alone) and whether it
+// sampled; the plain rows say no drafter acted and carry no acceptance.
+#[test]
+fn a_speculation_row_names_the_pair_the_prompt_the_k_and_the_sampling() {
+    let f = speculation::fields("smollm2-360m-instruct", "smollm2-135m-instruct", "english-medium", 59, 64, speculation::MODES[2]);
+    assert_eq!(f["group"], "speculation");
+    assert_eq!(f["target"], "smollm2-360m-instruct");
+    assert_eq!(f["drafter"], "smollm2-135m-instruct");
+    assert_eq!(f["prompt"], "english-medium");
+    assert_eq!(f["prompt_tokens"], 59);
+    assert_eq!(f["new_tokens"], 64);
+    assert_eq!(f["k"], 4);
+    assert_eq!(f["sampling"], "greedy");
+    let plain = speculation::fields("t", "d", "p", 1, 2, speculation::MODES[1]);
+    assert_eq!((plain["k"].clone(), plain["sampling"].clone()), (json!(0), json!("sampled")));
+}
+
+// The metrics each mode reports: every mode the speed and first token, the speculative ones also the
+// statistics of FR-81.
+#[test]
+fn the_speculative_modes_report_acceptance_and_tokens_per_pass() {
+    let plain = speculation::metrics(speculation::MODES[0]);
+    assert_eq!(plain, ["time_to_first_token_ms", "generation_tokens_per_s", "ms_per_generated_token", "generated_tokens"]);
+    let spec = speculation::metrics(speculation::MODES[3]);
+    assert_eq!(&spec[..4], &plain[..]);
+    assert_eq!(&spec[4..], ["acceptance_rate", "tokens_per_pass", "rounds", "proposed", "accepted"]);
+}
+
+// The checks of a cell: greedy speculation must equal the target alone and a sampled run must replay, in
+// every child; a row records whether they held, and a false is a result to read, not a number to average.
+#[test]
+fn the_checks_hold_only_if_every_child_held() {
+    assert!(speculation::all_true(&[json!(true), json!(true), json!(true)]));
+    assert!(!speculation::all_true(&[json!(true), json!(false), json!(true)]));
+    assert!(!speculation::all_true(&[json!(true), json!(null)]));
+    assert!(!speculation::all_true(&[]));
+}
+
+// FR-83, plan 49.2: the cells of a run are listed before anything runs, one per prompt, each with its
+// warm-up and recorded children.
+#[test]
+fn the_dry_run_lists_one_cell_per_prompt_with_its_children() {
+    let lines = speculation::dry_run_lines("smollm2-360m-instruct", "smollm2-135m-instruct", "int8", 1, 3);
+    assert_eq!(lines.len(), 6 + 1);
+    assert!(lines[0].contains("smollm2-360m-instruct") && lines[0].contains("smollm2-135m-instruct") && lines[0].contains("int8"), "{}", lines[0]);
+    assert!(lines[0].contains("6 cells") && lines[0].contains("24 child runs"), "{}", lines[0]);
+    for (line, id) in lines[1..].iter().zip(speculation::PROMPTS) {
+        assert!(line.contains(id) && line.contains("4 child runs"), "{line}");
+    }
 }
