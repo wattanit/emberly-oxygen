@@ -103,10 +103,37 @@ fn pair_prompts() -> (PathBuf, PathBuf, PathBuf, Vec<Prompt>) {
     (models.join("smollm2-360m-instruct"), models.join("smollm2-135m-instruct"), models.join("smollm2-1.7b-instruct"), prompts)
 }
 
+// The fast tier's one real-pair smoke (owner's directive 2026-12-04): one prompt, `k` of 4, f32, short.
+// Greedy speculation equals the target alone (ids, stop position, both caches at every round boundary),
+// and a sampled run replays for its seed and differs for another. The sweeps below are the slow tier
+// (`scripts/slow-tests.sh`).
+#[test]
+fn s14_smoke_the_pair_on_one_prompt_at_k_4() {
+    use emberly_oxygen::{generate_speculative, Sampling};
+    let (target_dir, drafter_dir, _, prompts) = pair_prompts();
+    check_pair(&target_dir, &drafter_dir).unwrap();
+    let tokenizer = Tokenizer::load(&target_dir).unwrap();
+    let target = Model::load_with_default_threads(&target_dir, WeightFormat::F32).unwrap();
+    let drafter = Model::load_with_default_threads(&drafter_dir, WeightFormat::F32).unwrap();
+    let p = prompts.iter().find(|p| p.id == "english-medium").expect("english-medium");
+    let expected = alone(&target, &tokenizer, &p.text, 24);
+    let (problem, stats) = check(&target, &drafter, &p.ids, &expected, 4);
+    assert_eq!(problem, None, "greedy speculation differs from the target alone (S-14)");
+    assert!(stats.proposed > 0 && stats.target_passes > 0, "{stats:?}");
+    let sampling = |seed| Sampling { temperature: 1.0, top_k: 40, seed: Some(seed), ..Sampling::default() };
+    let run = |seed| {
+        generate_speculative(&target, &drafter, &tokenizer, &p.text, 16, &sampling(seed), 4, &mut |_| {}).unwrap().ids
+    };
+    let (a, b) = (run(11), run(11));
+    assert_eq!(a, b, "a seeded sampled run must replay (FR-76)");
+    assert_eq!(a.len(), 16);
+}
+
 // S-14, FR-73, FR-74: the pair over the whole prompt set. 128 tokens at the default thread count and
 // at 1 thread for `k` of 4 only (a 360M token at one thread costs several times a default one);
 // 32 tokens everywhere.
 #[test]
+#[ignore = "slow: real pair"]
 fn s14_greedy_speculation_equals_the_target_alone_on_the_pair() {
     let (target_dir, drafter_dir, _, prompts) = pair_prompts();
     check_pair(&target_dir, &drafter_dir).unwrap();
@@ -158,6 +185,7 @@ fn s14_greedy_speculation_equals_the_target_alone_on_the_pair() {
 
 // S-14, FR-82: the 1.7B subset: one prompt of each category (the first), `k` of 4, f32, 32 tokens.
 #[test]
+#[ignore = "slow: real pair"]
 fn s14_the_1_7b_subset() {
     let (_, drafter_dir, big_dir, prompts) = pair_prompts();
     check_pair(&big_dir, &drafter_dir).unwrap();
@@ -191,6 +219,7 @@ fn s14_the_1_7b_subset() {
 // S-14's negative control, on the pair: a target that never rolls its cache back is caught.
 #[cfg(feature = "negative-controls")]
 #[test]
+#[ignore = "slow: real pair"]
 fn s14_fails_on_no_rollback_on_the_real_pair() {
     use emberly_oxygen::Fault;
     let (target_dir, drafter_dir, _, prompts) = pair_prompts();

@@ -206,6 +206,16 @@ impl Model {
         self.fault.is_some_and(|f| f.skips_rollback())
     }
 
+    /// Whether the injected fault is `AcceptAll` (sampled speculation only).
+    pub(crate) fn accepts_all(&self) -> bool {
+        self.fault.is_some_and(|f| f.accepts_all())
+    }
+
+    /// Whether the injected fault is `ResidualFromTarget` (sampled speculation only).
+    pub(crate) fn residual_from_target(&self) -> bool {
+        self.fault.is_some_and(|f| f.residual_from_target())
+    }
+
     /// Makes the forward pass deliberately wrong in one known way, so a test can
     /// check that the harness notices (Spec §17). Only exists with the
     /// `negative-controls` feature, which a normal build never enables.

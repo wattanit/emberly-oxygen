@@ -38,7 +38,10 @@ pub use model::{Capture, Logits, Model, Session, WeightFormat};
 pub use sampling::{distribution, Sampling};
 pub use speculate::{check_pair, generate_speculative, SpeculationStats, SpeculativeGeneration, MAX_DRAFT_LENGTH};
 #[doc(hidden)]
-pub use speculate::{speculate_observed, CacheView};
+pub use speculate::{speculate_observed, speculative_step_counts, CacheView};
+#[cfg(feature = "negative-controls")]
+#[doc(hidden)]
+pub use speculate::speculative_step_counts_with_fault;
 #[cfg(feature = "negative-controls")]
 pub use sampling::distribution_with_fault;
 pub use quant::{QTensor, QUANT_BLOCK};

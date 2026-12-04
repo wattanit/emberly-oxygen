@@ -55,6 +55,14 @@ pub enum Fault {
     /// and are read by the next round, as a speculation that forgot its rollback would (FR-74,
     /// Spec §17). Acts only in speculation.
     NoRollback,
+    /// Every proposal is accepted in the sampled step, whatever `q / p` says (FR-75, Spec §17): the
+    /// output follows the drafter's distribution where it differs from the target's. Acts only in
+    /// sampled speculation.
+    AcceptAll,
+    /// A rejection draws the round's token from `q` and not from the residual `max(0, q - p)`
+    /// (FR-75, Spec §17): the output is biased towards what the drafter proposes too often. Acts
+    /// only in sampled speculation.
+    ResidualFromTarget,
 }
 
 /// Uninhabited: there is no way to build one.
@@ -95,6 +103,14 @@ impl Fault {
     pub(crate) fn skips_rollback(self) -> bool {
         self == Fault::NoRollback
     }
+
+    pub(crate) fn accepts_all(self) -> bool {
+        self == Fault::AcceptAll
+    }
+
+    pub(crate) fn residual_from_target(self) -> bool {
+        self == Fault::ResidualFromTarget
+    }
 }
 
 #[cfg(not(feature = "negative-controls"))]
@@ -128,6 +144,14 @@ impl Fault {
     }
 
     pub(crate) fn skips_rollback(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn accepts_all(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn residual_from_target(self) -> bool {
         match self {}
     }
 }

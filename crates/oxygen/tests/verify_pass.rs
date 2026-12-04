@@ -59,12 +59,28 @@ fn model_dirs() -> Vec<(String, std::path::PathBuf, Vec<(String, Vec<u32>)>)> {
 /// where the cache is long enough for the threaded attention (FR-43).
 const PREFIX: usize = 40;
 
-// FR-72, FR-43, FR-57, S-13: every prompt of every model, every window, both formats; the 135M at 1
-// thread and at the default (and its longest prompt whole), the others at the default.
+// FR-72, FR-43, FR-57, S-13 in the fast tier (owner's directive 2026-12-04): the small model, the 135M,
+// four prompts (the first three and the longest, which also runs whole), every window,
+// both formats, at 1 thread and at the default.
 #[test]
+fn s13_verify_equals_steps_bit_for_bit_on_four_prompts_of_the_small_model() {
+    sweep(|id| id == "smollm2-135m", true);
+}
+
+// FR-72, FR-43, FR-57, S-13: every prompt of every model, every window, both formats; the 135M at 1
+// thread and at the default (and its longest prompt whole), the others at the default. The slow tier.
+#[test]
+#[ignore = "slow: real pair"]
 fn s13_verify_equals_steps_bit_for_bit_on_every_prompt_of_every_model() {
+    sweep(|_| true, false);
+}
+
+fn sweep(wanted: impl Fn(&str) -> bool, few: bool) {
     let mut failures = Vec::new();
     for (model_id, dir, prompts) in model_dirs() {
+        if !wanted(&model_id) {
+            continue;
+        }
         let small = model_id == "smollm2-135m";
         let counts: Vec<Option<usize>> = if small { vec![Some(1), None] } else { vec![None] };
         let longest = prompts.iter().map(|(_, ids)| ids.len()).max().unwrap();
@@ -76,6 +92,10 @@ fn s13_verify_equals_steps_bit_for_bit_on_every_prompt_of_every_model() {
                 }
                 .unwrap_or_else(|e| panic!("{e}"));
                 for (id, ids) in &prompts {
+                    // The fast tier: the first three prompts and the longest.
+                    if few && prompts.iter().position(|(i, _)| i == id).unwrap() >= 3 && ids.len() != longest {
+                        continue;
+                    }
                     let whole = small && ids.len() == longest && threads.is_none();
                     let ids = if whole { &ids[..] } else { &ids[..ids.len().min(PREFIX + 9)] };
                     for m in ROWS {
