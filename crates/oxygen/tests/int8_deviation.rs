@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::deviation::{deviation, judge, pool, render, CategoryDeviation, Deviation, Thresholds};
+use common::deviation::{deviation, judge, pool, render, render_misses, CategoryDeviation, Deviation, Thresholds};
 use common::fixtures::{discover, require_model_dir, workspace_root, Fixtures};
 use emberly_oxygen::{generate, Logits, Model, Tokenizer, WeightFormat};
 
@@ -22,6 +22,22 @@ const THRESHOLDS: Thresholds = Thresholds {
     min_top1_share: Some(0.95),
     min_first_departure: None,
 };
+
+/// THE ONE SWITCH (plan 0.6.0 §9, §10): the one measurement judged as "pending owner ruling on
+/// S-12". Each entry names a model, a category and the one metric (the top-1 share) that is not
+/// judged for that pair; the miss is still measured, printed and listed in the failure-free
+/// report. Everything else stays judged. Phase 42 removes the entry (empty this list), or the
+/// owner's ruling changes the threshold; either way this list ends up empty.
+const PENDING_OWNER_RULING: &[(&str, &str)] = &[("qwen2.5-0.5b-instruct", "utf8-split")];
+
+/// The thresholds one category of one model is judged by, and whether the exception applies.
+fn thresholds_for(model: &str, category: &str, pending: &[(&str, &str)]) -> (Thresholds, bool) {
+    if pending.contains(&(model, category)) {
+        (Thresholds { min_top1_share: None, ..THRESHOLDS }, true)
+    } else {
+        (THRESHOLDS, false)
+    }
+}
 
 /// One prompt in one weight format: its logits over every position and its greedy continuation
 /// as long as the reference's, measured against the 64-bit reference.
@@ -81,7 +97,24 @@ fn int8_deviation_harness() {
         let f32 = measure(fixtures, WeightFormat::F32).unwrap_or_else(|e| panic!("{e}"));
         println!("model {}\n{}", fixtures.manifest.model_id, render(&int8, &f32));
         for category in &int8 {
-            failures.extend(judge(category, &THRESHOLDS));
+            let (thresholds, exempt) = thresholds_for(&fixtures.manifest.model_id, &category.category, PENDING_OWNER_RULING);
+            if exempt {
+                // Visible in the report, with the size behind it; only the top-1 share is excused.
+                let unjudged = THRESHOLDS.min_top1_share.is_some_and(|least| category.top1_share() < least);
+                println!(
+                    "PENDING OWNER RULING ON S-12 ({} / {} / top-1 share, {}): {}",
+                    fixtures.manifest.model_id,
+                    category.category,
+                    if unjudged { "under the threshold, not judged" } else { "over the threshold" },
+                    render_misses(category)
+                );
+            }
+            failures.extend(judge(category, &thresholds));
+        }
+        if fixtures.manifest.model_id.starts_with("qwen") {
+            for category in &int8 {
+                println!("{}", render_misses(category));
+            }
         }
     }
     assert!(failures.is_empty(), "{} categories over their thresholds (S-5):\n{}", failures.len(), failures.join("\n"));
@@ -89,6 +122,7 @@ fn int8_deviation_harness() {
 
 mod unit {
     use super::common::deviation::*;
+    use super::{thresholds_for, PENDING_OWNER_RULING, THRESHOLDS};
 
     const VOCAB: usize = 3;
 
@@ -186,11 +220,46 @@ mod unit {
         assert!(deviation(&engine(&rows), &flat(&rows), VOCAB, &wide(1), &[1], &[1, 2], &[1.0]).is_err());
     }
 
+    #[test]
+    fn missed_positions_are_counted_with_their_reference_gaps() {
+        // Two positions: the engine's top token is index 0 at both; the reference's is 0, then 1.
+        let e = [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let r = [[1.0, 0.0, 0.0], [0.0, 0.25, 0.0]];
+        let d = measure(&e, &r, &[0.7, 0.25]);
+        assert_eq!((d.top1_compared, d.top1_matched), (2, 1));
+        assert_eq!(d.missed_gaps, vec![0.25]);
+        let c = pool("x", &[d]);
+        assert_eq!(c.missed_gaps, vec![0.25]);
+        assert!(render_misses(&c).contains("1 of 2 compared positions missed"));
+    }
+
+    #[test]
+    fn the_pending_exception_is_narrow() {
+        let pending = [("m", "c")];
+        let (t, exempt) = thresholds_for("m", "c", &pending);
+        assert!(exempt);
+        assert_eq!(t.min_top1_share, None);
+        // Every other metric of that pair is still judged.
+        assert_eq!((t.max_error, t.max_error_after_first, t.median_error), (THRESHOLDS.max_error, THRESHOLDS.max_error_after_first, THRESHOLDS.median_error));
+        // Another category of the model, another model with the category, and an empty list.
+        for (m, c, list) in [("m", "other", &pending[..]), ("other", "c", &pending[..]), ("m", "c", &[][..])] {
+            let (t, exempt) = thresholds_for(m, c, list);
+            assert!(!exempt);
+            assert_eq!(t, THRESHOLDS);
+        }
+    }
+
+    #[test]
+    fn the_switch_names_only_the_one_pair() {
+        assert_eq!(PENDING_OWNER_RULING, &[("qwen2.5-0.5b-instruct", "utf8-split")]);
+    }
+
     fn prompt_with_errors(errors: &[f64]) -> Deviation {
         Deviation {
             position_errors: errors.to_vec(),
             top1_compared: errors.len(),
             top1_matched: errors.len(),
+            missed_gaps: Vec::new(),
             departure: None,
             continuation: 4,
         }
@@ -222,6 +291,7 @@ mod unit {
             median_error: median,
             top1_compared: compared,
             top1_matched: matched,
+            missed_gaps: Vec::new(),
             departures,
         }
     }

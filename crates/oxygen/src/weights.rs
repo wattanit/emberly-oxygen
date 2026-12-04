@@ -8,8 +8,18 @@ use std::collections::BTreeSet;
 use crate::safetensors::SafeTensors;
 use crate::{Config, Error, QTensor, Tensor};
 
+/// The bias of the query, key and value projections of the Qwen2 family (FR-61): one row each, of
+/// the projection's output length, f32 in both weight formats.
+pub struct QkvBias {
+    pub q: Tensor,
+    pub k: Tensor,
+    pub v: Tensor,
+}
+
 /// One decoder layer's weights. Matrices keep the published `[out, in]` layout.
 pub struct LayerWeights<M = Tensor> {
+    /// `None` for the Llama family, which has no bias on any projection.
+    pub qkv_bias: Option<QkvBias>,
     pub attn_norm: Tensor,
     pub q_proj: M,
     pub k_proj: M,
@@ -91,7 +101,17 @@ fn bind_with<M>(file: &SafeTensors, config: &Config, convert: impl Fn(Tensor) ->
         let mut layers = Vec::with_capacity(config.layers);
         for i in 0..config.layers {
             let p = format!("model.layers.{i}");
+            let qkv_bias = if config.family.has_qkv_bias() {
+                Some(QkvBias {
+                    q: take_f32(format!("{p}.self_attn.q_proj.bias"), &[q_out])?,
+                    k: take_f32(format!("{p}.self_attn.k_proj.bias"), &[kv_out])?,
+                    v: take_f32(format!("{p}.self_attn.v_proj.bias"), &[kv_out])?,
+                })
+            } else {
+                None
+            };
             layers.push(LayerWeights {
+                qkv_bias,
                 attn_norm: take_f32(format!("{p}.input_layernorm.weight"), &[hidden])?,
                 q_proj: matrix!(format!("{p}.self_attn.q_proj.weight"), &[q_out, hidden]),
                 k_proj: matrix!(format!("{p}.self_attn.k_proj.weight"), &[kv_out, hidden]),
@@ -135,6 +155,7 @@ mod tests {
             context_length: 16,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            family: crate::config::Family::Llama,
             eos_token_id: 0,
         }
     }
@@ -309,5 +330,142 @@ mod tests {
         assert_eq!(a.embed_tokens, b.embed_tokens);
         assert_eq!(a.layers[17].gate_proj, b.layers[17].gate_proj);
         assert_eq!(a.layers[29].down_proj, b.layers[29].down_proj);
+    }
+
+    // --- the Qwen2 family's bias (FR-61, Spec §3, §5) ---
+
+    fn qwen_config() -> Config {
+        Config { family: crate::config::Family::Qwen2, ..tiny_config() }
+    }
+
+    /// The tiny tensors with a bias on each layer's query, key and value projection.
+    fn qwen_tensors() -> Vec<(String, Vec<usize>)> {
+        let mut t = tiny_tensors();
+        for i in 0..2 {
+            for (name, len) in [("q_proj", 4), ("k_proj", 2), ("v_proj", 2)] {
+                t.push((format!("model.layers.{i}.self_attn.{name}.bias"), vec![len]));
+            }
+        }
+        t
+    }
+
+    /// As `f32_image`, with each value the `value` of its tensor name and index, so a bias is not zeros.
+    fn image_with(tensors: &[(String, Vec<usize>)], value: impl Fn(&str, usize) -> f32) -> Vec<u8> {
+        let mut header = String::from("{");
+        let mut data = Vec::new();
+        for (i, (name, shape)) in tensors.iter().enumerate() {
+            let n = shape.iter().product::<usize>();
+            let start = data.len();
+            for j in 0..n {
+                data.extend_from_slice(&value(name, j).to_le_bytes());
+            }
+            if i > 0 {
+                header.push(',');
+            }
+            header.push_str(&format!(r#""{name}":{{"dtype":"F32","shape":{shape:?},"data_offsets":[{start},{}]}}"#, data.len()));
+        }
+        header.push('}');
+        let mut out = (header.len() as u64).to_le_bytes().to_vec();
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    /// Differs by every character of the name (the key's and value's names have the same length), by
+    /// layer and by index, so a bias read from the wrong tensor is a wrong value.
+    fn bias_value(name: &str, j: usize) -> f32 {
+        if name.ends_with(".bias") { 0.25 * (j as f32 + 1.0) + name.bytes().map(f32::from).sum::<f32>() } else { 0.0 }
+    }
+
+    fn bind_qwen(tensors: &[(String, Vec<usize>)]) -> Result<Weights, Error> {
+        let file = SafeTensors::open(&temp_file(&image_with(tensors, bias_value)))?;
+        Weights::bind(&file, &qwen_config())
+    }
+
+    // FR-61, Spec §5: a Qwen2 file binds with a bias per query, key and value projection, read as
+    // published (one row of the projection's output length) and absent on a Llama model.
+    #[test]
+    fn a_qwen_file_binds_its_biases() {
+        let w = bind_qwen(&qwen_tensors()).unwrap();
+        let b = w.layers[1].qkv_bias.as_ref().expect("a Qwen2 layer has a bias");
+        assert_eq!((b.q.shape(), b.k.shape(), b.v.shape()), (&[4][..], &[2][..], &[2][..]));
+        for layer in 0..2 {
+            let b = w.layers[layer].qkv_bias.as_ref().unwrap();
+            for (tensor, part) in [("q_proj", &b.q), ("k_proj", &b.k), ("v_proj", &b.v)] {
+                let name = format!("model.layers.{layer}.self_attn.{tensor}.bias");
+                let want: Vec<f32> = (0..part.data().len()).map(|j| bias_value(&name, j)).collect();
+                assert_eq!(part.data(), &want[..], "{name}");
+            }
+        }
+        assert!(bind(&tiny_tensors()).unwrap().layers.iter().all(|l| l.qkv_bias.is_none()));
+    }
+
+    // FR-61, FR-12, Spec §5: a Qwen2 file without one of its biases, or with a mis-shaped one, is
+    // rejected naming the tensor.
+    #[test]
+    fn a_missing_or_mis_shaped_bias_is_named() {
+        let mut t = qwen_tensors();
+        t.retain(|(n, _)| n != "model.layers.1.self_attn.v_proj.bias");
+        let msg = bind_qwen(&t).err().expect("rejection").to_string();
+        assert!(msg.contains("model.layers.1.self_attn.v_proj.bias") && msg.contains("missing"), "{msg}");
+
+        let mut t = qwen_tensors();
+        t.iter_mut().find(|(n, _)| n == "model.layers.0.self_attn.q_proj.bias").unwrap().1 = vec![2];
+        let msg = bind_qwen(&t).err().expect("rejection").to_string();
+        assert!(msg.contains("model.layers.0.self_attn.q_proj.bias") && msg.contains("[2]") && msg.contains("[4]"), "{msg}");
+    }
+
+    // FR-61, FR-12, Spec §5: a bias on a Llama model, and a bias on the output projection or the MLP of
+    // a Qwen2 one, are unexpected and rejected naming the tensor.
+    #[test]
+    fn an_unexpected_bias_is_named() {
+        let mut t = tiny_tensors();
+        t.push(("model.layers.0.self_attn.q_proj.bias".into(), vec![4]));
+        let msg = rejection(&t);
+        assert!(msg.contains("model.layers.0.self_attn.q_proj.bias") && msg.contains("not a tensor"), "{msg}");
+        for extra in ["model.layers.0.self_attn.o_proj.bias", "model.layers.1.mlp.gate_proj.bias"] {
+            let mut t = qwen_tensors();
+            t.push((extra.into(), vec![4]));
+            let msg = bind_qwen(&t).err().expect("rejection").to_string();
+            assert!(msg.contains(extra) && msg.contains("not a tensor"), "{msg}");
+        }
+    }
+
+    // FR-61, FR-57, Spec §3: in the int8 format the biases are f32 and equal the f32 model's, bit for bit.
+    #[test]
+    fn int8_biases_are_f32_and_identical() {
+        let config = Config { hidden_size: 32, heads: 2, kv_heads: 1, head_dim: 16, intermediate_size: 64, family: crate::config::Family::Qwen2, ..tiny_config() };
+        let mut tensors = block_tensors();
+        for i in 0..2 {
+            for (name, len) in [("q_proj", 32), ("k_proj", 16), ("v_proj", 16)] {
+                tensors.push((format!("model.layers.{i}.self_attn.{name}.bias"), vec![len]));
+            }
+        }
+        let file = SafeTensors::open(&temp_file(&image_with(&tensors, bias_value))).unwrap();
+        let f = Weights::bind(&file, &config).unwrap();
+        let q = QWeights::bind_quantized(&file, &config).unwrap();
+        for (a, b) in f.layers.iter().zip(&q.layers) {
+            let (x, y) = (a.qkv_bias.as_ref().unwrap(), b.qkv_bias.as_ref().unwrap());
+            for (p, r) in [(&x.q, &y.q), (&x.k, &y.k), (&x.v, &y.v)] {
+                assert_eq!(p.data().iter().map(|v| v.to_bits()).collect::<Vec<_>>(), r.data().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    // FR-60, FR-61, FR-11: the real Qwen2.5 file binds against its own configuration, in both formats.
+    #[test]
+    fn the_real_qwen_model_binds() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/qwen2.5-0.5b-instruct");
+        assert!(dir.exists(), "{}: missing; run `cd oracle && uv run python download.py qwen2.5-0.5b-instruct`", dir.display());
+        let config = Config::load(&dir).unwrap();
+        let file = SafeTensors::open(&dir.join("model.safetensors")).unwrap();
+        let w = Weights::bind(&file, &config).unwrap();
+        assert_eq!(w.layers.len(), 24);
+        assert_eq!(w.embed_tokens.shape(), &[151_936, 896]);
+        assert_eq!(w.layers[0].q_proj.shape(), &[896, 896]);
+        assert_eq!(w.layers[23].k_proj.shape(), &[128, 896]);
+        let b = w.layers[5].qkv_bias.as_ref().unwrap();
+        assert_eq!((b.q.shape(), b.k.shape(), b.v.shape()), (&[896][..], &[128][..], &[128][..]));
+        assert!(b.q.data().iter().all(|x| x.is_finite()) && b.q.data().iter().any(|&x| x != 0.0));
     }
 }

@@ -17,7 +17,7 @@ use crate::pool::{Job, Pool};
 #[cfg(feature = "bench-kernels")]
 use crate::ops::matmul_pooled;
 use crate::ops::{
-    add_assign, add_assign_pooled, matmul_blocked_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
+    add_assign, add_assign_pooled, add_bias, add_bias_rows_pooled, matmul_blocked_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
     rms_norm_rows_pooled, rope, rope_rows_pooled, silu, silu_pooled, softmax,
 };
 use crate::qops::{q_matmul_pooled, q_matvec_pooled};
@@ -126,6 +126,13 @@ pub(crate) fn step<M: Matrix>(
         layer.q_proj.matvec(pool, &h, &mut q);
         layer.k_proj.matvec(pool, &h, &mut k);
         layer.v_proj.matvec(pool, &h, &mut v);
+        // The Qwen2 family's bias, one more addition after each rounded product (FR-61); a few hundred
+        // elements, so on this thread.
+        if let Some(bias) = layer.qkv_bias.as_ref().filter(|_| !fault.is_some_and(Fault::drops_bias)) {
+            add_bias(&mut q, bias.q.data());
+            add_bias(&mut k, bias.k.data());
+            add_bias(&mut v, bias.v.data());
+        }
         if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
             fault::rope_interleaved(f, &mut q, position, heads, head_dim, theta);
             fault::rope_interleaved(f, &mut k, position, kv_heads, head_dim, theta);
@@ -256,6 +263,12 @@ pub(crate) fn prefill<M: Matrix>(
         layer.q_proj.matmul(pool, blocked, &h, n, &mut q);
         layer.k_proj.matmul(pool, blocked, &h, n, &mut k);
         layer.v_proj.matmul(pool, blocked, &h, n, &mut v);
+        // The bias: rows of `[n, out]`, divided by row on the pool above the hand-over (FR-61, FR-49).
+        if let Some(bias) = layer.qkv_bias.as_ref().filter(|_| !fault.is_some_and(Fault::drops_bias)) {
+            add_bias_rows_pooled(pool, &mut q, bias.q.data());
+            add_bias_rows_pooled(pool, &mut k, bias.k.data());
+            add_bias_rows_pooled(pool, &mut v, bias.v.data());
+        }
         // RoPE divides by row through the pool (FR-49); the fault that interleaves it, a
         // negative control, rotates row by row on this thread. The append stays on this thread.
         if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
@@ -601,6 +614,7 @@ mod tests {
             context_length,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            family: crate::config::Family::Llama,
             eos_token_id: 0,
         }
     }
@@ -613,6 +627,7 @@ mod tests {
         };
         let layers = (0..2)
             .map(|_| LayerWeights {
+                qkv_bias: None,
                 attn_norm: norm(4, next()),
                 q_proj: matrix(4, 4, next()),
                 k_proj: matrix(2, 4, next()),
@@ -888,6 +903,7 @@ mod tests {
         };
         let layers = (0..2)
             .map(|_| LayerWeights {
+                qkv_bias: None,
                 attn_norm: norm(8, next()),
                 q_proj: matrix(8, 8, next()),
                 k_proj: matrix(4, 8, next()),
@@ -1182,5 +1198,109 @@ mod tests {
                 }
             }
         }
+    }
+
+    // --- the Qwen2 family's bias (FR-61) ---
+
+    use crate::model::ModelWeights;
+    use crate::weights::QkvBias;
+
+    fn bias(len: usize, seed: usize) -> Tensor {
+        Tensor::new(vec![len], (0..len).map(|j| ((j * 2 + seed) % 5) as f32 / 5.0 - 0.4).collect()).unwrap()
+    }
+
+    /// The tiny model of the reference above with the Qwen2 family's bias: row `j` of layer `i`'s query,
+    /// key and value bias is ((2j + seed) mod 5) / 5 - 0.4 with seeds 3i + 1, 3i + 2 and 3i + 3.
+    fn tiny_biased_model(context_length: usize) -> Model {
+        let mut model = tiny_model(context_length);
+        let ModelWeights::F32(weights) = &mut model.weights else { unreachable!("from_parts holds f32 weights") };
+        for (i, layer) in weights.layers.iter_mut().enumerate() {
+            layer.qkv_bias = Some(QkvBias { q: bias(4, 3 * i + 1), k: bias(2, 3 * i + 2), v: bias(2, 3 * i + 3) });
+        }
+        model.config = Config { family: crate::config::Family::Qwen2, ..model.config.clone() };
+        model
+    }
+
+    /// The tokens 2, 0, 3 through `tiny_biased_model` in float64 (numpy, an implementation of Spec §7
+    /// that shares no code with this one; it gives the unbiased model's numbers above when the bias is
+    /// left out): logits, each layer's output and the final-norm output at each position.
+    #[allow(clippy::type_complexity)]
+    const BIASED: [([f32; 4], [[f32; 4]; 2], [f32; 4]); 3] = [
+        ([-0.347388246, 0.484936381, 1.699895392, -0.576943472],
+         [[-0.216320193, -1.786277253, 0.618268246, 0.303394184], [0.518487665, -1.905337255, -0.25824552, 0.631654868]],
+         [0.620430831, -2.735949315, -0.247216654, 0.75584856]),
+        ([0.743783384, -0.540323711, 1.242565173, 0.328272154],
+         [[-0.222119545, -0.299218957, -0.430771721, 0.17704442], [-0.258750596, -0.44385414, -0.483415032, 0.290484917]],
+         [-0.847878805, -1.74531548, -1.267250751, 0.951866423]),
+        ([0.178912636, -0.527587163, 1.426363757, 0.147242016],
+         [[0.191770334, -0.188855641, -0.552836414, 0.610707942], [0.06738036, -0.432022026, -0.45584272, 0.730107306]],
+         [0.174481148, -1.342462981, -0.944322185, 1.89060968]),
+    ];
+
+    // FR-1, FR-61, Spec §7: the one-token pass of the biased model equals the independent reference at
+    // three positions: its logits, both layers' outputs and the final-norm output.
+    #[test]
+    fn a_biased_tiny_model_matches_an_independent_reference() {
+        let model = tiny_biased_model(8);
+        let mut session = model.session(true);
+        for (token, (logits, layers, final_norm)) in [2u32, 0, 3].into_iter().zip(BIASED) {
+            let got = session.step(token).unwrap();
+            close(&got, &logits, 1e-5);
+            let capture = session.capture().unwrap();
+            close(&capture.layers[0], &layers[0], 1e-5);
+            close(&capture.layers[1], &layers[1], 1e-5);
+            close(&capture.final_norm, &final_norm, 1e-5);
+        }
+    }
+
+    // FR-40, FR-41, FR-61: the batched pass of the biased model equals the same reference, and the
+    // one-token pass, at every position (within 1e-5).
+    #[test]
+    fn a_biased_prefill_matches_the_reference_and_the_one_token_pass() {
+        let model = tiny_biased_model(8);
+        let tokens = [2u32, 0, 3];
+        let mut session = model.session(true);
+        let got = session.prefill(&tokens, Logits::All).unwrap();
+        for (t, (logits, _, _)) in BIASED.iter().enumerate() {
+            close(&got[t * 4..(t + 1) * 4], logits, 1e-5);
+        }
+        let (_, want, _) = by_steps(&model, &tokens);
+        for (t, w) in want.iter().enumerate() {
+            close(&got[t * 4..(t + 1) * 4], w, 1e-5);
+        }
+    }
+
+    // FR-61: the bias changes the output (the reference differs from the unbiased model's), and a
+    // model without a bias is computed exactly as before (FR-66).
+    #[test]
+    fn the_bias_matters_and_a_biasless_model_is_unchanged() {
+        let plain = tiny_model(8).session(false).prefill(&[2, 0, 3], Logits::All).unwrap();
+        let biased = tiny_biased_model(8).session(false).prefill(&[2, 0, 3], Logits::All).unwrap();
+        assert!(plain.iter().zip(&biased).any(|(a, b)| (a - b).abs() > 0.05));
+        let again = tiny_model(8).session(false).prefill(&[2, 0, 3], Logits::All).unwrap();
+        assert_eq!(plain.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), again.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    }
+
+    // HC-4, FR-61, Spec §17: the dropped-bias fault leaves every bias out, in the one-token pass and in
+    // the batched one, and does nothing to a model that has none.
+    #[cfg(feature = "negative-controls")]
+    #[test]
+    fn the_dropped_bias_fault_acts_only_where_there_is_a_bias() {
+        use crate::Fault;
+        let tokens = [2u32, 0, 3, 1];
+        let honest = tiny_biased_model(8).session(false).prefill(&tokens, Logits::All).unwrap();
+        let mut faulted = tiny_biased_model(8);
+        faulted.inject_fault(Fault::DroppedBias);
+        let got = faulted.session(false).prefill(&tokens, Logits::All).unwrap();
+        assert!(got.iter().zip(&honest).any(|(a, b)| (a - b).abs() > 0.05), "the batched pass drops the bias");
+        let mut session = faulted.session(false);
+        let step = session.step(2).unwrap();
+        assert!(step.iter().zip(&honest[..4]).any(|(a, b)| (a - b).abs() > 0.05), "the one-token pass drops it");
+        // With the bias dropped the biased model is the biasless model's arithmetic.
+        let plain = tiny_model(8).session(false).prefill(&tokens, Logits::All).unwrap();
+        assert_eq!(got, plain);
+        let mut llama = tiny_model(8);
+        llama.inject_fault(Fault::DroppedBias);
+        assert_eq!(llama.session(false).prefill(&tokens, Logits::All).unwrap(), plain, "no bias, nothing to drop");
     }
 }

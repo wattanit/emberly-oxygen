@@ -8,28 +8,30 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, 4-bit weights, 
 
 ## 40.1
 
-- [ ] See the plan's task 40.1.
+- [x] See the plan's task 40.1.
 
 ## 40.2
 
-- [ ] See the plan's task 40.2.
+- [x] See the plan's task 40.2.
 
 ## 40.3
 
-- [ ] See the plan's task 40.3.
+- [x] See the plan's task 40.3.
 
 ## 40.4
 
-- [ ] See the plan's task 40.4.
+- [x] See the plan's task 40.4.
 
 ## 40.5
 
-- [ ] See the plan's task 40.5.
+- [x] See the plan's task 40.5.
 
 ## 40.6
 
-- [ ] See the plan's task 40.6.
+- [x] See the plan's task 40.6.
 
 ## 40.7
 
-- [ ] See the plan's task 40.7.
+- [x] See the plan's task 40.7.
+
+Notes: Qwen int8 `utf8-split` top-1 is a named exception pending the owner's S-12 ruling (plan §9, §10); `chat.json` of the Qwen fixtures is parked until Phase 41.

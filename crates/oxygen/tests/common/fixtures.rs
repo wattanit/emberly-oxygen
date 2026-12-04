@@ -212,6 +212,13 @@ pub fn require_model_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// SmolLM2's folders come first, in every list below: the tests that check "the" model (thread counts,
+/// negative controls, the first prompt) were written when it was the only one and check it, and a
+/// folder that sorts before it by name (Qwen2.5's) must not take its place. The others follow in name order.
+fn first_family_first(dirs: &mut [PathBuf]) {
+    dirs.sort_by_key(|d| (!d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("smollm2-135m")), d.clone()));
+}
+
 /// Finds every `<root>/*/manifest.json`, so a new model's folder needs no code
 /// change (Requirements §2.2).
 pub fn discover(fixtures_root: &Path) -> Result<Vec<Fixtures>, String> {
@@ -229,7 +236,7 @@ pub fn discover(fixtures_root: &Path) -> Result<Vec<Fixtures>, String> {
     if dirs.is_empty() {
         return Err(missing());
     }
-    dirs.sort();
+    first_family_first(&mut dirs);
     dirs.into_iter()
         .map(|dir| {
             let path = dir.join("manifest.json");
@@ -262,7 +269,7 @@ pub fn discover_chat(fixtures_root: &Path) -> Result<Vec<ChatFixtures>, String> 
             fixtures_root.display()
         ));
     }
-    dirs.sort();
+    first_family_first(&mut dirs);
     dirs.into_iter()
         .map(|dir| {
             let path = dir.join("chat.json");

@@ -349,6 +349,7 @@ mod tests {
             context_length,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
+            family: crate::config::Family::Llama,
             eos_token_id: EOS,
         }
     }
@@ -370,6 +371,7 @@ mod tests {
     /// Every weight zero: every logit is zero at every step.
     fn zero_model(context_length: usize) -> Model {
         let layer = LayerWeights {
+            qkv_bias: None,
             attn_norm: ones(VOCAB),
             q_proj: zeros(2, VOCAB),
             k_proj: zeros(2, VOCAB),
@@ -397,6 +399,7 @@ mod tests {
             down[to as usize * VOCAB + from as usize] = 1.0;
         }
         let layer = LayerWeights {
+            qkv_bias: None,
             attn_norm: ones(VOCAB),
             q_proj: zeros(2, VOCAB),
             k_proj: zeros(2, VOCAB),

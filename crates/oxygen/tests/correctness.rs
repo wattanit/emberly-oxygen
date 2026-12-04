@@ -62,7 +62,8 @@ fn chat_harness() {
 fn parallel_table_equals_sequential_table() {
     let short = |p: &Prompt| ["english-short", "utf8-split-emoji", "english-medium"].contains(&p.id.as_str());
     let (sequential, sequential_sampling) = check_all(short, false);
-    assert_eq!(sequential.len(), 3 * Check::ALL.len(), "three prompts, every check");
+    let models = discover(&workspace_root().join("fixtures")).unwrap_or_else(|e| panic!("{e}")).len();
+    assert_eq!(sequential.len(), models * 3 * Check::ALL.len(), "three prompts per model, every check");
     let (parallel, parallel_sampling) = check_all(short, true);
     assert_eq!(
         render_with_sampling(&parallel, &parallel_sampling).text,
