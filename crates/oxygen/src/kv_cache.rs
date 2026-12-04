@@ -69,8 +69,6 @@ impl KvCache {
     }
 
     /// Drops every layer's positions from `len` on (FR-74, Spec §3).
-    // Used by speculation from Phase 46; the tests use it now.
-    #[allow(dead_code)]
     pub fn truncate(&mut self, len: usize) {
         assert!(len <= self.len(), "truncate cannot grow the cache: {len} positions asked, {} held", self.len());
         let values = len * self.width;

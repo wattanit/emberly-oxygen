@@ -201,6 +201,11 @@ impl Model {
         Model { config, weights: ModelWeights::F32(weights), fault: None, pool: Pool::new(1).expect("one thread"), blocked: true }
     }
 
+    /// Whether the injected fault is `NoRollback` (speculation only).
+    pub(crate) fn skips_rollback(&self) -> bool {
+        self.fault.is_some_and(|f| f.skips_rollback())
+    }
+
     /// Makes the forward pass deliberately wrong in one known way, so a test can
     /// check that the harness notices (Spec §17). Only exists with the
     /// `negative-controls` feature, which a normal build never enables.
@@ -280,6 +285,22 @@ impl Session<'_> {
             ModelWeights::F32(w) => forward::verify(config, w, pool, &mut self.cache, tokens, fault),
             ModelWeights::Int8(w) => forward::verify(config, w, pool, &mut self.cache, tokens, fault),
         }
+    }
+
+    /// A read-only view of the cache, for the tests of speculation.
+    #[doc(hidden)]
+    pub fn cache_view(&self) -> crate::speculate::CacheView<'_> {
+        crate::speculate::CacheView::new(self)
+    }
+
+    /// How many positions the session's cache holds.
+    pub(crate) fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Drops the cache's positions from `len` on: the rollback of a rejected proposal (FR-74).
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.cache.truncate(len);
     }
 
     /// Capture of the last step; `None` when capture is off.

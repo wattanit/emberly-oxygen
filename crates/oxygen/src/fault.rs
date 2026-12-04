@@ -51,6 +51,10 @@ pub enum Fault {
     /// counted its start from the wrong place would (FR-72, Spec §17). Acts only in `verify`: the
     /// prompt pass, the one-token step and generation without speculation are unchanged.
     VerifyPositionOffset,
+    /// The target's cache is not truncated after a round: the positions of rejected proposals stay
+    /// and are read by the next round, as a speculation that forgot its rollback would (FR-74,
+    /// Spec §17). Acts only in speculation.
+    NoRollback,
 }
 
 /// Uninhabited: there is no way to build one.
@@ -87,6 +91,10 @@ impl Fault {
     pub(crate) fn offsets_verify_position(self) -> bool {
         self == Fault::VerifyPositionOffset
     }
+
+    pub(crate) fn skips_rollback(self) -> bool {
+        self == Fault::NoRollback
+    }
 }
 
 #[cfg(not(feature = "negative-controls"))]
@@ -116,6 +124,10 @@ impl Fault {
     }
 
     pub(crate) fn offsets_verify_position(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn skips_rollback(self) -> bool {
         match self {}
     }
 }

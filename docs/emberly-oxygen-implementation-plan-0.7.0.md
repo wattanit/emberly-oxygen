@@ -164,6 +164,40 @@ Filled in as the phases land. Scratchpads are outside the repository; machine: A
   What it says: the pass is cheap for 2 or 3 rows (1.2 to 1.8 steps) and then grows with the rows, because the unblocked product does the arithmetic of every row (it saves weight reads, not multiply-adds), so past a few rows it is limited by arithmetic: 5 rows cost 1.7 to 3.1 steps and 9 rows 2.5 to 5.3, and the 1.7B pays the most. The drafter's step costs 6.3 ms (f32) against the 360M's 14.0 and the 1.7B's 41.3, i.e. 45% and 15% of a target step (the estimate of Specification §3, 37% and 8% by file size, was low: the 135M's step is not proportional to its bytes). A round with `k` proposals costs `k` drafter steps plus a pass of `k + 1` rows, so, in target steps: for the 360M in f32, `k` = 2 costs about 0.9 + 1.4 = 2.3 steps for at most 3 tokens, `k` = 4 about 1.8 + 1.7 = 3.5 steps for at most 5; for the 1.7B in f32, `k` = 2 about 0.3 + 1.8 = 2.1 steps for at most 3 tokens, `k` = 4 about 0.6 + 2.6 = 3.2 steps for at most 5. A round pays only if it commits more tokens than it costs steps, which for the 360M needs an acceptance of about 0.6 to 0.85 per token and for the 1.7B about 0.5 to 0.8. **This is an arithmetic estimate from the measured costs and an assumed acceptance; the release measures the acceptance (Phase 46 records it) and the speed (Phase 49).** It says the 135M-and-360M pair is the likelier negative result and the 1.7B the likelier modest gain, and that small `k` (2 to 4) is where either can pay. Reported to the lead and the owner here, as the plan asks (45.6); nothing is decided.
 - **Task 45.7.** The thread-count equality of `verify` is in the library tests (1, 2, 3, 7, 16 threads, both formats, exactly 0) and the integration test (1 and the default). The guard of 44.1 is identical to 0.6.0's in `f32` and `int8` at 1 and 12 threads (the guard program was rebuilt against the new code). `cargo test --no-fail-fast`: **623 passed, 0 failed, 2 ignored** (610 before; 13 new: 5 truncate, 6 library verify tests and 2 integration tests; whole summary read, no warning).
 
+**Phase 46 (greedy chain speculation, 2026-12-04).**
+
+- **Task 46.1.** Tests first, against stubs that panic (`check_pair`, the round): 6 of 6 library tests failed (identity at every `k` from 1 to 8 with a drafter that agrees on every proposal, none and every other, over the byte-vocabulary bigram model; the statistics; the end-of-sequence token inside an accepted prefix; the maximum; the rejected requests; both caches at every round boundary on models with real attention, in both formats at 1 and 3 threads). The pair-check and speculation integration tests were written with the code and not run against stubs.
+- **Tasks 46.2 and 46.3.** `speculate.rs`: `check_pair(target_dir, drafter_dir)` reads `config.json` and `tokenizer.json` of each (equal vocabulary size and end-of-sequence ID, tokenizer files equal as parsed JSON, so formatting is not a difference) and loads no weights; `generate_speculative` checks the request before any computation (pair, draft length 1 to 16, both contexts, the one that is hit named) and runs the round of Specification §8. At the start of a round the target's cache holds `n - 1` positions and the drafter's at most `n - 1`; the drafter catches up by steps, proposes `k_r = min(k, remaining - 1)` tokens, the target verifies the pending token and the proposals in one pass, `a` proposals are accepted and the target's own token is committed after them; both caches are then truncated to `n + a` (the drafter's to its own length if shorter). The drafter's prompt pass is counted in the time to first token. Sampling other than greedy is rejected until Phase 47. `SpeculationStats` has rounds, proposed, accepted, target passes and tokens committed after the first; `SpeculativeGeneration` carries the ids, the usual `Stats`, the seed and these, and is a new struct and not an extension of `Generation` (a deviation from the wording of Specification §8, recorded in §9).
+- **Task 46.4, S-14.** `tests/speculation.rs` on the 135M-Instruct and 360M-Instruct pair over all 12 prompts of the 360M's fixtures: the target alone's greedy ids (32 and 128 tokens, 32 only at 1 thread) against speculation at `k` of 1, 4 and 8, in `f32` and `int8`, at the default thread count and at 1; ids and stop position equal, and at every round boundary the target's cache equal bit for bit to the target alone's first `n - 1` positions and the drafter's equal to a prefix of the drafter alone's (a `#[doc(hidden)]` read-only cache view and `speculate_observed` serve the test). **All equal, in every case.** The 1.7B subset (one prompt of each category, `k` 4, `f32`, 32 tokens, the 135M-Instruct drafting) is equal too. The group takes 1660 s.
+- **Task 46.5.** `Fault::NoRollback` (the target's cache is not truncated): S-14 fails on the tiny models in the library and on the real pair (`english-medium`, `k` 4), after the clean pair is shown to pass.
+- **Measured by the way (acceptance of proposals / committed tokens per target pass, 128 tokens summed over a category's prompts, default threads, the 360M):**
+
+| format | category | k=1 | k=4 | k=8 |
+| --- | --- | --- | --- | --- |
+| f32 | code | 0.849 / 1.841 | 0.679 / 3.663 | 0.501 / 4.948 |
+| f32 | english | 0.800 / 1.789 | 0.558 / 3.175 | 0.425 / 4.233 |
+| f32 | long | 0.801 / 1.797 | 0.630 / 3.495 | 0.448 / 4.430 |
+| f32 | thai | 0.902 / 1.896 | 0.773 / 4.032 | 0.677 / 6.350 |
+| f32 | utf8-split | 0.902 / 1.896 | 0.773 / 4.032 | 0.626 / 5.907 |
+| int8 | code | 0.832 / 1.832 | 0.639 / 3.528 | 0.456 / 4.536 |
+| int8 | english | 0.800 / 1.789 | 0.558 / 3.175 | 0.425 / 4.233 |
+| int8 | long | 0.788 / 1.780 | 0.551 / 3.175 | 0.400 / 4.053 |
+| int8 | thai | 0.909 / 1.896 | 0.790 / 4.097 | 0.688 / 6.350 |
+| int8 | utf8-split | 0.888 / 1.881 | 0.754 / 3.969 | 0.570 / 5.522 |
+
+  The 1.7B subset (`f32`, `k` 4, 32 tokens, one prompt a category, so thin):
+
+| category | acceptance | tokens per pass |
+| --- | --- | --- |
+| english | 0.242 | 1.938 |
+| thai | 0.375 | 2.385 |
+| code | 0.667 | 3.444 |
+| utf8-split | 0.360 | 2.385 |
+| long | 0.452 | 2.583 |
+
+  Read against the costs of §8 Phase 45: for the 360M in f32 a round at `k` 4 costs about 3.5 target steps and commits 3.2 to 4.0 tokens on average (acceptance 0.56 to 0.77), so the pair is near break-even, ahead on Thai and UTF-8 text and behind on English and long prose; at `k` 1 it costs about 1.45 steps for 1.8 to 1.9 tokens, which is the likelier gain. For the 1.7B at `k` 4 a round costs about 3.2 steps and commits 1.9 to 3.4 tokens, so it is behind except on code: acceptance is lower (0.24 to 0.67) because the 135M agrees with the 1.7B less than with the 360M. These are estimates from per-pass counts and the Phase 45 costs; Phase 49 measures the speed. The `int8` figures differ from `f32` by at most a few hundredths.
+- **Task 46.6.** The guard of 44.1 is identical to 0.6.0's in `f32` and `int8` at 1 and 12 threads. `cargo test --no-fail-fast`: **638 passed, 0 failed, 2 ignored** (623 before; 15 new: 7 library tests of speculation, 5 pair-check tests and 3 speculation integration tests; whole summary read, no warning). The guard's build caught one slip on the way: a helper inserted between `inject_fault` and its `negative-controls` attribute made the fault code compile in a normal build; moved, and a normal build is clean.
+
 ## 9. Upstream feedback
 
 Recorded here for the upstream owner; Requirements 0.17 and Specification 0.14 are drafts written with this plan and carry these in their "Feedback absorbed in 0.17" and "in 0.14" sections. This section is a permanent record; rows from the work's phases are added below as they are found.
@@ -175,6 +209,7 @@ Recorded here for the upstream owner; Requirements 0.17 and Specification 0.14 a
 | Drafting (Specification §3, FR-83) | By weight size the 135M drafter costs about 37% of a 360M step: the pair that carries correctness is the likelier negative result. | Stated in Specification §3 and this plan's opening; the release note reports whichever result is measured. |
 | Task 44.6 (Specification §11, Requirements FR-82) | The harness's int8 group judges every fixture folder it discovers by S-12, so the 360M is judged, not reported: it passes (utf8-split's top-1 share is 95.0%, at the floor), but a miss would fail the run, which the owner's answer (report only) says it should not. | Specification §11: say that the 360M's int8 group is reported and that a miss is named as an exception like Qwen2.5's until the owner rules. Nothing to do while it passes. |
 | Task 45.6 (Specification §3, §7) | §3 estimates the drafter's step at about 37% (the 360M) and 8% (the 1.7B) of a target step from file sizes; measured, a 135M step is 45% and 15% (6.3 ms against 14.0 and 41.3, f32). §7 expects the unblocked product's loss to "matter little at 2 to 17 rows"; measured, the pass costs 1.2 to 1.8 steps at 2 or 3 rows, 1.7 to 3.1 at 5 and 2.5 to 5.3 at 9, because the unblocked product saves weight reads and not arithmetic. | Specification §3 and §7: state the measured figures in place of the estimates (plan §8, Phase 45). No requirement changes: FR-72 promises exactness, not speed. |
+| Task 46.3 (Specification §8) | §8 describes the result as `Generation` extended with the speculation statistics; implemented as a separate `SpeculativeGeneration` (ids, `Stats`, seed, `SpeculationStats`) so that `Generation`, which `generate`, chat and the benchmark construct, is unchanged (FR-79). | Specification §8: name `SpeculativeGeneration`. No requirement changes. |
 
 ## 10. Open Questions
 

@@ -297,7 +297,7 @@ fn rate(r: f64) -> tracing::field::DisplayValue<String> {
 
 /// The ID of the highest logit; on an exact tie the lowest ID wins, as the
 /// reference's argmax does (FR-16).
-fn argmax(logits: &[f32]) -> u32 {
+pub(crate) fn argmax(logits: &[f32]) -> u32 {
     let mut best = 0;
     for (id, &x) in logits.iter().enumerate() {
         if x > logits[best] {

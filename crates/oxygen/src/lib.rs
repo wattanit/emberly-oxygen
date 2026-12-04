@@ -19,9 +19,12 @@ mod quant;
 mod rng;
 mod sampling;
 mod safetensors;
+mod speculate;
 mod tensor;
 #[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod test_models;
 mod tokenizer;
 mod weights;
 
@@ -33,6 +36,9 @@ pub use fault::Fault;
 pub use generate::{generate, generate_with, Generation, Stats};
 pub use model::{Capture, Logits, Model, Session, WeightFormat};
 pub use sampling::{distribution, Sampling};
+pub use speculate::{check_pair, generate_speculative, SpeculationStats, SpeculativeGeneration, MAX_DRAFT_LENGTH};
+#[doc(hidden)]
+pub use speculate::{speculate_observed, CacheView};
 #[cfg(feature = "negative-controls")]
 pub use sampling::distribution_with_fault;
 pub use quant::{QTensor, QUANT_BLOCK};
