@@ -60,3 +60,79 @@ fn s16_smoke_a_two_turn_chat_with_a_drafter_equals_the_chat_without_one() {
         assert!(s.proposed > 0 && s.target_passes > 0, "{s:?}");
     }
 }
+
+/// The first difference between two runs of one conversation, as a sentence naming the turn and the position
+/// of the first differing token (FR-6), or `None` when every turn's ids, text and messages are equal.
+fn first_difference(a: &[Turn], b: &[Turn]) -> Option<String> {
+    if a.len() != b.len() {
+        return Some(format!("{} turns against {}", a.len(), b.len()));
+    }
+    for (turn, (x, y)) in a.iter().zip(b).enumerate() {
+        if x.0 != y.0 {
+            let at = x.0.iter().zip(&y.0).position(|(p, q)| p != q).unwrap_or(x.0.len().min(y.0.len()));
+            return Some(format!("turn {}: ids differ at position {at} ({} against {} tokens)", turn + 1, x.0.len(), y.0.len()));
+        }
+        if x.1 != y.1 || x.2 != y.2 {
+            return Some(format!("turn {}: equal ids but another text or messages", turn + 1));
+        }
+    }
+    None
+}
+
+// S-16, FR-85, FR-86 on the stored conversations of the 360M (FR-39, FR-82), the slow group, run once before
+// the release by `cargo test --release --test chat_speculation -- --ignored` (Spec §11): the user messages
+// of each of the four conversations, greedy at `k` of 1 and 4, in both weight modes, at 1 thread and the
+// default, each equal to the same conversation in a chat without a drafter; and a seeded run of each at `k`
+// of 4, twice, in both weight modes, at 1 thread and the default: equal to itself and across thread counts.
+#[test]
+#[ignore = "slow: real pair"]
+fn s16_stored_conversations_equal_the_chat_without_a_drafter_and_replay() {
+    let (target_dir, drafter_dir) = dirs();
+    check_pair(&target_dir, &drafter_dir).unwrap();
+    let tokenizer = Tokenizer::load(&target_dir).unwrap();
+    let ids = ["no-system", "with-system", "multi-turn", "thai"];
+    let conversations: Vec<_> = ids.iter().map(|id| (*id, stored(id))).collect();
+    let default_threads = Model::load_with_default_threads(&target_dir, WeightFormat::F32).unwrap().threads();
+    let sampling = Sampling { temperature: 0.7, top_k: 0, top_p: 0.9, repetition_penalty: 1.0, seed: Some(13) };
+    let greedy = Sampling::default();
+    let mut failures = Vec::new();
+    let mut turns = 0;
+    for (format, name) in [(WeightFormat::F32, "f32"), (WeightFormat::Int8, "int8")] {
+        let mut seeded_by_threads: Vec<Vec<Vec<Turn>>> = Vec::new();
+        for threads in [1, default_threads] {
+            let target = Model::load_with_format(&target_dir, threads, format).unwrap();
+            let drafter = Model::load_with_format(&drafter_dir, threads, format).unwrap();
+            let mut seeded_here = Vec::new();
+            for (id, (system, users)) in &conversations {
+                let mut plain = Chat::new(&target, &tokenizer, system.clone(), &greedy, 48).unwrap();
+                let alone = converse(&mut plain, users);
+                for k in [1, 4] {
+                    let mut spec = Chat::with_drafter(&target, &drafter, &tokenizer, system.clone(), &greedy, 48, k).unwrap();
+                    let got = converse(&mut spec, users);
+                    turns += got.len();
+                    if let Some(d) = first_difference(&alone, &got) {
+                        failures.push(format!("greedy {id} {name} threads={threads} k={k}: {d}"));
+                    }
+                }
+                let run = || {
+                    let mut c = Chat::with_drafter(&target, &drafter, &tokenizer, system.clone(), &sampling, 48, 4).unwrap();
+                    converse(&mut c, users)
+                };
+                let (first, second) = (run(), run());
+                turns += first.len() + second.len();
+                if let Some(d) = first_difference(&first, &second) {
+                    failures.push(format!("seeded {id} {name} threads={threads}: replay: {d}"));
+                }
+                seeded_here.push(first);
+            }
+            seeded_by_threads.push(seeded_here);
+        }
+        for (c, (a, b)) in seeded_by_threads[0].iter().zip(&seeded_by_threads[1]).enumerate() {
+            if let Some(d) = first_difference(a, b) {
+                failures.push(format!("seeded {} {name}: 1 thread against {default_threads}: {d}", ids[c]));
+            }
+        }
+    }
+    println!("{turns} speculative turns checked");
+    assert!(failures.is_empty(), "S-16 failed:\n{}", failures.join("\n"));
+}
