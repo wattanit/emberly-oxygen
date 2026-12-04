@@ -4,7 +4,7 @@ Dec 4, 2026 · @Wattanit
 
 **Target release:** 0.7.1\
 **Owner:** Wattanit\
-**Built against:** Emberly Oxygen — Requirements 0.19 (upstream; draft, opened on 0.18), Emberly Oxygen — Technical Specification 0.16 (upstream; draft, opened on 0.15). The pins are updated, and the statuses are the owner's to set, before the first line of code.
+**Built against:** Emberly Oxygen — Requirements 0.19 (upstream; approved on 2026-12-04; opened on 0.18), Emberly Oxygen — Technical Specification 0.16 (upstream; approved on 2026-12-04; opened on 0.15).
 
 This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M39 to M41 into three phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
 
@@ -18,7 +18,7 @@ Phases are numbered on from 0.7.0's (Phases 44 to 49), so their to-do files in `
 
 All of 0.7.0's rules hold. The ones this release leans on, and what it adds:
 
-- **The documents are approved before code.** Requirements 0.19 and Specification 0.16 are drafts; no code is written until the owner sets their statuses and says to start. What the phases find goes to §9 and is absorbed by the version bump at task 52.5.
+- **The documents are approved before code.** Requirements 0.19 and Specification 0.16 were approved (commit `afa7e22`) before the first line of code, and are not edited in place: what the phases find goes to §6 (and §8) and is absorbed by the version bump at task 52.5.
 - **Phase order is fixed.** Phase 51 does not start until Phase 50's exit check passes, and 52 not until 51's. The library's chat path (50) is what the command (51) calls.
 - **Nothing that exists changes output.** Every existing test passes unchanged except `fr80_chat_takes_neither_option` (which FR-84 reverses and task 51.1 replaces), and the 0.7.0 guard listing (task 50.1) is equal, in both weight modes, for both families, at 1 and the default thread count, after each phase. It includes every chat turn greedy and seeded, the ids of the seeded generations, the key-value cache and the seeded speculative generate runs. No line of `generate_speculative`, `speculate_core`, `verify`, `prefill`, `step` or the non-speculative `Chat` path changes (Specification §8); a difference is a defect, not a finding (FR-79).
 - **One idea only.** No new kernel, no `unsafe`, no tree or mask, no cache reuse across turns, no new `Fault`, no sampling control, no new family, no benchmark change (Requirements §2.2, §2.3, FR-88).
@@ -81,6 +81,14 @@ All of 0.7.0's rules hold. The ones this release leans on, and what it adds:
 ## 5. Measurements and decisions
 
 Filled in as the phases land. Scratchpads are outside the repository; machine: Apple M4 Max, macOS, release builds. No benchmark is run (FR-88): this section records the guard, the gate summaries, the slow test's turns and time, and the number of tests.
+
+**Phase 50 (the guard and the chat path, 2026-12-04).**
+
+- **Task 50.1.** The guard program of plan 0.7.0 (`/tmp/oxy-guard-06`) was copied to `/tmp/oxy-guard-071` and extended: the chat turns now run on both families (SmolLM2-135M-Instruct and Qwen2.5-0.5B-Instruct, greedy and seeded, three turns, with the digest of each turn's prompt logits and every reply's ids), and two speculative generate runs (greedy and seeded, the 360M target and the 135M drafter, `k` of 4) were added; the 12 prompts' last and all-position logits with the capture digest, and the seeded generations, are as before. It was built on the unchanged 0.7.0 code (branch cut from `a5d208f`, tree clean of code changes) and run in `f32` and `int8` at 1 and 12 threads: 62 lines each, read twice (`ref070a`, `ref070b`) and byte-identical in all four configurations. The key-value cache's digest is not in the listing (the cache is not public outside the test hook); the capture digest and the logits stand for it, and the cache equality is S-14's and S-16's tests.
+- **Tasks 50.2 to 50.5, order.** The tests were written after `Chat::with_drafter` and not before: the plan's tests-first rule was not kept for this unit. What stands in its place is a mutation check, each of which fails the tests and was reverted: a generator rebuilt each turn (the draw-order and the reseed-control tests fail), the drafter's limit not checked (the limit test fails), the reply not stored as streamed (the greedy-equality tests and the draw-order test fail). All ten tests then pass on the code as committed.
+- **The tests.** Ten unit tests in `chat.rs` (`speculation_tests`: greedy equality on byte-bigram models with drafters that agree on every proposal, on none and on every other, at `k` of 1, 4 and 8 and a maximum of 3 and 40, with an end-of-turn inside an accepted prefix, and on the formula models with real attention and caches in both weight modes at 1 and 7 threads; the seeded replay at 1 and 7 threads; the draw order against a reference that carries one generator through `speculate_ids`, with the first turn equal to `generate_speculative` with the seed; the reseed control; `NoRollback` through the chat; the limit of each model with the texts equal to `generate_speculative`'s; a maximum of 0; the construction's checks; the statistics) and one real-pair smoke in `tests/chat_speculation.rs` (the 360M with the 135M, the first two user messages of the stored `multi-turn` conversation, greedy, `k` of 4, `f32`, 1 thread and the default: equal to the chat without a drafter). `test_models.rs` gained `small_chat_tokenizer` (40 bytes, for the formula models' vocabulary of 40); `scripts/fast-tier.sh` gained `--test chat_speculation`.
+- **One visibility change.** `check_configs` in `speculate.rs` is `pub(crate)` so that `Chat::with_drafter` makes the same check as `generate_speculative`; no line of the round, the verify pass, `prefill`, `step` or `generate_speculative` changed.
+- **Task 50.8.** The guard rebuilt on the phase's code and run in the four configurations: byte-identical to `ref070a`. `scripts/fast-tier.sh`: 656 passed, 0 failed, 6 ignored in 229 s (the tier ran with the command-line changes of Phase 51 set aside, so it judges the phase as committed).
 
 ## 6. Upstream feedback
 
