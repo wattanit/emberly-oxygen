@@ -8,9 +8,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use emberly_oxygen::{generate_with, Chat, Error, Family, Model, Sampling, Stats, Tokenizer, WeightFormat};
+use emberly_oxygen::{
+    check_pair, generate_speculative, generate_with, Chat, Error, Family, Model, Sampling, SpeculationStats, Stats, Tokenizer,
+    WeightFormat, MAX_DRAFT_LENGTH,
+};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
+
+/// The draft length when `--draft-model` is given without `--draft-length` (FR-77; initial, tuned from
+/// the release's measurements).
+const DEFAULT_DRAFT_LENGTH: usize = 4;
 
 /// A decoder-only LLM inference engine, built from scratch.
 #[derive(Parser)]
@@ -81,10 +88,25 @@ struct GenerateArgs {
     #[arg(long, value_name = "FORMAT", default_value = "f32")]
     weights: String,
 
-    /// Print run statistics to standard error: model load time, prompt and
-    /// generated token counts, time to first token (from receiving the prompt to
-    /// choosing the first token, so the first token counts as prompt work) and
-    /// generation throughput (the tokens after the first, per second after it).
+    /// A smaller model that drafts for --model: it proposes tokens that the model checks
+    /// in one pass, so one pass can commit several. Its tokenizer, vocabulary size and
+    /// end-of-sequence token must equal the model's, or the command exits with code 1
+    /// before loading any weights. The text is the model's own: greedy output is identical
+    /// to running without it, and a seeded sampled run replays. --weights and --threads
+    /// apply to both models.
+    #[arg(long, value_name = "DIR")]
+    draft_model: Option<PathBuf>,
+
+    /// Tokens the draft model proposes per round, 1 to 16; the default is 4. Needs --draft-model.
+    #[arg(long, value_name = "K", requires = "draft_model")]
+    draft_length: Option<usize>,
+
+    /// Print run statistics to standard error: model load time (both models with
+    /// --draft-model), prompt and generated token counts, time to first token (from
+    /// receiving the prompt to choosing the first token, so the first token counts as
+    /// prompt work) and generation throughput (the tokens after the first, per second
+    /// after it). With --draft-model one more line gives the rounds, the proposals made
+    /// and accepted, the acceptance rate and the tokens committed per target pass.
     #[arg(long)]
     stats: bool,
 
@@ -187,8 +209,33 @@ fn run_generate(args: GenerateArgs) -> Result<(), String> {
         None => read_stdin()?,
     };
 
+    // Everything that can be refused from the arguments and the files is refused before any weights are
+    // read (FR-71, FR-77, FR-80): the draft length, then the pair.
+    let speculation = match &args.draft_model {
+        None => None,
+        Some(drafter) => {
+            let k = args.draft_length.unwrap_or(DEFAULT_DRAFT_LENGTH);
+            if k == 0 || k > MAX_DRAFT_LENGTH {
+                return Err(format!("invalid value {k} for --draft-length: it must be from 1 to {MAX_DRAFT_LENGTH}"));
+            }
+            parse_weights(&args.weights)?;
+            check_pair(&args.model, drafter).map_err(|e| {
+                format!(
+                    "--draft-model {} cannot draft for --model {}: {e}",
+                    drafter.display(),
+                    args.model.display()
+                )
+            })?;
+            Some((drafter.as_path(), k))
+        }
+    };
+
     let start = Instant::now();
     let model = load_model(&args.model, args.threads, &args.weights)?;
+    let drafter = match speculation {
+        Some((dir, _)) => Some(load_model(dir, args.threads, &args.weights)?),
+        None => None,
+    };
     let tokenizer = Tokenizer::load(&args.model).map_err(|e| e.to_string())?;
     let load_time = start.elapsed();
 
@@ -213,11 +260,21 @@ fn run_generate(args: GenerateArgs) -> Result<(), String> {
         sampling.seed = Some(seed);
         eprintln!("seed: {seed}");
     }
-    let generation =
-        generate_with(&model, &tokenizer, &prompt, args.max_new_tokens, &sampling, &mut write).map_err(|e| e.to_string())?;
+    let (stats, speculated) = match (&drafter, speculation) {
+        (Some(drafter), Some((dir, k))) => {
+            let g = generate_speculative(&model, drafter, &tokenizer, &prompt, args.max_new_tokens, &sampling, k, &mut write)
+                .map_err(|e| e.to_string())?;
+            (g.stats, Some((dir, k, g.speculation)))
+        }
+        _ => {
+            let g = generate_with(&model, &tokenizer, &prompt, args.max_new_tokens, &sampling, &mut write)
+                .map_err(|e| e.to_string())?;
+            (g.stats, None)
+        }
+    };
 
     if args.stats {
-        print_stats(load_time, model.weight_format(), &generation.stats);
+        print_stats(load_time, model.weight_format(), &stats, speculated);
     }
     Ok(())
 }
@@ -370,8 +427,8 @@ fn read_stdin() -> Result<String, String> {
     })
 }
 
-/// The `--stats` report (FR-21), on standard error.
-fn print_stats(load_time: Duration, format: WeightFormat, stats: &Stats) {
+/// The `--stats` report (FR-21, FR-81), on standard error; with speculation one line more.
+fn print_stats(load_time: Duration, format: WeightFormat, stats: &Stats, speculation: Option<(&Path, usize, SpeculationStats)>) {
     let seconds = |d: Duration| format!("{:.3} s", d.as_secs_f64());
     let first = stats.time_to_first_token.map_or("-".into(), seconds);
     let rate = stats
@@ -390,6 +447,21 @@ fn print_stats(load_time: Duration, format: WeightFormat, stats: &Stats) {
         stats.prompt_tokens,
         stats.generated_tokens,
     );
+    let report = match speculation {
+        None => report,
+        Some((drafter, k, s)) => {
+            let fixed = |r: Option<f64>| r.map_or("-".to_owned(), |r| format!("{r:.3}"));
+            format!(
+                "{report}speculation:         drafter {}, k {k}, rounds {}, proposed {}, accepted {}, acceptance {}, tokens per pass {}\n",
+                drafter.display(),
+                s.rounds,
+                s.proposed,
+                s.accepted,
+                fixed(s.acceptance_rate()),
+                fixed(s.tokens_per_pass()),
+            )
+        }
+    };
     let _ = io::stderr().write_all(report.as_bytes());
 }
 

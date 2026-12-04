@@ -97,12 +97,16 @@ pub fn generate_speculative(
     on_text: &mut dyn FnMut(&str),
 ) -> Result<SpeculativeGeneration, Error> {
     let start = Instant::now();
+    let _generate = tracing::info_span!("generate").entered();
     sampling.validate()?;
     let seed = if sampling.temperature != 0.0 {
         Some(sampling.seed.ok_or_else(|| {
             Error::Rejected("sampling needs a seed so that the run can be replayed: set one".into())
         })?)
     } else {
+        if sampling.top_k != 0 || sampling.top_p != 1.0 || sampling.repetition_penalty != 1.0 {
+            tracing::warn!("temperature 0 is greedy selection: top-k, top-p and the repetition penalty are ignored");
+        }
         None
     };
     let mut rng = seed.map(Rng::new);
@@ -124,6 +128,7 @@ pub fn generate_speculative(
             )));
         }
     }
+    tracing::info!(prompt_tokens = prompt_ids.len(), max_new_tokens, "prompt encoded");
     if max_new_tokens == 0 {
         let stats = Stats {
             prompt_tokens: prompt_ids.len(),
@@ -136,13 +141,14 @@ pub fn generate_speculative(
     let eos = target.config().eos_token_id;
     let mut decoder = tokenizer.stream_decoder();
     let mut first_token = None;
-    let (ids, speculation, _) = speculate_ids(
+    let (ids, speculation, _) = speculate_core(
         target,
         drafter,
         &prompt_ids,
         max_new_tokens,
         k,
         rng.as_mut().map(|rng| (sampling, rng)),
+        Some(tokenizer),
         &mut |id| {
             if first_token.is_none() {
                 first_token = Some(start.elapsed());
@@ -168,12 +174,24 @@ pub fn generate_speculative(
         time_to_first_token: Some(first_token),
         generation_time: start.elapsed() - first_token,
     };
+    let ms = |d: Duration| format!("{:.3}", d.as_secs_f64() * 1000.0);
+    let fixed = |r: Option<f64>| r.map_or("-".to_owned(), |r| format!("{r:.3}"));
     tracing::info!(
+        prompt_tokens = stats.prompt_tokens,
+        generated_tokens = stats.generated_tokens,
+        stopped_at_eos = ids.last() == Some(&eos),
+        time_to_first_token_ms = %ms(first_token),
+        generation_ms = %ms(stats.generation_time),
+        generation_tokens_per_s = %fixed(stats.generation_tokens_per_second()),
+        draft_length = k,
+        seed,
         rounds = speculation.rounds,
         proposed = speculation.proposed,
         accepted = speculation.accepted,
         target_passes = speculation.target_passes,
-        "speculation summary"
+        acceptance = %fixed(speculation.acceptance_rate()),
+        tokens_per_pass = %fixed(speculation.tokens_per_pass()),
+        "run summary"
     );
     Ok(SpeculativeGeneration { ids, stats, seed, speculation })
 }
@@ -235,7 +253,24 @@ pub(crate) fn speculate_ids(
     prompt_ids: &[u32],
     max_new_tokens: usize,
     k: usize,
+    sampled: Option<(&Sampling, &mut Rng)>,
+    on_token: &mut dyn FnMut(u32) -> Result<(), Error>,
+    observe: Option<&mut dyn FnMut(&Session, &Session, &[u32])>,
+) -> Result<(Vec<u32>, SpeculationStats, Duration), Error> {
+    speculate_core(target, drafter, prompt_ids, max_new_tokens, k, sampled, None, on_token, observe)
+}
+
+/// [`speculate_ids`] with the tokenizer that gives the round events' text (FR-81); it is read only at
+/// debug level and feeds nothing back (S-8).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn speculate_core(
+    target: &Model,
+    drafter: &Model,
+    prompt_ids: &[u32],
+    max_new_tokens: usize,
+    k: usize,
     mut sampled: Option<(&Sampling, &mut Rng)>,
+    tokenizer: Option<&Tokenizer>,
     on_token: &mut dyn FnMut(u32) -> Result<(), Error>,
     mut observe: Option<&mut dyn FnMut(&Session, &Session, &[u32])>,
 ) -> Result<(Vec<u32>, SpeculationStats, Duration), Error> {
@@ -261,6 +296,8 @@ pub(crate) fn speculate_ids(
     let mut done = first == eos || generated == max_new_tokens;
     while !done {
         let n = seq.len();
+        let round_start = Instant::now();
+        let _round = tracing::debug_span!("round", n = stats.rounds + 1).entered();
         let k_r = k.min(max_new_tokens - generated - 1);
         // The drafter catches up with the committed tokens, then proposes (sampled: k_r draws, in order).
         let mut proposals = Vec::with_capacity(k_r);
@@ -268,6 +305,7 @@ pub(crate) fn speculate_ids(
         if k_r > 0 {
             let mut logits = Vec::new();
             for i in d.cache_len()..n {
+                let _step = tracing::debug_span!("step", pos = i).entered();
                 logits = d.step(seq[i])?;
             }
             let mut context = seq.clone();
@@ -284,6 +322,7 @@ pub(crate) fn speculate_ids(
                 proposals.push(p);
                 context.push(p);
                 if i + 1 < k_r {
+                    let _step = tracing::debug_span!("step", pos = n + i).entered();
                     logits = d.step(p)?;
                 }
             }
@@ -291,7 +330,10 @@ pub(crate) fn speculate_ids(
         let mut input = Vec::with_capacity(k_r + 1);
         input.push(seq[n - 1]);
         input.extend_from_slice(&proposals);
-        let rows = t.verify(&input)?;
+        let rows = {
+            let _verify = tracing::debug_span!("verify", rows = input.len()).entered();
+            t.verify(&input)?
+        };
         let row = |r: usize| &rows[r * vocab..(r + 1) * vocab];
         let (accepted, own) = match sampled.as_mut() {
             None => {
@@ -330,6 +372,20 @@ pub(crate) fn speculate_ids(
         stats.target_passes += 1;
         stats.proposed += k_r;
         stats.accepted += accepted;
+        if let (Some(tokenizer), true) = (tokenizer, tracing::enabled!(tracing::Level::DEBUG)) {
+            let text = |ids: &[u32]| tokenizer.decode(ids).unwrap_or_else(|e| e.to_string());
+            let list = proposals.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+            tracing::debug!(
+                proposals = %format_args!("[{list}]"),
+                accepted,
+                own,
+                kind = if accepted < k_r { "correction" } else { "after_all_proposals" },
+                round_ms = %format_args!("{:.3}", round_start.elapsed().as_secs_f64() * 1000.0),
+                proposals_text = ?proposals.iter().map(|&p| text(&[p])).collect::<Vec<_>>(),
+                own_text = ?text(&[own]),
+                "round"
+            );
+        }
         let mut committed = proposals[..accepted].to_vec();
         committed.push(own);
         for token in committed {
@@ -656,6 +712,47 @@ mod tests {
         let expected = run(&clean).unwrap();
         let got = run(&faulty);
         assert!(got.map_or(true, |ids| ids != expected), "NoRollback passed S-14");
+    }
+
+    // ---- Phase 48: the round events (FR-81, Spec §14, S-8) -----------------------------------
+
+    // FR-81, Spec §14: at debug level each round is a `round{n}` span inside `generate` with one event
+    // (proposals, accepted, the round's own token and its kind: a correction when a proposal was
+    // rejected, the token after all proposals otherwise, and the round's time); at info the run summary
+    // names `k`, the seed and the statistics and no round event appears; and none of it changes the
+    // tokens (S-8).
+    #[test]
+    fn fr81_each_round_logs_its_proposals_and_what_was_accepted() {
+        use crate::test_log::collect;
+        use tracing::Level;
+        let target = bigram_model(target_next, CONTEXT);
+        for (kind, corrections) in [("same", false), ("none", true), ("alternate", true)] {
+            let drafter = bigram_model(drafter_next(kind), CONTEXT);
+            let quiet = speculative(&target, &drafter, "ab", 20, 3).0;
+            let (loud, events) = collect(Some(Level::DEBUG), || speculative(&target, &drafter, "ab", 20, 3).0);
+            assert_eq!(loud.ids, quiet.ids, "{kind}: logging changed the tokens");
+            let rounds: Vec<_> = events.iter().filter(|e| e.message() == "round").collect();
+            assert_eq!(rounds.len(), loud.speculation.rounds, "{kind}");
+            let mut accepted = 0;
+            for (i, e) in rounds.iter().enumerate() {
+                assert_eq!(e.path, vec!["generate".to_owned(), format!("round{{n={}}}", i + 1)], "{kind}");
+                for name in ["proposals", "accepted", "own", "kind", "round_ms", "proposals_text", "own_text"] {
+                    assert!(e.get(name).is_some(), "{kind}: {name} missing in {e:?}");
+                }
+                accepted += e.get("accepted").unwrap().parse::<usize>().unwrap();
+            }
+            assert_eq!(accepted, loud.speculation.accepted, "{kind}");
+            let kinds: Vec<&str> = rounds.iter().map(|e| e.get("kind").unwrap()).collect();
+            assert_eq!(kinds.iter().any(|k| k.contains("correction")), corrections, "{kind}: {kinds:?}");
+            // Info: the summary and no round event.
+            let (_, info) = collect(Some(Level::INFO), || speculative(&target, &drafter, "ab", 20, 3));
+            assert!(info.iter().all(|e| e.message() != "round"), "{kind}");
+            let summary = info.iter().find(|e| e.message() == "run summary").unwrap();
+            assert_eq!(summary.get("draft_length"), Some("3"));
+            assert_eq!(summary.get("rounds").unwrap().parse::<usize>().unwrap(), loud.speculation.rounds);
+            assert_eq!(summary.get("accepted").unwrap().parse::<usize>().unwrap(), loud.speculation.accepted);
+            assert_eq!(summary.get("seed"), None, "greedy has no seed");
+        }
     }
 
     // ---- Phase 47: sampled speculation (FR-75, FR-76, S-15) -----------------------------------
