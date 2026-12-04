@@ -4,7 +4,7 @@ Dec 2, 2026 · @Wattanit
 
 **Target release:** 0.6.0\
 **Owner:** Wattanit\
-**Built against:** Emberly Oxygen — Requirements 0.15 (upstream; approved on 2026-12-04), Emberly Oxygen — Technical Specification 0.12 (upstream; approved on 2026-12-04)
+**Built against:** Emberly Oxygen — Requirements 0.16 (upstream; approved on 2026-12-04; opened on 0.15), Emberly Oxygen — Technical Specification 0.13 (upstream; approved on 2026-12-04; opened on 0.12)
 
 This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M27 to M32 into seven phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
 
@@ -242,6 +242,8 @@ Recorded here for the upstream owner; the approved documents are not edited from
 | Task 40.4, 42.2 (Specification §11, S-12; Requirements §13) | The owner accepted, on 2026-12-04, the one S-12 miss of Qwen2.5 in int8 (`utf8-split` top-1 93.7%, 4 of 63 positions, gaps 0.009, 0.018, 0.201, 0.205), keeping S-12 at 95%. | Requirements 0.16 and Specification 0.13: record the miss as an owner-accepted, not-passed result of release 0.6.0 and the exception that names it. |
 
 
+**Absorbed on 2026-12-04** (task 43.5): every row above is written into Requirements 0.16 and Specification 0.13, which carry it in their "Feedback absorbed" sections; the two decision rows (the S-12 miss, the benchmark scope) are the owner's of that date.
+
 ## 11. Open Questions
 
-Settled by the owner on 2026-12-04: NFC is built in this project, not taken from a crate (task 39.2, Specification §6). Open at the start: whether the hand-over thresholds hold at Qwen2.5's shapes (task 40.6); what the reference does with an ID that has no token (task 38.5); how the benchmark builds prompts for another tokenizer (task 37.4); whether the thresholds of S-1 to S-4 and S-12 hold for a 151,936-token vocabulary (tasks 40.4, 42.2). The first three are settled by measurement; the last two by the owner if a measurement exceeds a threshold.
+All settled at the end of the release (task 43.5). NFC: built in this project, by the owner on 2026-12-04. The hand-over thresholds at Qwen2.5's shapes: kept, they lose at most 4% (task 40.6). An ID with no token: the reference decodes it to nothing and neither model's references pick one (task 38.5). The benchmark's prompts for another tokenizer: built per tokenizer (task 37.4, Phase 43). The thresholds at the larger vocabulary: S-1 to S-4 hold; S-12 holds except for one category's top-1 share, which the owner accepted on 2026-12-04 as a not-passed result of this release (§9, §10).
