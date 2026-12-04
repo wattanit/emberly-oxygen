@@ -32,7 +32,7 @@ Dependencies: none new. Out of scope: SIMD intrinsics, `unsafe`, a new kernel, t
 
 ## 49.6
 
-- [ ] See the plan's task 49.6.
+- [x] See the plan's task 49.6.
 
 ## 49.7
 
