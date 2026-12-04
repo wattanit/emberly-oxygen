@@ -14,11 +14,9 @@ use crate::kv_cache::KvCache;
 use std::sync::Arc;
 
 use crate::pool::{Job, Pool};
-#[cfg(feature = "bench-kernels")]
-use crate::ops::matmul_pooled;
 use crate::ops::{
-    add_assign, add_assign_pooled, add_bias, add_bias_rows_pooled, matmul_blocked_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
-    rms_norm_rows_pooled, rope, rope_rows_pooled, silu, silu_pooled, softmax,
+    add_assign, add_assign_pooled, add_bias, add_bias_rows_pooled, matmul_blocked_pooled, matmul_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
+    rms_norm_rows_pooled, rope, rope_rows_pooled_from, silu, silu_pooled, softmax,
 };
 use crate::qops::{q_matmul_pooled, q_matvec_pooled};
 use crate::quant::QTensor;
@@ -27,15 +25,13 @@ use crate::{Capture, Config, Error, Logits};
 
 use tracing::Level;
 
-/// A batched product: the blocked one (FR-46), or, only where a test or the
-/// benchmark asked for it with the `bench-kernels` feature, the 0.4.1 loop that
-/// FR-47's drift check compares it with.
+/// A batched product: the blocked one (FR-46), or the 0.4.1 loop, whose every element is `matvec`'s
+/// dot product, which the verify pass always uses (FR-72, Spec §7) and which FR-47's drift check
+/// compares the blocked one with.
 fn product(pool: &Pool, blocked: bool, weight: &crate::Tensor, input: &[f32], count: usize, output: &mut [f32]) {
-    #[cfg(feature = "bench-kernels")]
     if !blocked {
         return matmul_pooled(pool, weight, input, count, output);
     }
-    let _ = blocked;
     matmul_blocked_pooled(pool, weight, input, count, output);
 }
 
@@ -207,13 +203,48 @@ pub(crate) fn prefill<M: Matrix>(
     cache: &mut KvCache,
     tokens: &[u32],
     logits: Logits,
-    mut capture: Option<&mut Capture>,
+    capture: Option<&mut Capture>,
     fault: Option<Fault>,
     blocked: bool,
 ) -> Result<Vec<f32>, Error> {
     assert_eq!(cache.len(), 0, "prefill needs an empty cache");
+    batched(config, weights, pool, cache, tokens, logits, capture, fault, blocked, false)
+}
+
+/// Scores `tokens` at the positions after the ones already in the cache, in the batched pass with
+/// the unblocked product, and returns every row's logits (FR-72, S-13, Spec §7). Each row equals
+/// what [`step`] returns for that token, bit for bit. Rejected before anything is touched when
+/// `tokens` is empty, holds a token outside the vocabulary, or does not fit in the context.
+pub(crate) fn verify<M: Matrix>(
+    config: &Config,
+    weights: &Weights<M>,
+    pool: &Pool,
+    cache: &mut KvCache,
+    tokens: &[u32],
+    fault: Option<Fault>,
+) -> Result<Vec<f32>, Error> {
+    batched(config, weights, pool, cache, tokens, Logits::All, None, fault, false, true)
+}
+
+/// The batched pass of Spec §7 over `tokens` placed after the `cache.len()` positions the cache
+/// already holds: `prefill` calls it on an empty cache, `verify` on a cache that holds the
+/// committed tokens. Row `t` is at position `start + t` and attends to the first `start + t + 1`
+/// positions, so with a `start` of 0 this is exactly the pass `prefill` has always run.
+fn batched<M: Matrix>(
+    config: &Config,
+    weights: &Weights<M>,
+    pool: &Pool,
+    cache: &mut KvCache,
+    tokens: &[u32],
+    logits: Logits,
+    mut capture: Option<&mut Capture>,
+    fault: Option<Fault>,
+    blocked: bool,
+    verifying: bool,
+) -> Result<Vec<f32>, Error> {
+    let start = cache.len();
     if tokens.is_empty() {
-        return Err(Error::Rejected("the prompt is empty".into()));
+        return Err(Error::Rejected(if verifying { "the list of tokens to verify is empty" } else { "the prompt is empty" }.into()));
     }
     if let Some(&token) = tokens.iter().find(|&&t| t as usize >= config.vocab_size) {
         return Err(Error::Rejected(format!(
@@ -221,12 +252,20 @@ pub(crate) fn prefill<M: Matrix>(
             config.vocab_size
         )));
     }
-    if tokens.len() > config.context_length {
-        return Err(Error::Rejected(format!(
-            "the prompt of {} tokens does not fit in the model's context of {} positions (FR-18)",
-            tokens.len(),
-            config.context_length
-        )));
+    if start + tokens.len() > config.context_length {
+        return Err(Error::Rejected(if verifying {
+            format!(
+                "{} more tokens after {start} positions do not fit in the model's context of {} positions (FR-18)",
+                tokens.len(),
+                config.context_length
+            )
+        } else {
+            format!(
+                "the prompt of {} tokens does not fit in the model's context of {} positions (FR-18)",
+                tokens.len(),
+                config.context_length
+            )
+        }));
     }
 
     let n = tokens.len();
@@ -273,31 +312,33 @@ pub(crate) fn prefill<M: Matrix>(
         // negative control, rotates row by row on this thread. The append stays on this thread.
         if let Some(f) = fault.filter(|f| f.interleaves_rope()) {
             for t in 0..n {
-                fault::rope_interleaved(f, &mut q[t * q_width..(t + 1) * q_width], t, heads, head_dim, theta);
-                fault::rope_interleaved(f, &mut k[t * kv_width..(t + 1) * kv_width], t, kv_heads, head_dim, theta);
+                fault::rope_interleaved(f, &mut q[t * q_width..(t + 1) * q_width], start + t, heads, head_dim, theta);
+                fault::rope_interleaved(f, &mut k[t * kv_width..(t + 1) * kv_width], start + t, kv_heads, head_dim, theta);
             }
         } else {
-            rope_rows_pooled(pool, &mut q, heads, head_dim, theta);
-            rope_rows_pooled(pool, &mut k, kv_heads, head_dim, theta);
+            // The fault that miscounts the verify pass's start is a negative control (Spec §17).
+            let rope_start = if verifying && fault.is_some_and(Fault::offsets_verify_position) { start + 1 } else { start };
+            rope_rows_pooled_from(pool, &mut q, rope_start, heads, head_dim, theta);
+            rope_rows_pooled_from(pool, &mut k, rope_start, kv_heads, head_dim, theta);
         }
         for t in 0..n {
             cache.append(index, &k[t * kv_width..(t + 1) * kv_width], &v[t * kv_width..(t + 1) * kv_width])?;
         }
 
         // The whole prompt is in the cache, so the count is what keeps the future out:
-        // row `t` reads positions 0..=t and no more (Spec §7, causal mask).
+        // row `t` reads positions 0..=start+t and no more (Spec §7, causal mask).
         let mut attended = vec![0f32; n * q_width];
         let unmasked = fault.is_some_and(Fault::unmasks_attention);
         if stats {
             for t in 0..n {
                 let out = &mut attended[t * q_width..(t + 1) * q_width];
                 // The unmasked fault reads the whole prompt from every row (Spec §17).
-                let positions = if unmasked { n } else { t + 1 };
+                let positions = if unmasked { start + n } else { start + t + 1 };
                 let record = (t == n - 1).then_some(&mut most_attended[..]);
                 attention(&q[t * q_width..(t + 1) * q_width], cache, index, positions, heads, kv_heads, head_dim, out, record);
             }
         } else {
-            attention_rows_pooled(pool, &q, cache, index, n, unmasked, heads, kv_heads, head_dim, &mut attended);
+            attention_rows_pooled_from(pool, &q, cache, index, start, n, unmasked, heads, kv_heads, head_dim, &mut attended);
         }
         let mut projected = vec![0f32; n * hidden];
         layer.o_proj.matmul(pool, blocked, &attended, n, &mut projected);
@@ -353,7 +394,7 @@ pub(crate) fn prefill<M: Matrix>(
         weights.embed_tokens.matvec(pool, &normed, &mut out);
     }
     for (r, row) in out.chunks_exact_mut(vocab).enumerate() {
-        fault::perturb_logits(fault, first + r, row);
+        fault::perturb_logits(fault, start + first + r, row);
     }
     Ok(out)
 }
@@ -484,6 +525,7 @@ pub(crate) fn attention_pooled(
 /// `t` over `t + 1` cached positions (or all `n` with `unmasked`, the fault),
 /// the rows divided among the pool's threads (FR-43).
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn attention_rows_pooled(
     pool: &Pool,
     q: &[f32],
@@ -496,12 +538,31 @@ pub(crate) fn attention_rows_pooled(
     head_dim: usize,
     out: &mut [f32],
 ) {
+    attention_rows_pooled_from(pool, q, cache, layer, 0, n, unmasked, heads, kv_heads, head_dim, out);
+}
+
+/// [`attention_rows_pooled`] for `n` rows that follow `start` earlier positions already in the cache:
+/// row `t` reads the first `start + t + 1` positions (or `start + n`, unmasked), so the future of the
+/// round stays out by the count, as the prompt's does (Spec §7, FR-72).
+pub(crate) fn attention_rows_pooled_from(
+    pool: &Pool,
+    q: &[f32],
+    cache: &KvCache,
+    layer: usize,
+    start: usize,
+    n: usize,
+    unmasked: bool,
+    heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    out: &mut [f32],
+) {
     let q_width = heads * head_dim;
     assert_eq!(q.len(), n * q_width, "q holds `n` rows");
     assert_eq!(out.len(), n * q_width, "out holds `n` rows");
     assert!(heads % kv_heads == 0, "heads must be a multiple of kv_heads");
-    assert!(n * kv_heads * head_dim <= cache.keys(layer).len(), "the prompt is not in the cache");
-    let row_positions = move |t: usize| if unmasked { n } else { t + 1 };
+    assert!((start + n) * kv_heads * head_dim <= cache.keys(layer).len(), "the prompt is not in the cache");
+    let row_positions = move |t: usize| if unmasked { start + n } else { start + t + 1 };
     if pool.threads() == 1 || n < 2 {
         for t in 0..n {
             let row = t * q_width..(t + 1) * q_width;
@@ -1302,5 +1363,235 @@ mod tests {
         let mut llama = tiny_model(8);
         llama.inject_fault(Fault::DroppedBias);
         assert_eq!(llama.session(false).prefill(&tokens, Logits::All).unwrap(), plain, "no bias, nothing to drop");
+    }
+
+    // ---- FR-72, FR-74, S-13 (release 0.7.0, Phase 45): the verify pass ----
+
+    fn lcg(mut state: u64) -> impl FnMut() -> f32 {
+        move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+        }
+    }
+
+    fn random_matrix(rows: usize, cols: usize, seed: u64) -> Tensor {
+        let mut next = lcg(seed);
+        Tensor::new(vec![rows, cols], (0..rows * cols).map(|_| next()).collect()).unwrap()
+    }
+
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    // S-13, FR-72, FR-43, Spec §4, §7 (the gate of plan 0.7.0 task 45.1): the products the verify pass
+    // uses, the unblocked `matmul` and the quantized `matmul`, equal `matvec` and the quantized
+    // `matvec` bit for bit, at the widths of the three SmolLM2 models, for the row counts of a round
+    // (2 to 17), at thread counts 1, 3 and 12. If this fails, greedy identity cannot be exact.
+    #[test]
+    fn s13_the_unblocked_products_equal_matvec_bit_for_bit_at_smollm2_widths() {
+        use crate::ops::matmul_pooled;
+        use crate::qops::{q_matmul_pooled, q_matvec_pooled};
+        for (rows, cols) in [(576, 576), (1536, 576), (576, 1536), (960, 960), (2560, 960), (960, 2560), (2048, 2048), (8192, 2048)] {
+            let weight = random_matrix(rows, cols, (rows * 31 + cols) as u64);
+            let quantized = QTensor::quantize(&weight).unwrap();
+            let mut next = lcg(7 + rows as u64);
+            let input: Vec<f32> = (0..17 * cols).map(|_| next() * 4.0).collect();
+            let single = Pool::new(1).unwrap();
+            for count in [2usize, 5, 9, 17] {
+                let mut expected = vec![0f32; count * rows];
+                let mut q_expected = vec![0f32; count * rows];
+                for t in 0..count {
+                    matvec(&weight, &input[t * cols..(t + 1) * cols], &mut expected[t * rows..(t + 1) * rows]);
+                    q_matvec_pooled(&single, &quantized, &input[t * cols..(t + 1) * cols], &mut q_expected[t * rows..(t + 1) * rows]);
+                }
+                for threads in [1usize, 3, 12] {
+                    let pool = Pool::new(threads).unwrap();
+                    let mut got = vec![0f32; count * rows];
+                    matmul_pooled(&pool, &weight, &input[..count * cols], count, &mut got);
+                    assert_eq!(bits(&got), bits(&expected), "f32 {rows}x{cols}, {count} rows, {threads} threads");
+                    let mut q_got = vec![0f32; count * rows];
+                    q_matmul_pooled(&pool, &quantized, &input[..count * cols], count, &mut q_got);
+                    assert_eq!(bits(&q_got), bits(&q_expected), "int8 {rows}x{cols}, {count} rows, {threads} threads");
+                }
+            }
+        }
+    }
+
+    fn biased(model: &mut Model) {
+        // Gives every layer of an f32 tiny model a bias, as the Qwen2 family has.
+        if let crate::model::ModelWeights::F32(w) = &mut model.weights {
+            for (i, layer) in w.layers.iter_mut().enumerate() {
+                layer.qkv_bias = Some(crate::weights::QkvBias {
+                    q: norm(4, 5 + i),
+                    k: norm(2, 6 + i),
+                    v: norm(2, 7 + i),
+                });
+            }
+        }
+        model.config.family = crate::config::Family::Qwen2;
+    }
+
+    /// A model whose widths are multiples of the int8 block (32), in either weight format.
+    fn small_model(int8: bool, threads: usize, context_length: usize) -> Model {
+        let mut seed = 40;
+        let mut next = || {
+            seed += 1;
+            seed - 1
+        };
+        let (hidden, inter, vocab) = (32, 64, 40);
+        let config = Config {
+            hidden_size: hidden,
+            layers: 2,
+            heads: 2,
+            kv_heads: 1,
+            head_dim: 16,
+            intermediate_size: inter,
+            vocab_size: vocab,
+            context_length,
+            rope_theta: 10000.0,
+            rms_norm_eps: 1e-5,
+            family: crate::config::Family::Llama,
+            eos_token_id: 0,
+        };
+        let layers: Vec<LayerWeights> = (0..2)
+            .map(|_| LayerWeights {
+                qkv_bias: None,
+                attn_norm: norm(hidden, next()),
+                q_proj: matrix(32, hidden, next()),
+                k_proj: matrix(16, hidden, next()),
+                v_proj: matrix(16, hidden, next()),
+                o_proj: matrix(hidden, 32, next()),
+                mlp_norm: norm(hidden, next()),
+                gate_proj: matrix(inter, hidden, next()),
+                up_proj: matrix(inter, hidden, next()),
+                down_proj: matrix(hidden, inter, next()),
+            })
+            .collect();
+        let weights = Weights { embed_tokens: matrix(vocab, hidden, 1), layers, final_norm: norm(hidden, next()) };
+        if !int8 {
+            return Model::from_model_weights(config, crate::model::ModelWeights::F32(weights), threads);
+        }
+        let q = |t: &Tensor| QTensor::quantize(t).unwrap();
+        let layers = weights
+            .layers
+            .iter()
+            .map(|l| LayerWeights {
+                qkv_bias: None,
+                attn_norm: l.attn_norm.clone(),
+                q_proj: q(&l.q_proj),
+                k_proj: q(&l.k_proj),
+                v_proj: q(&l.v_proj),
+                o_proj: q(&l.o_proj),
+                mlp_norm: l.mlp_norm.clone(),
+                gate_proj: q(&l.gate_proj),
+                up_proj: q(&l.up_proj),
+                down_proj: q(&l.down_proj),
+            })
+            .collect();
+        let qweights = Weights { embed_tokens: q(&weights.embed_tokens), layers, final_norm: weights.final_norm.clone() };
+        Model::from_model_weights(config, crate::model::ModelWeights::Int8(qweights), threads)
+    }
+
+    fn token_run(n: usize, vocab: usize) -> Vec<u32> {
+        (0..n).map(|i| ((i * 7 + 3) % vocab) as u32).collect()
+    }
+
+    /// `verify` of `tokens[p..]` after a prompt of `tokens[..p]` against `step` one token at a time.
+    fn assert_verify_equals_steps(model: &Model, p: usize, m: usize, what: &str) {
+        let vocab = model.config().vocab_size;
+        let all = token_run(p + m, vocab);
+        let mut verified = model.session(false);
+        verified.prefill(&all[..p], Logits::Last).unwrap();
+        let got = verified.verify(&all[p..]).unwrap();
+        let mut stepped = model.session(false);
+        stepped.prefill(&all[..p], Logits::Last).unwrap();
+        let mut expected = Vec::new();
+        for &t in &all[p..] {
+            expected.extend(stepped.step(t).unwrap());
+        }
+        assert_eq!(got.len(), m * vocab, "{what}");
+        for (row, (g, e)) in got.chunks(vocab).zip(expected.chunks(vocab)).enumerate() {
+            assert_eq!(bits(g), bits(e), "{what}: row {row} of {m} after {p}");
+        }
+        assert_eq!(verified.cache.len(), p + m, "{what}");
+        for layer in 0..model.config().layers {
+            assert_eq!(bits(verified.cache.keys(layer)), bits(stepped.cache.keys(layer)), "{what}: keys of layer {layer}");
+            assert_eq!(bits(verified.cache.values(layer)), bits(stepped.cache.values(layer)), "{what}: values of layer {layer}");
+        }
+    }
+
+    // FR-72, S-13, Spec §7: `verify` of m tokens at a start of p equals m `step` calls, bit for bit in
+    // the logits and the cache, for the row counts of a round and two starts, on the Llama family.
+    #[test]
+    fn s13_verify_equals_steps_bit_for_bit_on_the_tiny_model() {
+        let model = tiny_model(32);
+        for p in [1, 7] {
+            for m in [1, 2, 5, 9] {
+                assert_verify_equals_steps(&model, p, m, "tiny llama f32");
+            }
+        }
+    }
+
+    // FR-72, FR-61, S-13: the same on the Qwen2 family, whose projections carry a bias.
+    #[test]
+    fn s13_verify_equals_steps_bit_for_bit_with_biases() {
+        let mut model = tiny_model(32);
+        biased(&mut model);
+        for p in [1, 7] {
+            for m in [1, 2, 5, 9] {
+                assert_verify_equals_steps(&model, p, m, "tiny qwen2 f32");
+            }
+        }
+    }
+
+    // FR-72, FR-57, FR-43, S-13: the same in both weight formats on a model whose widths quantize, at
+    // thread counts 1, 2, 3, 7 and 16.
+    #[test]
+    fn s13_verify_equals_steps_bit_for_bit_in_both_weight_formats_and_at_every_thread_count() {
+        for int8 in [false, true] {
+            for threads in [1, 2, 3, 7, 16] {
+                let model = small_model(int8, threads, 64);
+                for p in [1, 7] {
+                    for m in [1, 2, 5, 9] {
+                        assert_verify_equals_steps(&model, p, m, &format!("small int8={int8} threads={threads}"));
+                    }
+                }
+            }
+        }
+    }
+
+    // FR-72, FR-79, Spec §7: `verify` at a start of 0 is the batched pass with the unblocked product,
+    // so it equals `prefill` with `Logits::All` through that product.
+    #[test]
+    fn s13_verify_at_a_start_of_zero_equals_the_unblocked_prefill() {
+        let mut model = small_model(false, 1, 64);
+        let tokens = token_run(9, 40);
+        let mut verified = model.session(false);
+        let got = verified.verify(&tokens).unwrap();
+        model.use_unblocked_prefill();
+        let mut prefilled = model.session(false);
+        let expected = prefilled.prefill(&tokens, Logits::All).unwrap();
+        assert_eq!(bits(&got), bits(&expected));
+    }
+
+    // FR-72, FR-18, Spec §7: an empty list, a token outside the vocabulary and more positions than the
+    // context holds are rejected before anything is touched.
+    #[test]
+    fn verify_rejects_what_it_must_and_leaves_the_session_as_it_was() {
+        let model = tiny_model(8);
+        let mut session = model.session(true);
+        session.prefill(&[1, 2, 3, 0, 1, 2], Logits::Last).unwrap();
+        let before: Vec<Vec<u32>> = (0..2).map(|l| bits(session.cache.keys(l))).collect();
+        for (tokens, needle) in [(vec![], "empty"), (vec![1, 9], "not in the vocabulary"), (vec![1, 2, 3], "context")] {
+            let err = session.verify(&tokens).unwrap_err();
+            assert!(matches!(err, Error::Rejected(_)) && err.to_string().contains(needle), "{tokens:?}: {err}");
+            assert_eq!(session.cache.len(), 6, "{tokens:?}");
+            for l in 0..2 {
+                assert_eq!(bits(session.cache.keys(l)), before[l], "{tokens:?}");
+            }
+        }
+        // Exactly the room left is accepted.
+        assert_eq!(session.verify(&[1, 2]).unwrap().len(), 2 * 4);
+        assert_eq!(session.cache.len(), 8);
     }
 }

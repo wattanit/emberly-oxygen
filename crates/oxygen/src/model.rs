@@ -188,6 +188,13 @@ impl Model {
         }
     }
 
+    /// A model from weights in either format and a thread count, for tests that need an int8
+    /// model or a pool of several threads without a file (Spec §17).
+    #[cfg(test)]
+    pub(crate) fn from_model_weights(config: Config, weights: ModelWeights, threads: usize) -> Model {
+        Model { config, weights, fault: None, pool: Pool::new(threads).expect("threads"), blocked: true }
+    }
+
     /// A model built from parts already in memory, for tests that need a tiny one.
     #[cfg(test)]
     pub(crate) fn from_parts(config: Config, weights: Weights) -> Model {
@@ -258,6 +265,20 @@ impl Session<'_> {
         match &self.model.weights {
             ModelWeights::F32(w) => forward::prefill(config, w, pool, &mut self.cache, tokens, logits, capture, fault, blocked),
             ModelWeights::Int8(w) => forward::prefill(config, w, pool, &mut self.cache, tokens, logits, capture, fault, blocked),
+        }
+    }
+
+    /// Scores `tokens` at the positions after the ones already in the session, in one pass that
+    /// reads each weight once, and returns every row's logits, `tokens.len() × vocab_size` values
+    /// (FR-72, Spec §7). Row `t` equals, bit for bit, what [`Session::step`] would return for that
+    /// token after the same earlier tokens, and the keys and values it leaves in the cache are
+    /// the same too. An empty `tokens`, a token outside the vocabulary or more positions than the
+    /// context holds is rejected and leaves the session as it was.
+    pub fn verify(&mut self, tokens: &[u32]) -> Result<Vec<f32>, Error> {
+        let (config, pool, fault) = (&self.model.config, &self.model.pool, self.model.fault);
+        match &self.model.weights {
+            ModelWeights::F32(w) => forward::verify(config, w, pool, &mut self.cache, tokens, fault),
+            ModelWeights::Int8(w) => forward::verify(config, w, pool, &mut self.cache, tokens, fault),
         }
     }
 

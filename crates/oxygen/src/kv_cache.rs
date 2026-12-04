@@ -68,6 +68,18 @@ impl KvCache {
         Self::at(&self.keys[layer], self.width, position)
     }
 
+    /// Drops every layer's positions from `len` on (FR-74, Spec §3).
+    // Used by speculation from Phase 46; the tests use it now.
+    #[allow(dead_code)]
+    pub fn truncate(&mut self, len: usize) {
+        assert!(len <= self.len(), "truncate cannot grow the cache: {len} positions asked, {} held", self.len());
+        let values = len * self.width;
+        for layer in 0..self.keys.len() {
+            Arc::make_mut(&mut self.keys[layer]).truncate(values);
+            Arc::make_mut(&mut self.values[layer]).truncate(values);
+        }
+    }
+
     /// All of a layer's keys, `[position][kv_heads × head_dim]` flat.
     pub fn keys(&self, layer: usize) -> &[f32] {
         &self.keys[layer]
@@ -209,5 +221,89 @@ mod tests {
         let mut cache = KvCache::new(1, 1, 2, 4);
         cache.append(0, &[1., 2.], &[3., 4.]).unwrap();
         cache.key(0, 1);
+    }
+
+    // FR-74, Spec §3: truncating to the current length changes nothing.
+    #[test]
+    fn truncate_to_the_current_length_changes_nothing() {
+        let mut cache = KvCache::new(2, 2, 2, 16);
+        for position in 0..4 {
+            for layer in 0..2 {
+                cache.append(layer, &entry(layer, position, 4, 0.0), &entry(layer, position, 4, 0.5)).unwrap();
+            }
+        }
+        let (keys, values) = (cache.keys(1).to_vec(), cache.values(1).to_vec());
+        cache.truncate(4);
+        assert_eq!((cache.len(), cache.keys(1), cache.values(1)), (4, &keys[..], &values[..]));
+    }
+
+    // FR-74, Spec §3: after truncating, the cache holds exactly the first positions of every layer,
+    // and appending then gives the cache built straight, bit for bit.
+    #[test]
+    fn truncating_then_appending_equals_building_straight() {
+        let build = |positions: &[usize]| {
+            let mut cache = KvCache::new(2, 2, 2, 16);
+            for &position in positions {
+                for layer in 0..2 {
+                    cache.append(layer, &entry(layer, position, 4, 0.0), &entry(layer, position, 4, 0.5)).unwrap();
+                }
+            }
+            cache
+        };
+        let mut cut = build(&[0, 1, 2, 3, 4]);
+        cut.truncate(2);
+        assert_eq!(cut.len(), 2);
+        for layer in 0..2 {
+            assert_eq!(cut.keys(layer).len(), 2 * 4);
+            assert_eq!(cut.values(layer).len(), 2 * 4);
+            assert_eq!(cut.key(layer, 1), entry(layer, 1, 4, 0.0));
+        }
+        for position in [7usize, 8] {
+            for layer in 0..2 {
+                cut.append(layer, &entry(layer, position, 4, 0.0), &entry(layer, position, 4, 0.5)).unwrap();
+            }
+        }
+        let straight = build(&[0, 1, 7, 8]);
+        for layer in 0..2 {
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(cut.keys(layer)), bits(straight.keys(layer)));
+            assert_eq!(bits(cut.values(layer)), bits(straight.values(layer)));
+        }
+    }
+
+    // FR-74, Spec §3: a rollback to zero empties the cache, and the allocation is kept.
+    #[test]
+    fn truncating_to_zero_empties_the_cache_and_keeps_the_allocation() {
+        let mut cache = KvCache::new(1, 2, 2, 16);
+        for position in 0..6 {
+            cache.append(0, &entry(0, position, 4, 0.0), &entry(0, position, 4, 0.5)).unwrap();
+        }
+        let capacity = cache.keys[0].capacity();
+        cache.truncate(0);
+        assert_eq!(cache.len(), 0);
+        assert!(cache.keys[0].capacity() >= capacity, "a rollback costs no allocation");
+    }
+
+    // FR-74, Spec §3, §14: a length above the current one is an internal bug, not a request to grow.
+    #[test]
+    #[should_panic(expected = "truncate")]
+    fn truncating_past_the_length_panics() {
+        let mut cache = KvCache::new(1, 2, 2, 16);
+        cache.append(0, &entry(0, 0, 4, 0.0), &entry(0, 0, 4, 0.5)).unwrap();
+        cache.truncate(2);
+    }
+
+    // FR-74, Spec §3: a worker's handle on a layer, still held, does not stop a rollback and is not
+    // changed by it.
+    #[test]
+    fn truncating_while_a_handle_is_held_leaves_the_handle_as_it_was() {
+        let mut cache = KvCache::new(1, 2, 2, 16);
+        for position in 0..4 {
+            cache.append(0, &entry(0, position, 4, 0.0), &entry(0, position, 4, 0.5)).unwrap();
+        }
+        let (keys, _values) = cache.shared(0);
+        cache.truncate(1);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(keys.len(), 4 * 4, "the handle still sees what it saw");
     }
 }

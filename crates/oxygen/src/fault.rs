@@ -47,6 +47,10 @@ pub enum Fault {
     /// bias tensors, or a forward pass that skipped the addition, would leave it (FR-61, Spec §17).
     /// Acts only where there is a bias: a model without one is unchanged.
     DroppedBias,
+    /// RoPE of the verify pass is applied at the position after each row's own, as a verify pass that
+    /// counted its start from the wrong place would (FR-72, Spec §17). Acts only in `verify`: the
+    /// prompt pass, the one-token step and generation without speculation are unchanged.
+    VerifyPositionOffset,
 }
 
 /// Uninhabited: there is no way to build one.
@@ -79,6 +83,10 @@ impl Fault {
     pub(crate) fn drops_bias(self) -> bool {
         self == Fault::DroppedBias
     }
+
+    pub(crate) fn offsets_verify_position(self) -> bool {
+        self == Fault::VerifyPositionOffset
+    }
 }
 
 #[cfg(not(feature = "negative-controls"))]
@@ -104,6 +112,10 @@ impl Fault {
     }
 
     pub(crate) fn drops_bias(self) -> bool {
+        match self {}
+    }
+
+    pub(crate) fn offsets_verify_position(self) -> bool {
         match self {}
     }
 }

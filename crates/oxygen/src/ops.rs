@@ -87,7 +87,6 @@ fn dot_lanes<const N: usize>(row: &[f32], input: &[f32]) -> f32 {
 ///
 /// Panics if the weight is not 2-D or the lengths disagree (internal bug,
 /// Spec §14).
-#[cfg(any(test, feature = "bench-kernels"))]
 pub(crate) fn matmul(weight: &Tensor, input: &[f32], count: usize, output: &mut [f32]) {
     let &[rows, cols] = weight.shape() else {
         panic!("matmul needs a 2-D weight, got shape {:?}", weight.shape());
@@ -136,12 +135,10 @@ pub(crate) fn matvec_pooled_min(pool: &Pool, weight: &Tensor, input: &[f32], out
 }
 
 /// [`matmul`] with the weight's rows divided among the pool's threads (FR-43).
-#[cfg(any(test, feature = "bench-kernels"))]
 pub(crate) fn matmul_pooled(pool: &Pool, weight: &Tensor, input: &[f32], count: usize, output: &mut [f32]) {
     matmul_pooled_min(pool, weight, input, count, output, MIN_THREADED_MADDS);
 }
 
-#[cfg(any(test, feature = "bench-kernels"))]
 pub(crate) fn matmul_pooled_min(pool: &Pool, weight: &Tensor, input: &[f32], count: usize, output: &mut [f32], min_madds: usize) {
     let &[rows, cols] = weight.shape() else {
         panic!("matmul needs a 2-D weight, got shape {:?}", weight.shape());
@@ -551,17 +548,29 @@ pub(crate) fn rms_norm_rows_pooled_min(pool: &Pool, x: &[f32], width: usize, wei
 /// [`rope`] of every row of `x` (`heads` heads of `head_dim` values), row `t` at position `t`, the rows
 /// divided among the pool's threads (FR-49). Each row is rotated by [`rope`] itself, so a row's values do
 /// not depend on which thread took it.
+#[cfg(test)]
 pub(crate) fn rope_rows_pooled(pool: &Pool, x: &mut [f32], heads: usize, head_dim: usize, theta: f32) {
     rope_rows_pooled_min(pool, x, heads, head_dim, theta, MIN_ROPE_ELEMENTS);
 }
 
+#[cfg(test)]
 pub(crate) fn rope_rows_pooled_min(pool: &Pool, x: &mut [f32], heads: usize, head_dim: usize, theta: f32, min_elements: usize) {
+    rope_rows_pooled_from_min(pool, x, 0, heads, head_dim, theta, min_elements);
+}
+
+/// [`rope_rows_pooled`] for rows that follow `start` earlier positions: row `t` is rotated at position
+/// `start + t`, as the verify pass needs (FR-72, Spec §7). With a `start` of 0 it is [`rope_rows_pooled`].
+pub(crate) fn rope_rows_pooled_from(pool: &Pool, x: &mut [f32], start: usize, heads: usize, head_dim: usize, theta: f32) {
+    rope_rows_pooled_from_min(pool, x, start, heads, head_dim, theta, MIN_ROPE_ELEMENTS);
+}
+
+pub(crate) fn rope_rows_pooled_from_min(pool: &Pool, x: &mut [f32], start: usize, heads: usize, head_dim: usize, theta: f32, min_elements: usize) {
     let width = heads * head_dim;
     assert!(width > 0 && x.len() % width == 0, "x must hold whole rows of {width} values");
     let rows = x.len() / width;
     if !elements_pay(x.len(), pool.threads(), min_elements) {
         for (t, row) in x.chunks_exact_mut(width).enumerate() {
-            rope(row, t, heads, head_dim, theta);
+            rope(row, start + t, heads, head_dim, theta);
         }
         return;
     }
@@ -569,7 +578,7 @@ pub(crate) fn rope_rows_pooled_min(pool: &Pool, x: &mut [f32], heads: usize, hea
     let job: Job = Arc::new(move |range| {
         let mut part = source[range.start * width..range.end * width].to_vec();
         for (t, row) in range.zip(part.chunks_exact_mut(width)) {
-            rope(row, t, heads, head_dim, theta);
+            rope(row, start + t, heads, head_dim, theta);
         }
         part
     });
