@@ -3,7 +3,7 @@
 Oct 27, 2026 · @Wattanit
 
 **Version:** 0.17\
-**Status:** draft\
+**Status:** approved\
 **Date:** 2026-12-04\
 **Owner:** Wattanit\
 **Companion documents:** Emberly Oxygen — Technical Specification 0.14 (downstream)
@@ -48,7 +48,7 @@ Emberly Oxygen is a decoder-only LLM inference engine written from scratch in Ru
 - **Computing the batched product in the output layout, packing each input once, and RoPE's tables (candidates after 0.4.4).** Release 0.4.4 divides the packing and the transposed copy among the threads (FR-52); three techniques that change how the work is done and not who does it remain, each a technique of its own that enters by version bump after a profile. Computing the product directly in the `[input][row]` layout would remove the transposed copy instead of dividing it. The normalized input of the query, key and value products, and of the gate and up products, is packed once for each product that reads it, three times and twice a layer, though one packing would serve all of them. RoPE recomputes the same sine and cosine tables for every layer and for the query and the key alike (plan 0.4.3 §5), 38,640 tables at 644 tokens where 644 would do.
 - **Reusing the cache across chat turns.** A turn would then process only its new tokens. It changes what a chat feeds the forward pass (FR-35 renders the whole history), so it is a technique of its own and enters by version bump when planned, through FR-35, which would then say what is kept.
 - **Tree speculation and the tree attention mask.** The drafter would propose several continuations at once and the target would check them in one pass in which each position sees only its own ancestors. The door: FR-70 describes a round as a pass over proposed positions and FR-72 defines that pass by what each position reads and what it must equal, so a tree enters by version bump through those two, with the pass taking an explicit mask in the place of a count of earlier positions, its own requirements for the tree's shape and acceptance, and its own equality gates beside S-14 and S-15. Deferred by the owner on 2026-12-04 so that chain speculation is measured on its own (§12, one technique per release).
-- **Speculation in chat.** The chat command (FR-38) and its conversation keep calling the generation path of FR-70 without a draft model. Door: FR-80 names the options of the generate command only; chat takes the same two options through FR-38 and FR-80 by version bump, with a conversation's seed and replay rule (FR-37) read with FR-76. Left out of this draft so that the surface under test is one command; the owner confirms (§13).
+- **Speculation in chat.** The chat command (FR-38) and its conversation keep calling the generation path of FR-70 without a draft model. Door: FR-80 names the options of the generate command only; chat takes the same two options through FR-38 and FR-80 by version bump, with a conversation's seed and replay rule (FR-37) read with FR-76. Planned for release 0.7.1 by the owner's decision of 2026-12-04, so that the surface under test in 0.7.0 is one command.
 - **Other drafter and target pairs.** Any two models that satisfy FR-71 are a pair. Door: FR-71 states the conditions and FR-82 states what a target needs (expected outputs for the target alone), so a pair is added by adding expected outputs, not by changing the engine, as FR-65 did for a model.
 
 ### 2.3 Out of scope
@@ -220,16 +220,16 @@ These are requirements because the project's second purpose (§1), a measured an
 - **Whether the pre-quantized weight file is built (§2.2).** Loading quantizes in 0.31 s against 0.06 s for f32; a file stored in int8 would remove it and halve the file's size. Resolver: owner, in a later release (decided on 2026-12-02 to keep it for future work).
 - **Whether a byte the vocabulary cannot represent should be warned about or rejected instead of silently dropped (FR-13).** Resolver: owner, when a release changes tokenization behavior; the engine and the reference agree today.
 - **Whether int8 is judged on a model larger than the 0.5B Qwen (S-12).** Carried from 0.14, narrowed twice: Qwen2.5-0.5B was judged in 0.6.0; in 0.7.0 the 360M would be a larger model, and FR-82 reports its int8 deviation without judging it (the next question); the 1.7B SmolLM2 and the 1.5B Qwen2.5 remain unjudged. Resolver: owner, when a release needs a larger model judged.
-- **Whether the int8 deviation of SmolLM2-360M-Instruct is judged by S-12 or only reported (FR-82).** The draft reports it, because S-12's thresholds were set on a 135M model (2026-12-02) and the 0.6.0 Qwen result missed one of them; judging would be the owner's ruling on a miss that is not yet measured. Resolver: owner, at the 360M's first int8 measurement.
-- **Whether speculation runs in the int8 mode (FR-72, FR-73, FR-83).** The draft includes both weight modes, since the verify pass (FR-72) and S-13 to S-15 are defined for both and need no reference; the cost is a second column in every measurement. Resolver: owner; the alternative is f32 alone and int8 by version bump.
-- **Whether greedy identity may be defined with a near-tie exception, as S-4 is (FR-73, S-14).** The draft takes exact identity, which obliges the verify pass to sum in the one-token step's order (FR-72, Specification §4, §7); an exception would let the pass use the faster blocked product but make "identical to the target's own output" false at a near-tie. Resolver: owner; the lead asked for exact identity and the draft follows it.
-- **Whether chat takes speculation in this release (§2.2).** The draft defers it. Resolver: owner.
 - **The default k and the list of k measured (FR-77, FR-83).** The draft's 4 and the list 2, 4, 6 and 8 are initial. Resolver: owner, from the release's measurement.
 - **S-15's draws and pass line (S-15).** S-10's values, taken without measurement. Resolver: owner, at the first measurement.
 
 ### Resolved since 0.16
 
 - **The scope of release 0.7.0 (§2.1, §2.2).** Chain speculation alone; the pair SmolLM2-135M-Instruct (drafter) and SmolLM2-360M-Instruct (target) carries the correctness checks, with a 64-bit reference for the 360M only; SmolLM2-1.7B-Instruct as target is measured for speed only; tree speculation and the tree attention mask are deferred with their door; greedy output is identical to the target's and sampled output follows the target's distribution by accept/reject with the residual. Decided by the owner on 2026-12-04. Qwen2.5, with no smaller sibling, is out of scope.
+- **Speculation in both weight modes (FR-72, FR-73, FR-83).** Yes, f32 and int8: the verify pass and S-13 to S-15 are defined for both and need no reference. Decided by the owner on 2026-12-04.
+- **The int8 deviation of SmolLM2-360M-Instruct (FR-82).** Reported beside the 32-bit mode's and not judged by S-12; the owner rules on judging it after the first measurement (S-12's thresholds were set on a 135M model and Qwen2.5 missed one in 0.6.0). Decided by the owner on 2026-12-04.
+- **Whether greedy identity has a near-tie exception, as S-4 does (FR-73, S-14).** No: identical output with no exception, which obliges the verify pass to sum in the one-token step's order (FR-72). Decided by the owner on 2026-12-04, who asked for greedy output identical to the target's own.
+- **Whether chat takes speculation in this release (§2.2).** No: the generate command only; chat in release 0.7.1. Decided by the owner on 2026-12-04.
 
 ### Resolved since 0.15
 

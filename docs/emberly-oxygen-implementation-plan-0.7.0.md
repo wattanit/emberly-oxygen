@@ -4,7 +4,7 @@ Dec 4, 2026 · @Wattanit
 
 **Target release:** 0.7.0\
 **Owner:** Wattanit\
-**Built against:** Emberly Oxygen — Requirements 0.17 (upstream; draft, drafted on 0.16), Emberly Oxygen — Technical Specification 0.14 (upstream; draft, drafted on 0.13). The pins are updated to the approved versions when the owner approves the drafts; until then this plan is a proposal against drafts.
+**Built against:** Emberly Oxygen — Requirements 0.17 (upstream; approved on 2026-12-04, drafted on 0.16), Emberly Oxygen — Technical Specification 0.14 (upstream; approved on 2026-12-04, drafted on 0.13).
 
 This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M33 to M38 into six phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
 
@@ -18,7 +18,7 @@ Phases are numbered on from 0.6.0's (Phases 37 to 43), so their to-do files in `
 
 All of 0.6.0's rules hold. The ones this release leans on, and what it adds:
 
-- **No phase starts before the owner approves Requirements 0.17 and Specification 0.14.** Until then they are drafts and may be edited in place; after approval they are not (below).
+- **Requirements 0.17 and Specification 0.14 are approved (2026-12-04).** They are not edited in place; what a phase finds goes in §9 and is absorbed by a version bump at the release's last phase (below).
 - **Phase order is fixed.** Phase 45 does not start until Phase 44's exit check passes; 46 not until 45's; and so on to 49. The verify pass (45) is what greedy speculation (46) rests on; the sampled step (47) reuses 46's round; the CLI (48) calls both.
 - **Nothing that exists changes output.** Every existing test passes unchanged, and the guard listing of 0.6.0 (task 44.1) is equal, for both families, in the `f32` and in the `int8` mode, at 1 and at the default thread count, after every phase that changes engine code. It includes seeded sampled runs and every chat turn. A difference is a defect, not a finding (FR-79). `prefill`'s code path for a start of 0 is the one it has now (Specification §7).
 - **One idea only.** No new kernel (the blocked product is not touched, its tile and chunk stay), no SIMD intrinsics, no `unsafe`, no tree or mask, no chat speculation, no 4-bit, no sampling control, no new family, no cache reuse across chat turns (Requirements §2.2, §2.3).
@@ -144,10 +144,9 @@ Recorded here for the upstream owner; Requirements 0.17 and Specification 0.14 a
 
 ## 10. Open Questions
 
-Open at the drafting of this plan; each has its resolver in Requirements §13 or Specification §19, which are the places to read them:
+Settled by the owner on 2026-12-04 (Requirements §13, resolved since 0.16): greedy identity is exact, with no near-tie exception; speculation runs in both weight modes; the 360M's int8 deviation is reported and not judged by S-12; chat speculation is release 0.7.1, not this one.
 
-- Whether greedy identity may carry a near-tie exception instead of the exact one the drafts take (owner).
-- Whether speculation runs in int8 and whether the 360M's int8 deviation is judged by S-12 or reported (owner).
-- Whether chat takes speculation in this release (owner).
+Open, each with its resolver in Requirements §13 or Specification §19, which are the places to read them:
+
 - The default `k` and the list measured; S-15's draws and pass line (owner, from §8's measurements).
 - The two models' revisions and the exactness of the unblocked quantized product (this plan, tasks 44.2 and 45.1; the owner only if the bytes differ or the product is not exact).

@@ -3,7 +3,7 @@
 Oct 27, 2026 · @Wattanit
 
 **Version:** 0.14\
-**Status:** draft\
+**Status:** approved\
 **Date:** 2026-12-04\
 **Owner:** Wattanit\
 **Upstream:** Emberly Oxygen — Requirements 0.17
@@ -491,7 +491,7 @@ Carried from 0.12 (release 0.6.0):
 
 ### Resolved since 0.13
 
-- **How the verify pass is exact (FR-72).** It is the batched pass with a start position and the unblocked product, whose output equals `matvec`'s bit for bit (§7), so greedy identity needs no threshold. The alternative, the blocked product with an exception for near-ties, is the owner's to ask for (Requirements §13).
+- **How the verify pass is exact (FR-72).** It is the batched pass with a start position and the unblocked product, whose output equals `matvec`'s bit for bit (§7), so greedy identity needs no threshold. The alternative, the blocked product with an exception for near-ties, is the owner's to ask for; the owner decided on 2026-12-04 for exact identity (Requirements §13, resolved since 0.16).
 - **Where the drafter and the target meet (FR-71).** At `check_pair`, on the files, before weights are read (§8). Tokenizer files equal as JSON, vocabulary size and end-of-sequence token equal.
 
 ### Resolved since 0.12

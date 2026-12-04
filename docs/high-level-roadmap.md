@@ -117,7 +117,7 @@ Versions v0 to v3 are firm. Later versions are a provisional order and will be r
 
 **Goal:** more than one token per expensive forward pass. **Planned as 0.7.0 (drafts written; the owner's decisions of 2026-12-04).**
 
-- Chain speculation first, with a smaller model of the same family as drafter (they share a tokenizer): SmolLM2-135M-Instruct drafts for SmolLM2-360M-Instruct, which carries the correctness checks, and SmolLM2-1.7B-Instruct is measured as a target for speed only. Then tree speculation with a tree attention mask, **deferred to a later release** with its door named in the Requirements (§2.2). Qwen2.5 has no smaller sibling and is not part of v7.
+- Chain speculation first, with a smaller model of the same family as drafter (they share a tokenizer): SmolLM2-135M-Instruct drafts for SmolLM2-360M-Instruct, which carries the correctness checks, and SmolLM2-1.7B-Instruct is measured as a target for speed only. Then tree speculation with a tree attention mask, **deferred to a later release** with its door named in the Requirements (§2.2). Qwen2.5 has no smaller sibling and is not part of v7. Speculation in the chat command is planned as 0.7.1 (the owner's decision of 2026-12-04).
 - Greedy output identical to the target's own; Leviathan accept/reject with the residual distribution for sampling; distribution-equality tests.
 
 ### v8: Constrained decoding
