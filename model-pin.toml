@@ -59,6 +59,36 @@ bytes = 18683
 sha256 = "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4"
 role = "oracle"
 
+# The unquantized weights of the original model, for the second reference (FR-101, 2; plan task 3.6): fetched on
+# 2026-12-05 on the owner's go, bfloat16 in two shards (51.6 GB with the index). Oracle only; the engine never opens
+# them. They live in their own directory under models/ (not git); SHA-256 of both shards equals the hash the host
+# publishes, and the index's git blob ID equals the host's (889ab10e...). Read by oracle/real_reference.py --source hf.
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+directory = "gemma-4-26b-a4b-it-unquantized"
+path = "model-00001-of-00002.safetensors"
+bytes = 49907246508
+sha256 = "1127684971bbca40465435a5cad69d67ad603bf5e61c6dfd5561fae4a3bcfdb3"
+role = "oracle-unquantized"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+directory = "gemma-4-26b-a4b-it-unquantized"
+path = "model-00002-of-00002.safetensors"
+bytes = 1704763408
+sha256 = "aab47033e1e8a492ef8e581efae1cf36478d0433567e7729b3c1728bc8970db7"
+role = "oracle-unquantized"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+directory = "gemma-4-26b-a4b-it-unquantized"
+path = "model.safetensors.index.json"
+bytes = 103196
+sha256 = "907826a6e46ff454272bd6db1fee629d5531a2303be22986d825a0871d7dc7a7"
+role = "oracle-unquantized"
+
 # Not downloaded: the vision projector file `gemma-4-26B-it-mmproj.gguf` of the GGUF repository (the engine
-# never opens it, FR-90), and the unquantized weights of google/gemma-4-26B-A4B-it (the second reference,
-# fetched at Phase 3 after the owner's go, revision above).
+# never opens it, FR-90).

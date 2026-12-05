@@ -26,11 +26,11 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 3.5
 
-- [ ] Real same-weights run on one 40-token prompt and an 8-token continuation, timed per layer (dequantize, load, compute), peak memory, logits finite, top token sane, layer norms in a plausible range. Cites: FR-101, FR-6, Spec §19. Full text: the plan's task 3.5.
+- [x] Real same-weights run on one 40-token prompt and an 8-token continuation, timed per layer (dequantize, load, compute), peak memory, logits finite, top token sane, layer norms in a plausible range. Cites: FR-101, FR-6, Spec §19. Full text: the plan's task 3.5. Done 2026-12-05: 5 min 24 s, prompt A stored (plan §5).
 
 ## 3.6
 
-- [ ] The same for the unquantized path, the original `gemma-4-26B-A4B-it` (decision 2; download approved after 3.5's timing, decision 1): load one layer's bf16 weights, then the one prompt end to end, timed. Cites: FR-101, Spec §11, §19. Full text: the plan's task 3.6.
+- [x] The same for the unquantized path, the original `gemma-4-26B-A4B-it` (decision 2; download approved after 3.5's timing, decision 1): load one layer's bf16 weights, then the one prompt end to end, timed. Cites: FR-101, Spec §11, §19. Full text: the plan's task 3.6. Done 2026-12-05: 10 min 22 s, plus a teacher-forced pass for S-19 (plan §5).
 
 ## 3.7
 
@@ -38,7 +38,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 3.8
 
-- [ ] Price the full references from the measured per-layer times (prefill tokens in total, continuation steps, the long prompt's chunked attention, disk reads), write the table in §5, resolve Spec §19 item 3, and give the owner the figure before starting (decision 3). CPU only, at most 6 threads, `nice`d; each session only on the owner's explicit go after cooling is set up; resumable, stops at a checkpoint on thermal state serious or on the owner's stop. Cites: FR-101, FR-4, FR-6, Spec §11, §19. Full text: the plan's task 3.8.
+- [ ] Price the full references from the measured per-layer times (prefill tokens in total, continuation steps, the long prompt's chunked attention, disk reads), write the table in §5, resolve Spec §19 item 3, and give the owner the figure before starting (decision 3). CPU only, at most 6 threads, `nice`d; each session only on the owner's explicit go after cooling is set up; resumable, stops at a checkpoint on thermal state serious or on the owner's stop. Cites: FR-101, FR-4, FR-6, Spec §11, §19. Full text: the plan's task 3.8. Priced 2026-12-05 (about 53 and 92 minutes at 6 threads; plan §5); the sessions wait for the owner's go, so this stays open.
 
 ## 3.9
 

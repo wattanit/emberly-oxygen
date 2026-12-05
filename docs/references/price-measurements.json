@@ -1,0 +1,181 @@
+{
+ "prompts": [
+  {
+   "id": "english-short",
+   "category": "english",
+   "tokens": 31
+  },
+  {
+   "id": "english-medium",
+   "category": "english",
+   "tokens": 60
+  },
+  {
+   "id": "thai-short",
+   "category": "thai",
+   "tokens": 11
+  },
+  {
+   "id": "thai-medium",
+   "category": "thai",
+   "tokens": 77
+  },
+  {
+   "id": "code-rust",
+   "category": "code",
+   "tokens": 109
+  },
+  {
+   "id": "code-python",
+   "category": "code",
+   "tokens": 112
+  },
+  {
+   "id": "code-go",
+   "category": "code",
+   "tokens": 208
+  },
+  {
+   "id": "long-prose",
+   "category": "long",
+   "tokens": 501
+  },
+  {
+   "id": "long-code",
+   "category": "long",
+   "tokens": 494
+  },
+  {
+   "id": "utf8-split-emoji-gemma",
+   "category": "utf8-split",
+   "tokens": 47
+  },
+  {
+   "id": "utf8-split-cjk-gemma",
+   "category": "utf8-split",
+   "tokens": 40
+  },
+  {
+   "id": "long-go-gemma",
+   "category": "long",
+   "tokens": 526
+  },
+  {
+   "id": "long-32k-gemma",
+   "category": "xlong",
+   "tokens": 32701
+  }
+ ],
+ "layers": [
+  {
+   "layer": 0,
+   "kind": "sliding_attention",
+   "tokens": 1,
+   "chunk": null,
+   "compute_s": 0.01,
+   "dequantize_s": 1.94,
+   "finite": true
+  },
+  {
+   "layer": 0,
+   "kind": "sliding_attention",
+   "tokens": 40,
+   "chunk": null,
+   "compute_s": 0.07,
+   "dequantize_s": 1.94,
+   "finite": true
+  },
+  {
+   "layer": 0,
+   "kind": "sliding_attention",
+   "tokens": 512,
+   "chunk": null,
+   "compute_s": 0.15,
+   "dequantize_s": 1.94,
+   "finite": true
+  },
+  {
+   "layer": 0,
+   "kind": "sliding_attention",
+   "tokens": 2048,
+   "chunk": 512,
+   "compute_s": 0.59,
+   "dequantize_s": 1.94,
+   "finite": true
+  },
+  {
+   "layer": 0,
+   "kind": "sliding_attention",
+   "tokens": 4096,
+   "chunk": 512,
+   "compute_s": 1.15,
+   "dequantize_s": 1.94,
+   "finite": true
+  },
+  {
+   "layer": 0,
+   "kind": "sliding_attention",
+   "tokens": 8192,
+   "chunk": 512,
+   "compute_s": 2.28,
+   "dequantize_s": 1.94,
+   "finite": true
+  },
+  {
+   "layer": 5,
+   "kind": "full_attention",
+   "tokens": 1,
+   "chunk": null,
+   "compute_s": 0.01,
+   "dequantize_s": 1.87,
+   "finite": true
+  },
+  {
+   "layer": 5,
+   "kind": "full_attention",
+   "tokens": 40,
+   "chunk": null,
+   "compute_s": 0.08,
+   "dequantize_s": 1.87,
+   "finite": true
+  },
+  {
+   "layer": 5,
+   "kind": "full_attention",
+   "tokens": 512,
+   "chunk": null,
+   "compute_s": 0.18,
+   "dequantize_s": 1.87,
+   "finite": true
+  },
+  {
+   "layer": 5,
+   "kind": "full_attention",
+   "tokens": 2048,
+   "chunk": 512,
+   "compute_s": 0.73,
+   "dequantize_s": 1.87,
+   "finite": true
+  },
+  {
+   "layer": 5,
+   "kind": "full_attention",
+   "tokens": 4096,
+   "chunk": 512,
+   "compute_s": 1.56,
+   "dequantize_s": 1.87,
+   "finite": true
+  },
+  {
+   "layer": 5,
+   "kind": "full_attention",
+   "tokens": 8192,
+   "chunk": 512,
+   "compute_s": 3.25,
+   "dequantize_s": 1.87,
+   "finite": true
+  }
+ ],
+ "total_prompt_tokens": 34917,
+ "peak_gib": 20.2530517578125
+}
