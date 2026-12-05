@@ -2,7 +2,7 @@
 
 Working checklist for Phase 3 of the [implementation plan](../emberly-oxygen-implementation-plan-1.0.0-alpha.1.md) (M1, step 3). Tick items as they land; one phase is one commit, tests first.
 
-Proves: The reference library's Gemma 4 layers run layer by layer in 32-bit and equal its whole-model result on a tiny model, the real model runs end to end on one prompt through that path, the run time of the full references is measured and priced (Spec §19 item 3), and the full references are running in the background.
+Proves: The reference library's Gemma 4 layers run layer by layer in 32-bit and equal its whole-model result on a tiny model, the real model runs end to end on one prompt through that path, the run time of the full references is measured and priced (Spec §19 item 3), and the full references are started in capped sessions on the owner's go.
 
 Satisfies: FR-101, FR-3, FR-4, FR-6, S-5, HC-3, Spec §11, §19 (item 3).
 
@@ -30,7 +30,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 3.6
 
-- [ ] The same for the unquantized path (owner-approved download, decision 2): load one layer's bf16 weights, then the one prompt end to end, timed. Cites: FR-101, Spec §11, §19. Full text: the plan's task 3.6.
+- [ ] The same for the unquantized path, the original `gemma-4-26B-A4B-it` (decision 2; download approved after 3.5's timing, decision 1): load one layer's bf16 weights, then the one prompt end to end, timed. Cites: FR-101, Spec §11, §19. Full text: the plan's task 3.6.
 
 ## 3.7
 
@@ -38,12 +38,12 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 3.8
 
-- [ ] Price the full references from the measured per-layer times (prefill tokens in total, continuation steps, the long prompt's chunked attention, disk reads), write the table in §5, resolve Spec §19 item 3, and give the owner the figure before starting (decision 3). Cites: FR-101, FR-4, FR-6, Spec §11, §19. Full text: the plan's task 3.8.
+- [ ] Price the full references from the measured per-layer times (prefill tokens in total, continuation steps, the long prompt's chunked attention, disk reads), write the table in §5, resolve Spec §19 item 3, and give the owner the figure before starting (decision 3). CPU only, at most 6 threads, `nice`d; each session only on the owner's explicit go after cooling is set up; resumable, stops at a checkpoint on thermal state serious or on the owner's stop. Cites: FR-101, FR-4, FR-6, Spec §11, §19. Full text: the plan's task 3.8.
 
 ## 3.9
 
 - [ ] Gate: fast tier, including the oracle's own Python tests (layer-by-layer equals whole-model on the tiny models). Cites: Spec §17. Full text: the plan's task 3.9.
 
-Exit check: The tiny references and the layer-by-layer equality hold; prompt A's real reference is stored; the price of the full references is in §5 and Spec §19 item 3 is answered; both references are running (or the owner has chosen otherwise); fast tier passes.
+Exit check: The tiny references and the layer-by-layer equality hold; prompt A's real reference is stored; the price of the full references is in §5 and Spec §19 item 3 is answered; the owner has the price and the first reference session has run on the owner's go (or the owner has chosen to wait); fast tier passes.
 
-Notes: slow or real-model runs in this phase: see §4: one-prompt real runs 15 to 40 minutes each; full references 4 to 10 hours, unattended. Nothing is pushed, tagged or merged.
+Notes: slow or real-model runs in this phase: see §4: one-prompt real runs 15 to 40 minutes each; full references 4 to 10 hours of CPU (estimate), capped at 6 threads, in sessions on the owner's go. Nothing is pushed, tagged or merged.

@@ -10,7 +10,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 11.1
 
-- [ ] Check the background references: both finished, every stored file present and finite, sizes and hashes recorded, total run time written in §5 against Phase 3's price. Cites: FR-4, FR-101, Spec §11. Full text: the plan's task 11.1.
+- [ ] Check the references: both finished (if a session is still owed, ask the owner for the next go), every stored file present and finite, sizes and hashes recorded, total run time written in §5 against Phase 3's price. Cites: FR-4, FR-101, Spec §11. Full text: the plan's task 11.1.
 
 ## 11.2
 
