@@ -51,4 +51,4 @@ Notes: slow or real-model runs in this phase: see §4: one-prompt real runs 15 t
 ## 3.8 session runner (code done; sessions S1 to S4 wait for the owner's go)
 
 - [x] `oracle/reference_session.py`: layer-major, cached continuation, chunked long prompt, position subsets, resumable per layer, stop file and thermal stop; tests `test_reference_session.py`; smoke on prompt A against the stored reference.
-- [ ] S1 to S4, once the owner says go.
+- [x] S1 to S4 run 2026-12-05 to 06 (2 h 48 min, no stop; plan §5).

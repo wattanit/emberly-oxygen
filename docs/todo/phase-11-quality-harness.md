@@ -10,7 +10,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 11.1
 
-- [ ] **OPEN: no real reference exists yet** (the owner's go is pending). Done on the tiny references: the files and tensors are checked (finite, present, the right length), sizes and FNV-1a hashes recorded in a manifest, a tampered copy detected. Still to do when the real references finish: record their manifest, write their total run time in §5 against Phase 3's price. Original: Check the references: both finished (if a session is still owed, ask the owner for the next go), every stored file present and finite, sizes and hashes recorded, total run time written in §5 against Phase 3's price. Cites: FR-4, FR-101, Spec §11. Full text: the plan's task 11.1.
+- [x] **Done 2026-12-06 on the real references** (plan §5, Phase 3 sessions entry; manifests in `docs/references/`). (Written before the sessions:) Done on the tiny references: the files and tensors are checked (finite, present, the right length), sizes and FNV-1a hashes recorded in a manifest, a tampered copy detected. Still to do when the real references finish: record their manifest, write their total run time in §5 against Phase 3's price. Original: Check the references: both finished (if a session is still owed, ask the owner for the next go), every stored file present and finite, sizes and hashes recorded, total run time written in §5 against Phase 3's price. Cites: FR-4, FR-101, Spec §11. Full text: the plan's task 11.1.
 
 ## 11.2
 
