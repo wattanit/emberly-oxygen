@@ -33,7 +33,7 @@ pub fn to_f16_grid(v: &[f64]) -> Vec<f32> {
 }
 
 /// How the scales and nibbles of generated Q4_0 blocks are chosen.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Blocks {
     /// Random scales of ordinary size and random nibbles.
     Random,

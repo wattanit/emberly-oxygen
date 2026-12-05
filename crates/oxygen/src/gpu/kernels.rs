@@ -23,6 +23,9 @@ pub const NAMES: &[&str] = &[
     "experts_gate_up_f16",
     "experts_down_f16",
     "attention_decode_f16",
+    "attention_prompt_f16",
+    "rope_span_f16",
+    "matmul_q4_0_f16",
 ];
 
 pub struct Kernels {

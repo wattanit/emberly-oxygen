@@ -9,8 +9,8 @@ mod weights;
 
 #[cfg(feature = "negative-controls")]
 pub use layer::Fault;
-pub use decoder::{Decoder, DecoderError, DecoderOptions, StepError};
-pub use layer::{inv_freq, Dims, Layer, LayerError, Scratch};
+pub use decoder::{Decoder, Logits, DecoderError, DecoderOptions, StepError};
+pub use layer::{inv_freq, Dims, Layer, LayerError, Scratch, SpanScratch};
 pub use config::{validate_metadata, LayerKind, ModelError, TextConfig};
 pub use weights::{LoadError, LoadTimes, TensorRef, Weights, CONFIG_FILE};
 pub use tensors::{validate_tensors, TensorSummary, PENDING_OWNER_Q6K};

@@ -130,6 +130,80 @@ impl Scratch {
     }
 }
 
+/// The activation regions of a prompt pass over up to `n` positions: the regions of [`Scratch`], one row per position.
+pub struct SpanScratch {
+    n: usize,
+    n1: Region,
+    q_raw: Region,
+    q: Region,
+    k_raw: Region,
+    v_raw: Region,
+    attn: Region,
+    o: Region,
+    po: Region,
+    h1: Region,
+    n2: Region,
+    gate: Region,
+    up: Region,
+    act: Region,
+    down: Region,
+    d1: Region,
+    n3: Region,
+    top_index: Region,
+    top_weight: Region,
+    expert_act: Region,
+    experts_out: Region,
+    e2: Region,
+    sum: Region,
+    s2: Region,
+}
+
+impl SpanScratch {
+    /// Bytes of arena that `new` needs for `n` positions (with room for the alignment of each region).
+    pub fn bytes(c: &TextConfig, n: usize) -> usize {
+        let h = c.hidden as usize;
+        let max_hd = c.sliding_head_dim.max(c.global_head_dim) as usize;
+        let max_kv = c.sliding_kv_heads.max(c.global_kv_heads) as usize;
+        let (heads, dense, k, moe) = (c.heads as usize, c.dense_intermediate as usize, c.experts_used as usize, c.expert_intermediate as usize);
+        let f16s = n * (12 * h + 3 * heads * max_hd + 2 * max_kv * max_hd + 3 * dense + k * moe);
+        f16s * 2 + n * k * 8 + 256 * 64
+    }
+
+    pub fn new(arena: &mut Arena, c: &TextConfig, n: usize) -> Result<Self, GpuError> {
+        let h = c.hidden as usize;
+        let max_hd = c.sliding_head_dim.max(c.global_head_dim) as usize;
+        let max_kv = c.sliding_kv_heads.max(c.global_kv_heads) as usize;
+        let (heads, dense, k) = (c.heads as usize, c.dense_intermediate as usize, c.experts_used as usize);
+        let moe = c.expert_intermediate as usize;
+        Ok(Self {
+            n,
+            n1: arena.f16(n * h)?,
+            q_raw: arena.f16(n * heads * max_hd)?,
+            q: arena.f16(n * heads * max_hd)?,
+            k_raw: arena.f16(n * max_kv * max_hd)?,
+            v_raw: arena.f16(n * max_kv * max_hd)?,
+            attn: arena.f16(n * heads * max_hd)?,
+            o: arena.f16(n * h)?,
+            po: arena.f16(n * h)?,
+            h1: arena.f16(n * h)?,
+            n2: arena.f16(n * h)?,
+            gate: arena.f16(n * dense)?,
+            up: arena.f16(n * dense)?,
+            act: arena.f16(n * dense)?,
+            down: arena.f16(n * h)?,
+            d1: arena.f16(n * h)?,
+            n3: arena.f16(n * h)?,
+            top_index: arena.u32(n * k)?,
+            top_weight: arena.f32(n * k)?,
+            expert_act: arena.f16(n * k * moe)?,
+            experts_out: arena.f16(n * h)?,
+            e2: arena.f16(n * h)?,
+            sum: arena.f16(n * h)?,
+            s2: arena.f16(n * h)?,
+        })
+    }
+}
+
 /// Byte offsets of one layer's tensors in the wrapped file.
 struct Offsets {
     attn_norm: usize,
@@ -362,5 +436,126 @@ impl<'a> Layer<'a> {
         norm(cmds, at(s.sum), Some(self.off.post_ffw_norm), at(s.s2), h, 1);
         cmds.dispatch(k.get("add_scale_f16"), &[at(s.h1), at(s.s2), at(output), Arg::U32(h), wt(self.off.layer_output_scale)], Grid::elements(d.hidden));
         let _ = output;
+    }
+
+    /// Add this layer's kernels for the `n` tokens at positions `start ... start + n - 1`, reading `input` and writing
+    /// `output` (`n` rows of the hidden size in `arena`). The straightforward correct version (Spec §5.1, speed is
+    /// alpha.3): the projections and attention are batched over the chunk; the keys, values and the experts run
+    /// one token at a time with the decode kernels. The chunk's keys and values are all written before attention,
+    /// so on a sliding layer a chunk may hold at most `capacity - window + 1` positions (the decoder enforces it).
+    pub fn encode_span(&self, cmds: &mut Commands, arena: &Arena, s: &SpanScratch, input: Region, output: Region, start: usize, n: usize) {
+        assert!(n >= 1 && n <= s.n, "a span of {n} positions does not fit the scratch of {}", s.n);
+        assert!(self.kind == LayerKind::Sliding || start + n <= self.capacity, "positions {start}..{} are past the cache of {}", start + n, self.capacity);
+        assert!(self.kind == LayerKind::Global || n <= self.capacity - self.dims.window + 1, "a chunk of {n} does not fit the ring");
+        let (k, d) = (self.kernels, self.dims);
+        let (w, a) = (self.weights.buffer(), arena.buffer());
+        let at = |r: Region| Arg::At(a, r.offset);
+        let row = |r: Region, i: usize, width: usize| Arg::At(a, r.offset + i * width * 2);
+        let wt = |offset: usize| Arg::At(w, offset);
+        let (h, qd, kvd) = (d.hidden as u32, (d.heads * d.head_dim) as u32, (d.kv_heads * d.head_dim) as u32);
+        let hd = d.head_dim as u32;
+        let norm = |cmds: &mut Commands, x: Arg, weight: Option<usize>, out: Arg, len: u32, rows: usize| {
+            let wa = match weight {
+                Some(o) => wt(o),
+                None => wt(0),
+            };
+            cmds.dispatch(k.get("rmsnorm_f16"), &[x, wa, out, Arg::U32(len), Arg::F32(d.eps), Arg::U32(weight.is_some() as u32)], Grid::per_simd(rows));
+        };
+        let matmul = |cmds: &mut Commands, weight: usize, x: Arg, y: Arg, rows: u32, cols: u32| {
+            cmds.dispatch(
+                k.get("matmul_q4_0_f16"),
+                &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols), Arg::U32(n as u32)],
+                Grid { groups: (rows as usize).div_ceil(8) * n.div_ceil(8), threads: 64 },
+            );
+        };
+        let elements = |cmds: &mut Commands, name: &str, args: &[Arg], count: usize| cmds.dispatch(k.get(name), args, Grid::elements(count));
+        #[cfg(feature = "negative-controls")]
+        let (slot_shift, read_capacity) = match self.fault {
+            Some(Fault::CachePosition) => (1, self.capacity),
+            Some(Fault::RingWrap) => (0, self.capacity + 1),
+            _ => (0, self.capacity),
+        };
+        #[cfg(not(feature = "negative-controls"))]
+        let (slot_shift, read_capacity) = (0usize, self.capacity);
+
+        // attention
+        norm(cmds, at(input), Some(self.off.attn_norm), at(s.n1), h, n);
+        matmul(cmds, self.off.attn_q, at(s.n1), at(s.q_raw), qd, h);
+        norm(cmds, at(s.q_raw), Some(self.off.q_norm), at(s.q), hd, n * d.heads);
+        cmds.dispatch(
+            k.get("rope_span_f16"),
+            &[at(s.q), Arg::Buf(&self.inv_freq), Arg::U32(start as u32), Arg::U32(hd), Arg::U32(d.heads as u32)],
+            Grid::elements(n * d.heads * d.head_dim / 2),
+        );
+        matmul(cmds, self.off.attn_k, at(s.n1), at(s.k_raw), kvd, h);
+        let v_src = match self.off.attn_v {
+            Some(o) => {
+                matmul(cmds, o, at(s.n1), at(s.v_raw), kvd, h);
+                s.v_raw
+            }
+            None => s.k_raw,
+        };
+        for i in 0..n {
+            let slot = (start + i + slot_shift) % self.capacity;
+            let cache_at = slot * d.kv_heads * d.head_dim * 2;
+            norm(cmds, row(s.k_raw, i, d.kv_heads * d.head_dim), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, d.kv_heads);
+            cmds.dispatch(
+                k.get("rope_f16"),
+                &[Arg::At(&self.k_cache, cache_at), Arg::Buf(&self.inv_freq), Arg::U32((start + i) as u32), Arg::U32(hd)],
+                Grid { groups: d.kv_heads * d.head_dim / 2 / 32, threads: 32 },
+            );
+            norm(cmds, row(v_src, i, d.kv_heads * d.head_dim), None, Arg::At(&self.v_cache, cache_at), hd, d.kv_heads);
+        }
+        cmds.dispatch(
+            k.get("attention_prompt_f16"),
+            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(start as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32)],
+            Grid::per_simd(n * d.heads),
+        );
+        matmul(cmds, self.off.attn_output, at(s.attn), at(s.o), h, qd);
+        norm(cmds, at(s.o), Some(self.off.post_attention_norm), at(s.po), h, n);
+        elements(cmds, "add_f16", &[at(input), at(s.po), at(s.h1), Arg::U32(h * n as u32)], d.hidden * n);
+
+        // the dense path
+        norm(cmds, at(s.h1), Some(self.off.ffn_norm), at(s.n2), h, n);
+        matmul(cmds, self.off.ffn_gate, at(s.n2), at(s.gate), d.dense as u32, h);
+        matmul(cmds, self.off.ffn_up, at(s.n2), at(s.up), d.dense as u32, h);
+        elements(cmds, "geglu_f16", &[at(s.gate), at(s.up), at(s.act), Arg::U32((d.dense * n) as u32)], d.dense * n);
+        matmul(cmds, self.off.ffn_down, at(s.act), at(s.down), h, d.dense as u32);
+        norm(cmds, at(s.down), Some(self.off.post_ffw_norm_1), at(s.d1), h, n);
+
+        // the routed experts, one token at a time with the decode kernels
+        norm(cmds, at(s.h1), Some(self.off.pre_ffw_norm_2), at(s.n3), h, n);
+        #[cfg(feature = "negative-controls")]
+        let top_k = if self.fault == Some(Fault::SkipExpert) { d.top_k - 1 } else { d.top_k };
+        #[cfg(not(feature = "negative-controls"))]
+        let top_k = d.top_k;
+        for i in 0..n {
+            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
+            let tw = Arg::At(a, s.top_weight.offset + i * d.top_k * 4);
+            cmds.dispatch(
+                k.get("router_f16"),
+                &[row(s.h1, i, d.hidden), wt(self.off.gate_inp_scale), wt(self.off.gate_inp), wt(self.off.down_exps_scale), ti, tw, Arg::U32(h), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::F32(d.eps)],
+                Grid::one_group(128),
+            );
+            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
+            let tw = Arg::At(a, s.top_weight.offset + i * d.top_k * 4);
+            cmds.dispatch(
+                k.get("experts_gate_up_f16"),
+                &[wt(self.off.gate_up_exps), ti, row(s.n3, i, d.hidden), row(s.expert_act, i, d.top_k * d.moe), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
+                Grid::simd_rows(top_k * d.moe),
+            );
+            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
+            cmds.dispatch(
+                k.get("experts_down_f16"),
+                &[wt(self.off.down_exps), ti, tw, row(s.expert_act, i, d.top_k * d.moe), row(s.experts_out, i, d.hidden), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
+                Grid::simd_rows(d.hidden),
+            );
+        }
+        norm(cmds, at(s.experts_out), Some(self.off.post_ffw_norm_2), at(s.e2), h, n);
+
+        // the sum, its norm, the residual and the layer's scalar
+        elements(cmds, "add_f16", &[at(s.d1), at(s.e2), at(s.sum), Arg::U32(h * n as u32)], d.hidden * n);
+        norm(cmds, at(s.sum), Some(self.off.post_ffw_norm), at(s.s2), h, n);
+        elements(cmds, "add_scale_f16", &[at(s.h1), at(s.s2), at(output), Arg::U32(h * n as u32), wt(self.off.layer_output_scale)], d.hidden * n);
     }
 }

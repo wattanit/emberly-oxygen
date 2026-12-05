@@ -11,7 +11,7 @@ use crate::gpu::{Arena, Arg, Gpu, GpuError, Grid, Region};
 use crate::kv::{KvError, KvPlan};
 
 use super::config::LayerKind;
-use super::layer::{Layer, LayerError, Scratch};
+use super::layer::{Layer, LayerError, Scratch, SpanScratch};
 use super::weights::Weights;
 
 /// Activation space for one step: the scratch of a layer, two hidden-size vectors and the logits.
@@ -47,8 +47,19 @@ pub enum StepError {
     PastContext { position: usize, context: usize },
     #[error("token {token} at position {position} is outside the vocabulary of {vocab}")]
     TokenOutOfRange { token: u32, position: usize, vocab: usize },
+    #[error("a chunk of {chunk} positions is outside 1 to {limit} (the sliding ring's margin plus one)")]
+    ChunkSize { chunk: usize, limit: usize },
     #[error("step at position {position} failed: {source}")]
     Gpu { position: usize, source: GpuError },
+}
+
+/// Which positions of a prompt pass return logits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Logits {
+    /// Only the last position's (what generation needs; about 1 MB).
+    Last,
+    /// Every position's (tests and the quality harness; vocabulary times positions of 32-bit values).
+    All,
 }
 
 pub struct Decoder<'a> {
@@ -64,6 +75,7 @@ pub struct Decoder<'a> {
     embed_offset: usize,
     norm_offset: usize,
     context: usize,
+    margin: usize,
     position: usize,
 }
 
@@ -98,7 +110,7 @@ impl<'a> Decoder<'a> {
         let hidden = [arena.f16(h)?, arena.f16(h)?];
         let normed = arena.f16(h)?;
         let logits = arena.f32(c.vocab as usize)?;
-        Ok(Self { gpu, kernels, weights, layers, arena, scratch, hidden, normed, logits, embed_offset: embed.offset, norm_offset: norm.offset, context: options.context, position: 0 })
+        Ok(Self { gpu, kernels, weights, layers, arena, scratch, hidden, normed, logits, embed_offset: embed.offset, norm_offset: norm.offset, context: options.context, margin: options.margin, position: 0 })
     }
 
     /// Feed one token at the next position; the 32-bit, soft-capped logits for the token after it. A failed step
@@ -144,6 +156,93 @@ impl<'a> Decoder<'a> {
         cmds.finish().map_err(fail)?;
         self.position += 1;
         Ok(self.arena.read_f32(self.logits))
+    }
+
+    /// The prompt pass: feed `tokens` at the next positions in chunks of up to `chunk` positions, each chunk one
+    /// command buffer with batched kernels (Spec §2, §5.1). The keys and values land in the same ring and global
+    /// cache as the decode step's, so `step` continues from here. Returns the logits of the last position, or of
+    /// every position. A chunk is at most the ring's margin plus one position (the chunk's own keys are written
+    /// before attention reads, and must not overwrite what its first query still needs). A failure leaves the
+    /// position after the last chunk that finished; a refusal before any work changes nothing.
+    pub fn prefill(&mut self, tokens: &[u32], chunk: usize, logits: Logits) -> Result<Vec<Vec<f32>>, StepError> {
+        let c = &self.weights.config;
+        let limit = self.margin + 1;
+        if chunk == 0 || chunk > limit {
+            return Err(StepError::ChunkSize { chunk, limit });
+        }
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.position + tokens.len() > self.context {
+            return Err(StepError::PastContext { position: self.position, context: self.context });
+        }
+        if let Some(&token) = tokens.iter().find(|&&t| t as u64 >= c.vocab) {
+            return Err(StepError::TokenOutOfRange { token, position: self.position, vocab: c.vocab as usize });
+        }
+        let (h, vocab) = (c.hidden as usize, c.vocab as usize);
+        let n_max = chunk.min(tokens.len());
+        let position0 = self.position;
+        let fail = |source| StepError::Gpu { position: position0, source };
+        let logit_rows = if logits == Logits::All { n_max } else { 1 };
+        let bytes = SpanScratch::bytes(c, n_max) + 3 * n_max * h * 2 + logit_rows * vocab * 4 + 256 * 16;
+        let mut arena = Arena::new(self.gpu, bytes).map_err(fail)?;
+        let scratch = SpanScratch::new(&mut arena, c, n_max).map_err(fail)?;
+        let hidden = [arena.f16(n_max * h).map_err(fail)?, arena.f16(n_max * h).map_err(fail)?];
+        let normed = arena.f16(n_max * h).map_err(fail)?;
+        let out = arena.f32(logit_rows * vocab).map_err(fail)?;
+        let mut result = Vec::new();
+        let (w, a, k) = (self.weights.buffer(), arena.buffer(), self.kernels);
+        let chunks: Vec<&[u32]> = tokens.chunks(chunk).collect();
+        for (ci, part) in chunks.iter().enumerate() {
+            let (n, start) = (part.len(), self.position);
+            let fail = |source| StepError::Gpu { position: start, source };
+            let mut cmds = self.gpu.commands().map_err(fail)?;
+            for (i, &token) in part.iter().enumerate() {
+                cmds.dispatch(
+                    k.get("embed_q4_0"),
+                    &[Arg::At(w, self.embed_offset), Arg::U32(token), Arg::At(a, hidden[0].offset + i * h * 2), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
+                    Grid::elements(h),
+                );
+            }
+            let mut at = 0;
+            for layer in &self.layers {
+                layer.encode_span(&mut cmds, &arena, &scratch, hidden[at], hidden[1 - at], start, n);
+                at = 1 - at;
+            }
+            let last_chunk = ci + 1 == chunks.len();
+            // which rows get logits: all of them, or the last row of the last chunk
+            let rows: Vec<usize> = match logits {
+                Logits::All => (0..n).collect(),
+                Logits::Last if last_chunk => vec![n - 1],
+                Logits::Last => Vec::new(),
+            };
+            for (j, &i) in rows.iter().enumerate() {
+                cmds.dispatch(
+                    k.get("rmsnorm_f16"),
+                    &[Arg::At(a, hidden[at].offset + i * h * 2), Arg::At(w, self.norm_offset), Arg::At(a, normed.offset + j * h * 2), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
+                    Grid::per_simd(1),
+                );
+                cmds.dispatch(
+                    k.get("matvec_q4_0_f32"),
+                    &[Arg::At(w, self.embed_offset), Arg::At(a, normed.offset + j * h * 2), Arg::At(a, out.offset + j * vocab * 4), Arg::U32(vocab as u32), Arg::U32(h as u32)],
+                    Grid::simd_rows(vocab),
+                );
+            }
+            if !rows.is_empty() {
+                cmds.dispatch(
+                    k.get("softcap_f32"),
+                    &[Arg::At(a, out.offset), Arg::U32((rows.len() * vocab) as u32), Arg::F32(c.final_logit_softcap as f32)],
+                    Grid::elements(rows.len() * vocab),
+                );
+            }
+            cmds.finish().map_err(fail)?;
+            self.position += n;
+            if !rows.is_empty() {
+                let all = arena.read_f32(Region { offset: out.offset, count: rows.len() * vocab });
+                result.extend(all.chunks(vocab).map(|r| r.to_vec()));
+            }
+        }
+        Ok(result)
     }
 
     /// Positions fed so far.

@@ -85,6 +85,23 @@ kernel void rope_f16(device half* x [[buffer(0)]], device const float* inv_freq 
     x[b] = half(x1 * c + x0 * s);
 }
 
+// RoPE in place on [n, heads, head_dim] for positions start ... start + n - 1: rope_f16 for a span.
+kernel void rope_span_f16(device half* x [[buffer(0)]], device const float* inv_freq [[buffer(1)]],
+                          constant uint& start [[buffer(2)]], constant uint& head_dim [[buffer(3)]],
+                          constant uint& heads [[buffer(4)]], uint t [[thread_position_in_grid]],
+                          uint count [[threads_per_grid]]) {
+    uint half_dim = head_dim / 2;
+    uint per_token = heads * half_dim;
+    uint token = t / per_token, within = t % per_token;
+    uint head = within / half_dim, i = within % half_dim;
+    ulong a = ulong(token) * heads * head_dim + head * head_dim + i, b = a + half_dim;
+    float angle = float(start + token) * inv_freq[i];
+    float c = precise::cos(angle), s = precise::sin(angle);
+    float x0 = float(x[a]), x1 = float(x[b]);
+    x[a] = half(x0 * c - x1 * s);
+    x[b] = half(x1 * c + x0 * s);
+}
+
 kernel void add_f16(device const half* a [[buffer(0)]], device const half* b [[buffer(1)]],
                     device half* out [[buffer(2)]], constant uint& n [[buffer(3)]], uint i [[thread_position_in_grid]]) {
     if (i < n) { out[i] = half(float(a[i]) + float(b[i])); }
@@ -132,6 +149,47 @@ kernel void matvec_q4_0_f32(device const uchar* w [[buffer(0)]], device const ha
     uint blocks = cols / Q4_BLOCK;
     float s = simd_sum(q4_0_dot(w + ulong(row) * blocks * Q4_BYTES, x, blocks, lane));
     if (lane == 0) { y[row] = s; }
+}
+
+// Y[n, rows] = X[n, cols] W^T, W a Q4_0 matrix [rows, cols]. A threadgroup of 64 threads computes an 8 x 8 tile
+// (8 rows by 8 tokens), one output per thread, staging each 32-wide block of both operands in threadgroup
+// memory. A token's sum runs block by block, `d * (sum of 32 products)` added in order, like the matvec.
+constant uint MM_TILE = 8;
+kernel void matmul_q4_0_f16(device const uchar* w [[buffer(0)]], device const half* x [[buffer(1)]],
+                            device half* y [[buffer(2)]], constant uint& rows [[buffer(3)]],
+                            constant uint& cols [[buffer(4)]], constant uint& n [[buffer(5)]],
+                            uint group [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {
+    threadgroup float wt[MM_TILE][Q4_BLOCK];
+    threadgroup float xt[MM_TILE][Q4_BLOCK];
+    uint row_tiles = (rows + MM_TILE - 1) / MM_TILE;
+    uint row0 = (group % row_tiles) * MM_TILE, tok0 = (group / row_tiles) * MM_TILE;
+    uint blocks = cols / Q4_BLOCK;
+    uint r = tid % MM_TILE, t = tid / MM_TILE;   // this thread's output: row row0 + r, token tok0 + t
+    float sum = 0.0f;
+    for (uint b = 0; b < blocks; b++) {
+        for (uint e = tid; e < MM_TILE * Q4_BLOCK; e += 64) {
+            uint i = e / Q4_BLOCK, j = e % Q4_BLOCK;
+            uint row = row0 + i, tok = tok0 + i;
+            float wv = 0.0f, xv = 0.0f;
+            if (row < rows) {
+                device const uchar* blk = w + (ulong(row) * blocks + b) * Q4_BYTES;
+                uchar q = blk[2 + (j % 16)];
+                wv = float((j < 16 ? int(q & 15) : int(q >> 4)) - 8);   // the scale is applied once per block below
+            }
+            if (tok < n) { xv = float(x[ulong(tok) * cols + b * Q4_BLOCK + j]); }
+            wt[i][j] = wv;
+            xt[i][j] = xv;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (row0 + r < rows && tok0 + t < n) {
+            float d = float(*(device const half*)(w + (ulong(row0 + r) * blocks + b) * Q4_BYTES));
+            float acc = 0.0f;
+            for (uint j = 0; j < 16; j++) { acc += wt[r][j] * xt[t][j] + wt[r][j + 16] * xt[t][j + 16]; }
+            sum += d * acc;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (row0 + r < rows && tok0 + t < n) { y[ulong(tok0 + t) * rows + row0 + r] = half(sum); }
 }
 
 // ---- router and experts ----------------------------------------------------------------------------------
@@ -233,13 +291,10 @@ constant uint ATTN_MAX_PER_LANE = 16;   // head_dim up to 512
 // Decode attention for one query token: one SIMD group per query head, online softmax over the cached
 // positions, scale 1.0, causal by construction (the cache holds positions 0...position). `window` > 0 limits
 // the keys to the last `window` positions including this one. K and V are [slot, kv_head, head_dim], position p living in slot p % capacity (a ring on sliding layers).
-kernel void attention_decode_f16(device const half* q [[buffer(0)]], device const half* kc [[buffer(1)]],
-                                 device const half* vc [[buffer(2)]], device half* out [[buffer(3)]],
-                                 constant uint& heads [[buffer(4)]], constant uint& kv_heads [[buffer(5)]],
-                                 constant uint& head_dim [[buffer(6)]], constant uint& position [[buffer(7)]],
-                                 constant uint& window [[buffer(8)]], constant uint& capacity [[buffer(9)]],
-                                 uint head [[threadgroup_position_in_grid]],
-                                 uint lane [[thread_index_in_simdgroup]]) {
+// One query of attention for one head: online softmax over the keys it may see (shared by decode and prompt).
+inline void attend_head(device const half* q, device const half* kc, device const half* vc, device half* out,
+                        uint head, uint heads, uint kv_heads, uint head_dim, uint position, uint window,
+                        uint capacity, uint lane) {
     uint per_lane = head_dim / 32;
     uint kvh = head / (heads / kv_heads);
     float qv[ATTN_MAX_PER_LANE], acc[ATTN_MAX_PER_LANE];
@@ -259,4 +314,27 @@ kernel void attention_decode_f16(device const half* q [[buffer(0)]], device cons
         run_max = new_max;
     }
     for (uint m = 0; m < per_lane; m++) { out[head * head_dim + lane + 32 * m] = half(acc[m] / run_sum); }
+}
+
+kernel void attention_decode_f16(device const half* q [[buffer(0)]], device const half* kc [[buffer(1)]],
+                                 device const half* vc [[buffer(2)]], device half* out [[buffer(3)]],
+                                 constant uint& heads [[buffer(4)]], constant uint& kv_heads [[buffer(5)]],
+                                 constant uint& head_dim [[buffer(6)]], constant uint& position [[buffer(7)]],
+                                 constant uint& window [[buffer(8)]], constant uint& capacity [[buffer(9)]],
+                                 uint head [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    attend_head(q, kc, vc, out, head, heads, kv_heads, head_dim, position, window, capacity, lane);
+}
+
+// Attention for a chunk of queries at positions start ... start + n - 1 (q and out are [n, heads, head_dim]),
+// one SIMD group per (query, head): the same arithmetic as the decode kernel, so a query's result does not
+// depend on how the prompt was chunked. The cache already holds the chunk's own keys and values.
+kernel void attention_prompt_f16(device const half* q [[buffer(0)]], device const half* kc [[buffer(1)]],
+                                 device const half* vc [[buffer(2)]], device half* out [[buffer(3)]],
+                                 constant uint& heads [[buffer(4)]], constant uint& kv_heads [[buffer(5)]],
+                                 constant uint& head_dim [[buffer(6)]], constant uint& start [[buffer(7)]],
+                                 constant uint& window [[buffer(8)]], constant uint& capacity [[buffer(9)]],
+                                 uint item [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    uint query = item / heads, head = item % heads;
+    ulong row = ulong(query) * heads * head_dim;
+    attend_head(q + row, kc, vc, out + row, head, heads, kv_heads, head_dim, start + query, window, capacity, lane);
 }
