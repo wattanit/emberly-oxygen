@@ -83,6 +83,8 @@ pub fn run_engine(model_dir: &Path, reference: &ReferenceSet, options: &Options,
                 keep[p] = true;
             }
         }
+        let started = std::time::Instant::now();
+        eprintln!("quality: prompt {} ({}, {} positions): start", e.id, e.category, need);
         let mut decoder = new_decoder()?;
         let mut rows = Vec::with_capacity(wanted.len());
         for (c, part) in sequence.chunks(chunk).enumerate() {
@@ -105,6 +107,7 @@ pub fn run_engine(model_dir: &Path, reference: &ReferenceSet, options: &Options,
         run.continuations.push(tokens);
 
         run.layers.push(layer_errors(&gpu, &kernels, &weights, reference, k, hooks)?);
+        eprintln!("quality: prompt {}: done in {:.1} s", e.id, started.elapsed().as_secs_f64());
     }
     Ok(run)
 }

@@ -26,7 +26,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 7.5
 
-- [ ] **PENDING: needs prompt A's stored reference (the owner's go on reference runs).** Run every prompt the background references have finished so far, once, as a check on the first measures (reported only; the sweep is Phase 13). Cites: S-17, Spec §17. Full text: the plan's task 7.5.
+- [x] **Done 2026-12-06, report only** (plan §5, Phase 3 sessions entry; `docs/references/quality-real-first-report.txt`). Run every prompt the background references have finished so far, once, as a check on the first measures (reported only; the sweep is Phase 13). Cites: S-17, Spec §17. Full text: the plan's task 7.5.
 
 ## 7.6
 

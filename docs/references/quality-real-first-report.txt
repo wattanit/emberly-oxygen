@@ -1,0 +1,377 @@
+Quality report
+  engine files:           models/gemma-4-26b-a4b-it
+  same-weights reference: /Users/wattanit/emberly-oxygen-references/same-weights
+  unquantized reference:  /Users/wattanit/emberly-oxygen-references/unquantized
+
+No threshold is set (Requirements §11). Every figure below is a measurement. This report does not say whether a release meets a standard; the owner sets the thresholds from the first measurement on the real model.
+
+The stored references (FR-4)
+  reference.json                   522172 bytes  fnv1a-64 ac381077a27ddc24
+  reference.safetensors        4031383752 bytes  fnv1a-64 6cd0f3426153ba47
+  no problem found: every tensor is finite and every prompt's logits are present; the files match the recorded manifest
+
+Prompt tokens against the library's tokenizer (FR-13)
+  13 prompts: 13 equal, 0 without stored text (token IDs taken as given, not checked)
+
+S-17 agreement with the same weights, per category (never averaged)
+  category         prompts positions  top-token  largest err   median err    mean KL largest KL
+  english                2       217    0.9770       7.7285       0.4728    1.18e-2    7.64e-1
+  thai                   2       214    1.0000       9.0388       0.2974    4.93e-3    1.52e-1
+  code                   3       618    0.9854       7.1680       0.7731    7.19e-3    3.62e-1
+  long                   3      1710    0.9702      12.5596       0.5270    1.50e-2     1.72e0
+  utf8-split             2       213    0.8873      27.7822       1.1992    8.96e-2     1.18e1
+  xlong                  1       826    0.9370      11.5177       0.9433    2.35e-2     1.68e0
+  Positions that stand far above their prompt's typical error (more than 5 times its median; a way to find them, not a bound).
+  A flipped expert at a router near-tie is a known source of such a single position: the router's two nearest experts are level within 16-bit noise, and one position moves while its neighbours do not. A fault in a kernel or the cache moves many positions. These are reported, not removed from the figures above.
+  english-short (english) position 28: error 3.212 against a typical 0.221, KL 7.422e-2, reference top-two gap 1.160; its neighbours are typical (a single position)
+  english-short (english) position 31: error 6.028 against a typical 0.221, KL 6.687e-1, reference top-two gap 0.951; a neighbouring position is also high
+  english-short (english) position 32: error 3.527 against a typical 0.221, KL 5.258e-2, reference top-two gap 2.293; a neighbouring position is also high
+  english-short (english) position 33: error 4.300 against a typical 0.221, KL 5.798e-2, reference top-two gap 3.077; a neighbouring position is also high
+  english-short (english) position 34: error 2.857 against a typical 0.221, KL 2.558e-2, reference top-two gap 4.919; a neighbouring position is also high
+  english-short (english) position 64: error 3.177 against a typical 0.221, KL 1.152e-2, reference top-two gap 2.800; its neighbours are typical (a single position)
+  english-medium (english) position 2: error 5.221 against a typical 1.031, KL 9.967e-2, reference top-two gap 0.237; its neighbours are typical (a single position)
+  english-medium (english) position 29: error 7.728 against a typical 1.031, KL 7.643e-1, reference top-two gap 1.066; its neighbours are typical (a single position)
+  thai-medium (thai) position 7: error 3.596 against a typical 0.225, KL 8.994e-2, reference top-two gap 2.423; its neighbours are typical (a single position)
+  thai-medium (thai) position 11: error 1.306 against a typical 0.225, KL 2.073e-3, reference top-two gap 4.377; a neighbouring position is also high
+  thai-medium (thai) position 12: error 2.027 against a typical 0.225, KL 6.650e-2, reference top-two gap 2.187; a neighbouring position is also high
+  thai-medium (thai) position 13: error 9.039 against a typical 0.225, KL 1.520e-1, reference top-two gap 1.555; a neighbouring position is also high
+  thai-medium (thai) position 15: error 1.506 against a typical 0.225, KL 3.377e-2, reference top-two gap 0.397; its neighbours are typical (a single position)
+  thai-medium (thai) position 22: error 1.642 against a typical 0.225, KL 7.487e-3, reference top-two gap 1.124; its neighbours are typical (a single position)
+  thai-medium (thai) position 41: error 4.874 against a typical 0.225, KL 1.108e-1, reference top-two gap 3.905; its neighbours are typical (a single position)
+  thai-medium (thai) position 54: error 1.147 against a typical 0.225, KL 1.502e-3, reference top-two gap 2.946; its neighbours are typical (a single position)
+  thai-medium (thai) position 57: error 2.632 against a typical 0.225, KL 7.259e-2, reference top-two gap 0.377; its neighbours are typical (a single position)
+  thai-medium (thai) position 64: error 1.870 against a typical 0.225, KL 1.152e-3, reference top-two gap 1.460; a neighbouring position is also high
+  thai-medium (thai) position 65: error 2.297 against a typical 0.225, KL 5.789e-2, reference top-two gap 1.882; a neighbouring position is also high
+  thai-medium (thai) position 70: error 3.725 against a typical 0.225, KL 1.198e-2, reference top-two gap 3.341; a neighbouring position is also high
+  thai-medium (thai) position 71: error 4.816 against a typical 0.225, KL 9.838e-2, reference top-two gap 0.771; a neighbouring position is also high
+  thai-medium (thai) position 76: error 4.483 against a typical 0.225, KL 2.371e-2, reference top-two gap 2.587; a neighbouring position is also high
+  thai-medium (thai) position 77: error 3.327 against a typical 0.225, KL 8.979e-2, reference top-two gap 0.250; a neighbouring position is also high
+  thai-medium (thai) position 78: error 1.508 against a typical 0.225, KL 1.125e-2, reference top-two gap 0.664; a neighbouring position is also high
+  thai-medium (thai) position 79: error 1.258 against a typical 0.225, KL 1.027e-2, reference top-two gap 1.059; a neighbouring position is also high
+  thai-medium (thai) position 80: error 1.146 against a typical 0.225, KL 5.961e-3, reference top-two gap 0.558; a neighbouring position is also high
+  thai-medium (thai) position 89: error 2.191 against a typical 0.225, KL 5.714e-3, reference top-two gap 6.253; its neighbours are typical (a single position)
+  thai-medium (thai) position 94: error 2.682 against a typical 0.225, KL 2.263e-6, reference top-two gap 9.782; its neighbours are typical (a single position)
+  thai-medium (thai) position 135: error 1.206 against a typical 0.225, KL 2.782e-4, reference top-two gap 2.079; its neighbours are typical (a single position)
+  code-rust (code) position 8: error 2.762 against a typical 0.417, KL 6.246e-4, reference top-two gap 6.359; its neighbours are typical (a single position)
+  code-rust (code) position 25: error 2.517 against a typical 0.417, KL 1.161e-2, reference top-two gap 2.007; its neighbours are typical (a single position)
+  code-rust (code) position 60: error 2.798 against a typical 0.417, KL 2.344e-4, reference top-two gap 7.076; its neighbours are typical (a single position)
+  code-rust (code) position 76: error 2.230 against a typical 0.417, KL 3.676e-5, reference top-two gap 10.949; a neighbouring position is also high
+  code-rust (code) position 77: error 3.755 against a typical 0.417, KL 5.189e-2, reference top-two gap 3.072; a neighbouring position is also high
+  code-rust (code) position 88: error 2.298 against a typical 0.417, KL 1.190e-1, reference top-two gap 2.086; its neighbours are typical (a single position)
+  code-rust (code) position 91: error 3.339 against a typical 0.417, KL 1.110e-1, reference top-two gap 0.135; its neighbours are typical (a single position)
+  code-rust (code) position 103: error 2.152 against a typical 0.417, KL 3.320e-2, reference top-two gap 0.495; its neighbours are typical (a single position)
+  code-rust (code) position 106: error 2.918 against a typical 0.417, KL 1.010e-1, reference top-two gap 0.102; its neighbours are typical (a single position)
+  code-rust (code) position 112: error 2.236 against a typical 0.417, KL 1.700e-3, reference top-two gap 0.994; its neighbours are typical (a single position)
+  code-python (code) position 96: error 6.542 against a typical 1.214, KL 4.561e-2, reference top-two gap 1.228; its neighbours are typical (a single position)
+  code-go (code) position 94: error 4.816 against a typical 0.878, KL 3.619e-1, reference top-two gap 1.596; its neighbours are typical (a single position)
+  code-go (code) position 107: error 5.381 against a typical 0.878, KL 4.563e-3, reference top-two gap 5.909; its neighbours are typical (a single position)
+  code-go (code) position 129: error 4.606 against a typical 0.878, KL 2.537e-2, reference top-two gap 4.488; its neighbours are typical (a single position)
+  code-go (code) position 143: error 5.897 against a typical 0.878, KL 6.060e-2, reference top-two gap 4.383; its neighbours are typical (a single position)
+  code-go (code) position 151: error 5.659 against a typical 0.878, KL 1.153e-2, reference top-two gap 3.922; its neighbours are typical (a single position)
+  code-go (code) position 155: error 5.035 against a typical 0.878, KL 1.855e-4, reference top-two gap 8.462; its neighbours are typical (a single position)
+  code-go (code) position 162: error 6.019 against a typical 0.878, KL 1.432e-1, reference top-two gap 0.316; its neighbours are typical (a single position)
+  code-go (code) position 179: error 5.944 against a typical 0.878, KL 2.474e-1, reference top-two gap 0.384; its neighbours are typical (a single position)
+  code-go (code) position 232: error 6.254 against a typical 0.878, KL 1.601e-3, reference top-two gap 4.962; its neighbours are typical (a single position)
+  code-go (code) position 238: error 7.168 against a typical 0.878, KL 8.385e-3, reference top-two gap 3.774; its neighbours are typical (a single position)
+  code-go (code) position 248: error 5.911 against a typical 0.878, KL 2.675e-2, reference top-two gap 5.136; its neighbours are typical (a single position)
+  code-go (code) position 265: error 5.132 against a typical 0.878, KL 7.201e-4, reference top-two gap 5.797; its neighbours are typical (a single position)
+  code-go (code) position 268: error 6.091 against a typical 0.878, KL 1.934e-3, reference top-two gap 6.578; its neighbours are typical (a single position)
+  long-prose (long) position 27: error 3.433 against a typical 0.231, KL 4.281e-2, reference top-two gap 0.189; its neighbours are typical (a single position)
+  long-prose (long) position 30: error 4.468 against a typical 0.231, KL 2.091e-1, reference top-two gap 0.097; its neighbours are typical (a single position)
+  long-prose (long) position 40: error 1.404 against a typical 0.231, KL 1.646e-2, reference top-two gap 1.270; its neighbours are typical (a single position)
+  long-prose (long) position 46: error 1.308 against a typical 0.231, KL 8.654e-3, reference top-two gap 0.191; its neighbours are typical (a single position)
+  long-prose (long) position 52: error 2.452 against a typical 0.231, KL 2.268e-2, reference top-two gap 1.212; a neighbouring position is also high
+  long-prose (long) position 53: error 2.524 against a typical 0.231, KL 7.045e-4, reference top-two gap 3.547; a neighbouring position is also high
+  long-prose (long) position 54: error 2.054 against a typical 0.231, KL 3.300e-2, reference top-two gap 0.378; a neighbouring position is also high
+  long-prose (long) position 60: error 1.256 against a typical 0.231, KL 1.240e-2, reference top-two gap 1.618; its neighbours are typical (a single position)
+  long-prose (long) position 66: error 1.733 against a typical 0.231, KL 7.345e-3, reference top-two gap 0.821; its neighbours are typical (a single position)
+  long-prose (long) position 68: error 5.415 against a typical 0.231, KL 2.178e-3, reference top-two gap 1.111; its neighbours are typical (a single position)
+  long-prose (long) position 82: error 3.209 against a typical 0.231, KL 1.022e-1, reference top-two gap 1.099; its neighbours are typical (a single position)
+  long-prose (long) position 98: error 1.344 against a typical 0.231, KL 1.317e-2, reference top-two gap 0.082; a neighbouring position is also high
+  long-prose (long) position 99: error 2.577 against a typical 0.231, KL 1.218e-1, reference top-two gap 0.286; a neighbouring position is also high
+  long-prose (long) position 121: error 2.069 against a typical 0.231, KL 1.512e-2, reference top-two gap 0.227; its neighbours are typical (a single position)
+  long-prose (long) position 123: error 2.085 against a typical 0.231, KL 7.204e-2, reference top-two gap 0.151; a neighbouring position is also high
+  long-prose (long) position 124: error 3.975 against a typical 0.231, KL 5.457e-2, reference top-two gap 1.077; a neighbouring position is also high
+  long-prose (long) position 132: error 1.911 against a typical 0.231, KL 3.289e-2, reference top-two gap 1.129; its neighbours are typical (a single position)
+  long-prose (long) position 134: error 2.740 against a typical 0.231, KL 8.004e-2, reference top-two gap 0.912; its neighbours are typical (a single position)
+  long-prose (long) position 151: error 1.728 against a typical 0.231, KL 7.421e-3, reference top-two gap 0.621; its neighbours are typical (a single position)
+  long-prose (long) position 157: error 3.260 against a typical 0.231, KL 3.801e-2, reference top-two gap 1.742; its neighbours are typical (a single position)
+  long-prose (long) position 159: error 1.431 against a typical 0.231, KL 3.793e-3, reference top-two gap 3.191; a neighbouring position is also high
+  long-prose (long) position 160: error 1.418 against a typical 0.231, KL 1.077e-2, reference top-two gap 3.598; a neighbouring position is also high
+  long-prose (long) position 164: error 6.713 against a typical 0.231, KL 4.973e-2, reference top-two gap 1.910; a neighbouring position is also high
+  long-prose (long) position 165: error 8.755 against a typical 0.231, KL 6.174e-1, reference top-two gap 0.157; a neighbouring position is also high
+  long-prose (long) position 166: error 1.328 against a typical 0.231, KL 1.362e-2, reference top-two gap 0.228; a neighbouring position is also high
+  long-prose (long) position 170: error 3.601 against a typical 0.231, KL 2.239e-2, reference top-two gap 1.963; its neighbours are typical (a single position)
+  long-prose (long) position 174: error 2.207 against a typical 0.231, KL 1.752e-2, reference top-two gap 0.664; its neighbours are typical (a single position)
+  long-prose (long) position 177: error 2.047 against a typical 0.231, KL 1.078e-3, reference top-two gap 3.350; its neighbours are typical (a single position)
+  long-prose (long) position 183: error 1.569 against a typical 0.231, KL 8.199e-3, reference top-two gap 1.355; its neighbours are typical (a single position)
+  long-prose (long) position 195: error 2.716 against a typical 0.231, KL 6.554e-2, reference top-two gap 0.685; its neighbours are typical (a single position)
+  long-prose (long) position 201: error 2.379 against a typical 0.231, KL 2.195e-2, reference top-two gap 1.430; its neighbours are typical (a single position)
+  long-prose (long) position 203: error 2.757 against a typical 0.231, KL 4.656e-2, reference top-two gap 0.874; its neighbours are typical (a single position)
+  long-prose (long) position 205: error 2.885 against a typical 0.231, KL 6.957e-2, reference top-two gap 0.398; its neighbours are typical (a single position)
+  long-prose (long) position 210: error 1.415 against a typical 0.231, KL 2.426e-3, reference top-two gap 2.959; its neighbours are typical (a single position)
+  long-prose (long) position 214: error 2.484 against a typical 0.231, KL 3.864e-2, reference top-two gap 0.934; its neighbours are typical (a single position)
+  long-prose (long) position 217: error 2.682 against a typical 0.231, KL 1.168e-1, reference top-two gap 0.725; its neighbours are typical (a single position)
+  long-prose (long) position 220: error 5.410 against a typical 0.231, KL 1.784e-1, reference top-two gap 0.057; a neighbouring position is also high
+  long-prose (long) position 221: error 1.289 against a typical 0.231, KL 5.257e-3, reference top-two gap 1.187; a neighbouring position is also high
+  long-prose (long) position 226: error 1.703 against a typical 0.231, KL 3.378e-2, reference top-two gap 0.794; its neighbours are typical (a single position)
+  long-prose (long) position 232: error 4.234 against a typical 0.231, KL 1.337e-1, reference top-two gap 0.277; its neighbours are typical (a single position)
+  long-prose (long) position 234: error 2.034 against a typical 0.231, KL 8.172e-3, reference top-two gap 3.245; a neighbouring position is also high
+  long-prose (long) position 235: error 2.785 against a typical 0.231, KL 1.439e-3, reference top-two gap 3.276; a neighbouring position is also high
+  long-prose (long) position 238: error 2.653 against a typical 0.231, KL 1.072e-1, reference top-two gap 0.435; a neighbouring position is also high
+  long-prose (long) position 239: error 4.279 against a typical 0.231, KL 9.832e-2, reference top-two gap 0.084; a neighbouring position is also high
+  long-prose (long) position 243: error 2.972 against a typical 0.231, KL 7.415e-3, reference top-two gap 1.266; its neighbours are typical (a single position)
+  long-prose (long) position 247: error 1.409 against a typical 0.231, KL 5.125e-3, reference top-two gap 0.207; its neighbours are typical (a single position)
+  long-prose (long) position 252: error 4.555 against a typical 0.231, KL 8.280e-3, reference top-two gap 3.076; a neighbouring position is also high
+  long-prose (long) position 253: error 2.166 against a typical 0.231, KL 6.655e-3, reference top-two gap 4.493; a neighbouring position is also high
+  long-prose (long) position 271: error 1.940 against a typical 0.231, KL 6.555e-2, reference top-two gap 0.521; its neighbours are typical (a single position)
+  long-prose (long) position 274: error 6.292 against a typical 0.231, KL 4.986e-1, reference top-two gap 2.546; its neighbours are typical (a single position)
+  long-prose (long) position 278: error 3.130 against a typical 0.231, KL 2.010e-2, reference top-two gap 0.124; its neighbours are typical (a single position)
+  long-prose (long) position 282: error 5.352 against a typical 0.231, KL 3.551e-1, reference top-two gap 0.456; its neighbours are typical (a single position)
+  long-prose (long) position 291: error 3.083 against a typical 0.231, KL 1.326e-1, reference top-two gap 0.410; its neighbours are typical (a single position)
+  long-prose (long) position 293: error 2.972 against a typical 0.231, KL 1.946e-3, reference top-two gap 4.702; a neighbouring position is also high
+  long-prose (long) position 294: error 4.643 against a typical 0.231, KL 1.407e-1, reference top-two gap 0.313; a neighbouring position is also high
+  long-prose (long) position 308: error 1.370 against a typical 0.231, KL 2.099e-2, reference top-two gap 1.048; its neighbours are typical (a single position)
+  long-prose (long) position 320: error 2.446 against a typical 0.231, KL 6.400e-2, reference top-two gap 0.312; its neighbours are typical (a single position)
+  long-prose (long) position 329: error 3.499 against a typical 0.231, KL 9.219e-2, reference top-two gap 0.133; its neighbours are typical (a single position)
+  long-prose (long) position 334: error 3.832 against a typical 0.231, KL 3.174e-2, reference top-two gap 0.058; its neighbours are typical (a single position)
+  long-prose (long) position 339: error 3.867 against a typical 0.231, KL 2.457e-2, reference top-two gap 1.020; a neighbouring position is also high
+  long-prose (long) position 340: error 3.782 against a typical 0.231, KL 2.232e-3, reference top-two gap 3.485; a neighbouring position is also high
+  long-prose (long) position 344: error 2.131 against a typical 0.231, KL 3.425e-2, reference top-two gap 0.682; its neighbours are typical (a single position)
+  long-prose (long) position 346: error 2.061 against a typical 0.231, KL 2.661e-2, reference top-two gap 1.066; its neighbours are typical (a single position)
+  long-prose (long) position 358: error 1.715 against a typical 0.231, KL 2.714e-2, reference top-two gap 0.089; its neighbours are typical (a single position)
+  long-prose (long) position 361: error 1.810 against a typical 0.231, KL 1.544e-2, reference top-two gap 2.442; its neighbours are typical (a single position)
+  long-prose (long) position 368: error 1.991 against a typical 0.231, KL 1.350e-1, reference top-two gap 0.166; its neighbours are typical (a single position)
+  long-prose (long) position 372: error 2.256 against a typical 0.231, KL 1.346e-2, reference top-two gap 0.125; a neighbouring position is also high
+  long-prose (long) position 373: error 3.469 against a typical 0.231, KL 6.665e-2, reference top-two gap 0.012; a neighbouring position is also high
+  long-prose (long) position 375: error 1.314 against a typical 0.231, KL 1.065e-3, reference top-two gap 3.006; its neighbours are typical (a single position)
+  long-prose (long) position 377: error 2.928 against a typical 0.231, KL 6.825e-2, reference top-two gap 1.015; its neighbours are typical (a single position)
+  long-prose (long) position 383: error 3.461 against a typical 0.231, KL 7.282e-3, reference top-two gap 1.678; a neighbouring position is also high
+  long-prose (long) position 384: error 2.796 against a typical 0.231, KL 7.316e-2, reference top-two gap 0.108; a neighbouring position is also high
+  long-prose (long) position 385: error 3.033 against a typical 0.231, KL 7.380e-2, reference top-two gap 0.327; a neighbouring position is also high
+  long-prose (long) position 386: error 3.763 against a typical 0.231, KL 3.744e-2, reference top-two gap 1.017; a neighbouring position is also high
+  long-prose (long) position 397: error 1.302 against a typical 0.231, KL 1.418e-2, reference top-two gap 0.613; a neighbouring position is also high
+  long-prose (long) position 398: error 3.634 against a typical 0.231, KL 1.644e-1, reference top-two gap 0.275; a neighbouring position is also high
+  long-prose (long) position 417: error 2.486 against a typical 0.231, KL 1.554e-2, reference top-two gap 2.469; its neighbours are typical (a single position)
+  long-prose (long) position 423: error 2.640 against a typical 0.231, KL 5.054e-2, reference top-two gap 0.080; its neighbours are typical (a single position)
+  long-prose (long) position 436: error 3.125 against a typical 0.231, KL 7.042e-2, reference top-two gap 0.611; its neighbours are typical (a single position)
+  long-prose (long) position 448: error 1.620 against a typical 0.231, KL 2.072e-2, reference top-two gap 1.216; its neighbours are typical (a single position)
+  long-prose (long) position 455: error 1.818 against a typical 0.231, KL 3.345e-2, reference top-two gap 1.705; its neighbours are typical (a single position)
+  long-prose (long) position 460: error 1.365 against a typical 0.231, KL 3.536e-3, reference top-two gap 0.718; a neighbouring position is also high
+  long-prose (long) position 461: error 1.162 against a typical 0.231, KL 4.838e-3, reference top-two gap 2.170; a neighbouring position is also high
+  long-prose (long) position 477: error 2.192 against a typical 0.231, KL 1.111e-2, reference top-two gap 0.390; a neighbouring position is also high
+  long-prose (long) position 478: error 1.253 against a typical 0.231, KL 1.683e-2, reference top-two gap 0.358; a neighbouring position is also high
+  long-prose (long) position 480: error 1.977 against a typical 0.231, KL 2.213e-4, reference top-two gap 6.462; its neighbours are typical (a single position)
+  long-prose (long) position 482: error 3.762 against a typical 0.231, KL 4.453e-2, reference top-two gap 0.009; its neighbours are typical (a single position)
+  long-prose (long) position 484: error 2.679 against a typical 0.231, KL 1.021e-1, reference top-two gap 0.293; its neighbours are typical (a single position)
+  long-prose (long) position 487: error 1.156 against a typical 0.231, KL 9.520e-3, reference top-two gap 0.518; its neighbours are typical (a single position)
+  long-prose (long) position 494: error 2.408 against a typical 0.231, KL 4.732e-3, reference top-two gap 1.263; its neighbours are typical (a single position)
+  long-prose (long) position 501: error 2.262 against a typical 0.231, KL 3.229e-2, reference top-two gap 0.631; its neighbours are typical (a single position)
+  long-prose (long) position 504: error 1.214 against a typical 0.231, KL 4.701e-3, reference top-two gap 0.710; a neighbouring position is also high
+  long-prose (long) position 505: error 2.953 against a typical 0.231, KL 6.287e-2, reference top-two gap 1.576; a neighbouring position is also high
+  long-prose (long) position 506: error 5.320 against a typical 0.231, KL 1.367e-1, reference top-two gap 0.360; a neighbouring position is also high
+  long-prose (long) position 507: error 1.289 against a typical 0.231, KL 6.987e-3, reference top-two gap 2.764; a neighbouring position is also high
+  long-prose (long) position 508: error 1.508 against a typical 0.231, KL 1.107e-2, reference top-two gap 1.193; a neighbouring position is also high
+  long-prose (long) position 511: error 3.688 against a typical 0.231, KL 1.780e-2, reference top-two gap 5.022; its neighbours are typical (a single position)
+  long-prose (long) position 515: error 1.702 against a typical 0.231, KL 3.284e-4, reference top-two gap 6.249; its neighbours are typical (a single position)
+  long-prose (long) position 518: error 2.187 against a typical 0.231, KL 7.111e-4, reference top-two gap 6.073; a neighbouring position is also high
+  long-prose (long) position 519: error 1.578 against a typical 0.231, KL 5.272e-5, reference top-two gap 7.723; a neighbouring position is also high
+  long-prose (long) position 520: error 2.845 against a typical 0.231, KL 3.305e-3, reference top-two gap 5.871; a neighbouring position is also high
+  long-prose (long) position 522: error 4.427 against a typical 0.231, KL 2.130e-2, reference top-two gap 5.326; a neighbouring position is also high
+  long-prose (long) position 523: error 6.348 against a typical 0.231, KL 3.022e-2, reference top-two gap 4.500; a neighbouring position is also high
+  long-prose (long) position 524: error 1.499 against a typical 0.231, KL 5.835e-4, reference top-two gap 5.137; a neighbouring position is also high
+  long-prose (long) position 525: error 1.476 against a typical 0.231, KL 5.419e-4, reference top-two gap 6.382; a neighbouring position is also high
+  long-prose (long) position 526: error 4.284 against a typical 0.231, KL 3.878e-2, reference top-two gap 4.332; a neighbouring position is also high
+  long-prose (long) position 527: error 1.534 against a typical 0.231, KL 2.898e-4, reference top-two gap 5.353; a neighbouring position is also high
+  long-prose (long) position 528: error 2.651 against a typical 0.231, KL 4.242e-3, reference top-two gap 4.264; a neighbouring position is also high
+  long-prose (long) position 529: error 2.356 against a typical 0.231, KL 1.547e-2, reference top-two gap 2.223; a neighbouring position is also high
+  long-prose (long) position 530: error 1.287 against a typical 0.231, KL 2.838e-4, reference top-two gap 4.934; a neighbouring position is also high
+  long-prose (long) position 531: error 2.026 against a typical 0.231, KL 2.969e-3, reference top-two gap 6.730; a neighbouring position is also high
+  long-prose (long) position 532: error 4.493 against a typical 0.231, KL 7.047e-2, reference top-two gap 3.691; a neighbouring position is also high
+  long-prose (long) position 533: error 1.435 against a typical 0.231, KL 3.138e-4, reference top-two gap 4.677; a neighbouring position is also high
+  long-prose (long) position 534: error 6.008 against a typical 0.231, KL 1.405e-2, reference top-two gap 4.783; a neighbouring position is also high
+  long-prose (long) position 535: error 2.837 against a typical 0.231, KL 1.222e-2, reference top-two gap 3.832; a neighbouring position is also high
+  long-prose (long) position 536: error 1.903 against a typical 0.231, KL 6.852e-4, reference top-two gap 4.902; a neighbouring position is also high
+  long-prose (long) position 537: error 2.197 against a typical 0.231, KL 2.215e-3, reference top-two gap 6.619; a neighbouring position is also high
+  long-prose (long) position 538: error 4.281 against a typical 0.231, KL 3.459e-1, reference top-two gap 0.865; a neighbouring position is also high
+  long-prose (long) position 539: error 2.030 against a typical 0.231, KL 3.511e-3, reference top-two gap 4.931; a neighbouring position is also high
+  long-prose (long) position 540: error 1.890 against a typical 0.231, KL 7.259e-4, reference top-two gap 6.942; a neighbouring position is also high
+  long-prose (long) position 541: error 1.595 against a typical 0.231, KL 1.729e-3, reference top-two gap 4.458; a neighbouring position is also high
+  long-prose (long) position 543: error 2.967 against a typical 0.231, KL 6.120e-3, reference top-two gap 5.380; a neighbouring position is also high
+  long-prose (long) position 544: error 2.551 against a typical 0.231, KL 1.325e-2, reference top-two gap 3.918; a neighbouring position is also high
+  long-prose (long) position 546: error 1.570 against a typical 0.231, KL 6.260e-4, reference top-two gap 5.877; a neighbouring position is also high
+  long-prose (long) position 547: error 1.424 against a typical 0.231, KL 2.837e-3, reference top-two gap 4.364; a neighbouring position is also high
+  long-prose (long) position 548: error 1.159 against a typical 0.231, KL 3.625e-4, reference top-two gap 5.665; a neighbouring position is also high
+  long-prose (long) position 549: error 3.510 against a typical 0.231, KL 1.340e-2, reference top-two gap 5.574; a neighbouring position is also high
+  long-prose (long) position 550: error 3.510 against a typical 0.231, KL 5.737e-2, reference top-two gap 4.729; a neighbouring position is also high
+  long-prose (long) position 551: error 1.622 against a typical 0.231, KL 9.388e-4, reference top-two gap 5.424; a neighbouring position is also high
+  long-prose (long) position 552: error 2.934 against a typical 0.231, KL 3.982e-3, reference top-two gap 5.029; a neighbouring position is also high
+  long-prose (long) position 553: error 1.393 against a typical 0.231, KL 1.734e-2, reference top-two gap 0.610; a neighbouring position is also high
+  long-prose (long) position 554: error 2.624 against a typical 0.231, KL 1.559e-3, reference top-two gap 5.517; a neighbouring position is also high
+  long-prose (long) position 555: error 5.281 against a typical 0.231, KL 1.819e-2, reference top-two gap 4.749; a neighbouring position is also high
+  long-prose (long) position 556: error 4.422 against a typical 0.231, KL 3.763e-2, reference top-two gap 3.753; a neighbouring position is also high
+  long-prose (long) position 557: error 2.428 against a typical 0.231, KL 4.793e-3, reference top-two gap 5.060; a neighbouring position is also high
+  long-prose (long) position 558: error 3.026 against a typical 0.231, KL 3.800e-2, reference top-two gap 2.827; a neighbouring position is also high
+  long-prose (long) position 559: error 3.165 against a typical 0.231, KL 2.228e-2, reference top-two gap 3.210; a neighbouring position is also high
+  long-prose (long) position 560: error 1.286 against a typical 0.231, KL 5.436e-4, reference top-two gap 5.422; a neighbouring position is also high
+  long-prose (long) position 561: error 3.552 against a typical 0.231, KL 6.788e-2, reference top-two gap 3.713; a neighbouring position is also high
+  long-prose (long) position 562: error 1.754 against a typical 0.231, KL 2.957e-2, reference top-two gap 1.755; a neighbouring position is also high
+  long-prose (long) position 563: error 1.190 against a typical 0.231, KL 2.060e-3, reference top-two gap 5.251; a neighbouring position is also high
+  long-code (long) position 8: error 4.477 against a typical 0.633, KL 2.280e-1, reference top-two gap 1.722; its neighbours are typical (a single position)
+  long-code (long) position 17: error 5.153 against a typical 0.633, KL 9.656e-2, reference top-two gap 2.463; its neighbours are typical (a single position)
+  long-code (long) position 64: error 4.837 against a typical 0.633, KL 5.416e-2, reference top-two gap 0.724; its neighbours are typical (a single position)
+  long-code (long) position 74: error 3.769 against a typical 0.633, KL 4.307e-3, reference top-two gap 5.520; its neighbours are typical (a single position)
+  long-code (long) position 103: error 3.620 against a typical 0.633, KL 4.143e-2, reference top-two gap 3.070; its neighbours are typical (a single position)
+  long-code (long) position 111: error 3.245 against a typical 0.633, KL 1.236e-1, reference top-two gap 0.251; its neighbours are typical (a single position)
+  long-code (long) position 120: error 4.042 against a typical 0.633, KL 7.364e-2, reference top-two gap 1.823; its neighbours are typical (a single position)
+  long-code (long) position 133: error 8.419 against a typical 0.633, KL 9.107e-1, reference top-two gap 0.764; a neighbouring position is also high
+  long-code (long) position 134: error 12.560 against a typical 0.633, KL 7.255e-1, reference top-two gap 2.464; a neighbouring position is also high
+  long-code (long) position 137: error 3.468 against a typical 0.633, KL 1.324e-5, reference top-two gap 7.420; its neighbours are typical (a single position)
+  long-code (long) position 166: error 4.525 against a typical 0.633, KL 8.904e-4, reference top-two gap 5.611; its neighbours are typical (a single position)
+  long-code (long) position 177: error 5.393 against a typical 0.633, KL 4.776e-2, reference top-two gap 2.026; its neighbours are typical (a single position)
+  long-code (long) position 206: error 9.046 against a typical 0.633, KL 1.720e0, reference top-two gap 1.239; its neighbours are typical (a single position)
+  long-code (long) position 226: error 5.096 against a typical 0.633, KL 2.670e-1, reference top-two gap 1.082; its neighbours are typical (a single position)
+  long-code (long) position 235: error 3.657 against a typical 0.633, KL 1.171e-1, reference top-two gap 1.232; its neighbours are typical (a single position)
+  long-code (long) position 251: error 8.548 against a typical 0.633, KL 2.438e-1, reference top-two gap 1.052; a neighbouring position is also high
+  long-code (long) position 252: error 5.839 against a typical 0.633, KL 4.394e-1, reference top-two gap 0.584; a neighbouring position is also high
+  long-code (long) position 255: error 3.344 against a typical 0.633, KL 2.206e-1, reference top-two gap 0.602; a neighbouring position is also high
+  long-code (long) position 256: error 3.310 against a typical 0.633, KL 1.866e-2, reference top-two gap 0.553; a neighbouring position is also high
+  long-code (long) position 258: error 3.984 against a typical 0.633, KL 2.854e-2, reference top-two gap 2.210; its neighbours are typical (a single position)
+  long-code (long) position 260: error 3.346 against a typical 0.633, KL 1.268e-3, reference top-two gap 2.605; its neighbours are typical (a single position)
+  long-code (long) position 281: error 4.400 against a typical 0.633, KL 3.672e-2, reference top-two gap 1.575; its neighbours are typical (a single position)
+  long-code (long) position 310: error 5.088 against a typical 0.633, KL 2.866e-1, reference top-two gap 0.323; its neighbours are typical (a single position)
+  long-code (long) position 313: error 3.967 against a typical 0.633, KL 9.996e-2, reference top-two gap 1.984; its neighbours are typical (a single position)
+  long-code (long) position 320: error 3.873 against a typical 0.633, KL 2.961e-3, reference top-two gap 0.729; its neighbours are typical (a single position)
+  long-code (long) position 323: error 3.496 against a typical 0.633, KL 6.537e-2, reference top-two gap 0.292; its neighbours are typical (a single position)
+  long-code (long) position 342: error 4.129 against a typical 0.633, KL 6.159e-5, reference top-two gap 9.281; its neighbours are typical (a single position)
+  long-code (long) position 345: error 5.548 against a typical 0.633, KL 5.553e-1, reference top-two gap 0.329; its neighbours are typical (a single position)
+  long-code (long) position 347: error 3.273 against a typical 0.633, KL 7.686e-2, reference top-two gap 5.138; its neighbours are typical (a single position)
+  long-code (long) position 368: error 3.887 against a typical 0.633, KL 8.225e-2, reference top-two gap 3.552; its neighbours are typical (a single position)
+  long-code (long) position 394: error 4.933 against a typical 0.633, KL 5.261e-3, reference top-two gap 6.179; its neighbours are typical (a single position)
+  long-code (long) position 412: error 4.475 against a typical 0.633, KL 1.381e-3, reference top-two gap 7.940; its neighbours are typical (a single position)
+  long-code (long) position 432: error 6.017 against a typical 0.633, KL 1.265e-2, reference top-two gap 4.700; its neighbours are typical (a single position)
+  long-code (long) position 443: error 3.341 against a typical 0.633, KL 2.455e-1, reference top-two gap 0.456; its neighbours are typical (a single position)
+  long-code (long) position 446: error 12.108 against a typical 0.633, KL 1.705e0, reference top-two gap 0.297; its neighbours are typical (a single position)
+  long-code (long) position 465: error 4.861 against a typical 0.633, KL 2.121e-2, reference top-two gap 0.701; its neighbours are typical (a single position)
+  long-code (long) position 494: error 5.324 against a typical 0.633, KL 1.356e-1, reference top-two gap 1.144; a neighbouring position is also high
+  long-code (long) position 495: error 3.331 against a typical 0.633, KL 6.281e-3, reference top-two gap 4.821; a neighbouring position is also high
+  long-code (long) position 520: error 3.359 against a typical 0.633, KL 9.007e-3, reference top-two gap 4.491; a neighbouring position is also high
+  long-code (long) position 521: error 3.200 against a typical 0.633, KL 5.338e-2, reference top-two gap 3.969; a neighbouring position is also high
+  long-code (long) position 530: error 3.296 against a typical 0.633, KL 4.422e-3, reference top-two gap 4.545; a neighbouring position is also high
+  long-code (long) position 531: error 3.879 against a typical 0.633, KL 1.422e-3, reference top-two gap 6.005; a neighbouring position is also high
+  long-code (long) position 533: error 3.272 against a typical 0.633, KL 2.142e-2, reference top-two gap 4.641; its neighbours are typical (a single position)
+  long-code (long) position 538: error 4.680 against a typical 0.633, KL 1.162e-1, reference top-two gap 2.562; a neighbouring position is also high
+  long-code (long) position 539: error 3.915 against a typical 0.633, KL 4.521e-2, reference top-two gap 4.074; a neighbouring position is also high
+  long-code (long) position 543: error 3.455 against a typical 0.633, KL 5.615e-3, reference top-two gap 5.741; a neighbouring position is also high
+  long-code (long) position 544: error 3.446 against a typical 0.633, KL 3.662e-2, reference top-two gap 2.082; a neighbouring position is also high
+  utf8-split-emoji-gemma (utf8-split) position 13: error 8.114 against a typical 1.229, KL 8.301e-1, reference top-two gap 0.507; its neighbours are typical (a single position)
+  utf8-split-emoji-gemma (utf8-split) position 30: error 7.145 against a typical 1.229, KL 6.845e-1, reference top-two gap 0.527; its neighbours are typical (a single position)
+  utf8-split-cjk-gemma (utf8-split) position 52: error 6.932 against a typical 1.186, KL 1.388e-1, reference top-two gap 2.497; its neighbours are typical (a single position)
+  utf8-split-cjk-gemma (utf8-split) position 76: error 6.594 against a typical 1.186, KL 3.378e-3, reference top-two gap 6.740; its neighbours are typical (a single position)
+  utf8-split-cjk-gemma (utf8-split) position 98: error 27.782 against a typical 1.186, KL 1.179e1, reference top-two gap 0.260; a neighbouring position is also high
+  utf8-split-cjk-gemma (utf8-split) position 99: error 8.663 against a typical 1.186, KL 5.081e-1, reference top-two gap 0.791; a neighbouring position is also high
+  long-go-gemma (long) position 19: error 5.135 against a typical 0.813, KL 8.162e-2, reference top-two gap 1.223; its neighbours are typical (a single position)
+  long-go-gemma (long) position 29: error 4.365 against a typical 0.813, KL 9.729e-3, reference top-two gap 5.140; its neighbours are typical (a single position)
+  long-go-gemma (long) position 50: error 6.220 against a typical 0.813, KL 1.495e-3, reference top-two gap 9.937; its neighbours are typical (a single position)
+  long-go-gemma (long) position 57: error 4.208 against a typical 0.813, KL 6.192e-4, reference top-two gap 8.324; its neighbours are typical (a single position)
+  long-go-gemma (long) position 93: error 6.765 against a typical 0.813, KL 3.359e-1, reference top-two gap 0.308; its neighbours are typical (a single position)
+  long-go-gemma (long) position 123: error 12.192 against a typical 0.813, KL 2.479e-1, reference top-two gap 3.097; its neighbours are typical (a single position)
+  long-go-gemma (long) position 136: error 8.242 against a typical 0.813, KL 6.507e-2, reference top-two gap 0.549; its neighbours are typical (a single position)
+  long-go-gemma (long) position 174: error 5.090 against a typical 0.813, KL 8.398e-2, reference top-two gap 0.131; its neighbours are typical (a single position)
+  long-go-gemma (long) position 222: error 4.601 against a typical 0.813, KL 7.267e-3, reference top-two gap 7.285; its neighbours are typical (a single position)
+  long-go-gemma (long) position 230: error 4.380 against a typical 0.813, KL 2.583e-2, reference top-two gap 4.429; its neighbours are typical (a single position)
+  long-go-gemma (long) position 237: error 6.940 against a typical 0.813, KL 2.061e-1, reference top-two gap 3.675; its neighbours are typical (a single position)
+  long-go-gemma (long) position 255: error 9.218 against a typical 0.813, KL 1.642e-1, reference top-two gap 4.684; a neighbouring position is also high
+  long-go-gemma (long) position 256: error 4.176 against a typical 0.813, KL 6.997e-2, reference top-two gap 1.909; a neighbouring position is also high
+  long-go-gemma (long) position 276: error 7.332 against a typical 0.813, KL 3.342e-1, reference top-two gap 0.247; its neighbours are typical (a single position)
+  long-go-gemma (long) position 284: error 6.058 against a typical 0.813, KL 3.175e-1, reference top-two gap 1.232; its neighbours are typical (a single position)
+  long-go-gemma (long) position 305: error 4.723 against a typical 0.813, KL 2.451e-3, reference top-two gap 6.270; its neighbours are typical (a single position)
+  long-go-gemma (long) position 324: error 5.209 against a typical 0.813, KL 6.640e-2, reference top-two gap 5.030; a neighbouring position is also high
+  long-go-gemma (long) position 325: error 5.860 against a typical 0.813, KL 2.944e-1, reference top-two gap 4.333; a neighbouring position is also high
+  long-go-gemma (long) position 345: error 4.929 against a typical 0.813, KL 5.724e-4, reference top-two gap 8.662; its neighbours are typical (a single position)
+  long-go-gemma (long) position 352: error 6.573 against a typical 0.813, KL 2.870e-4, reference top-two gap 6.702; its neighbours are typical (a single position)
+  long-go-gemma (long) position 385: error 5.233 against a typical 0.813, KL 1.721e-3, reference top-two gap 5.790; its neighbours are typical (a single position)
+  long-go-gemma (long) position 406: error 5.263 against a typical 0.813, KL 9.542e-5, reference top-two gap 10.277; its neighbours are typical (a single position)
+  long-go-gemma (long) position 419: error 4.446 against a typical 0.813, KL 2.201e-5, reference top-two gap 9.037; its neighbours are typical (a single position)
+  long-go-gemma (long) position 432: error 4.298 against a typical 0.813, KL 5.132e-2, reference top-two gap 0.117; its neighbours are typical (a single position)
+  long-go-gemma (long) position 468: error 6.417 against a typical 0.813, KL 1.068e0, reference top-two gap 0.642; its neighbours are typical (a single position)
+  long-go-gemma (long) position 473: error 4.909 against a typical 0.813, KL 3.356e-3, reference top-two gap 4.794; its neighbours are typical (a single position)
+  long-go-gemma (long) position 504: error 4.175 against a typical 0.813, KL 9.894e-4, reference top-two gap 7.245; its neighbours are typical (a single position)
+  long-go-gemma (long) position 506: error 4.871 against a typical 0.813, KL 2.455e-1, reference top-two gap 0.583; its neighbours are typical (a single position)
+  long-go-gemma (long) position 512: error 5.418 against a typical 0.813, KL 1.963e-1, reference top-two gap 3.398; its neighbours are typical (a single position)
+  long-go-gemma (long) position 515: error 8.206 against a typical 0.813, KL 2.275e-1, reference top-two gap 0.669; its neighbours are typical (a single position)
+  long-go-gemma (long) position 541: error 4.178 against a typical 0.813, KL 1.743e-3, reference top-two gap 6.209; its neighbours are typical (a single position)
+  long-go-gemma (long) position 545: error 5.614 against a typical 0.813, KL 3.933e-3, reference top-two gap 6.796; its neighbours are typical (a single position)
+  long-go-gemma (long) position 555: error 4.617 against a typical 0.813, KL 5.177e-2, reference top-two gap 0.276; its neighbours are typical (a single position)
+  long-go-gemma (long) position 564: error 5.931 against a typical 0.813, KL 4.185e-2, reference top-two gap 6.132; its neighbours are typical (a single position)
+  long-go-gemma (long) position 578: error 5.763 against a typical 0.813, KL 4.213e-3, reference top-two gap 6.120; its neighbours are typical (a single position)
+  long-go-gemma (long) position 580: error 5.454 against a typical 0.813, KL 7.099e-3, reference top-two gap 5.681; its neighbours are typical (a single position)
+  long-go-gemma (long) position 584: error 6.437 against a typical 0.813, KL 1.466e-1, reference top-two gap 1.164; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 448: error 7.949 against a typical 0.944, KL 7.025e-1, reference top-two gap 0.127; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 832: error 5.654 against a typical 0.944, KL 1.005e-1, reference top-two gap 0.098; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 1024: error 5.612 against a typical 0.944, KL 1.287e-1, reference top-two gap 0.034; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 3200: error 5.986 against a typical 0.944, KL 7.079e-2, reference top-two gap 1.074; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 3648: error 5.629 against a typical 0.944, KL 2.682e-1, reference top-two gap 0.406; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 3968: error 8.277 against a typical 0.944, KL 1.670e-1, reference top-two gap 2.042; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 5568: error 6.076 against a typical 0.944, KL 4.200e-1, reference top-two gap 2.500; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 6912: error 7.583 against a typical 0.944, KL 5.184e-1, reference top-two gap 0.988; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 11200: error 6.827 against a typical 0.944, KL 9.203e-3, reference top-two gap 2.242; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 11392: error 11.518 against a typical 0.944, KL 1.679e0, reference top-two gap 0.172; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 11776: error 5.957 against a typical 0.944, KL 7.099e-2, reference top-two gap 2.920; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 12352: error 10.088 against a typical 0.944, KL 5.186e-1, reference top-two gap 0.148; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 13504: error 5.585 against a typical 0.944, KL 3.630e-1, reference top-two gap 0.375; a neighbouring position is also high
+  long-32k-gemma (xlong) position 13568: error 5.309 against a typical 0.944, KL 1.763e-1, reference top-two gap 0.466; a neighbouring position is also high
+  long-32k-gemma (xlong) position 23360: error 5.426 against a typical 0.944, KL 1.030e-1, reference top-two gap 0.729; a neighbouring position is also high
+  long-32k-gemma (xlong) position 23424: error 7.223 against a typical 0.944, KL 1.367e-1, reference top-two gap 1.417; a neighbouring position is also high
+  long-32k-gemma (xlong) position 25408: error 7.667 against a typical 0.944, KL 3.993e-2, reference top-two gap 3.301; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 29440: error 9.080 against a typical 0.944, KL 9.182e-2, reference top-two gap 3.938; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 30272: error 4.862 against a typical 0.944, KL 9.277e-3, reference top-two gap 3.841; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 30464: error 4.913 against a typical 0.944, KL 6.447e-2, reference top-two gap 0.453; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 32456: error 4.837 against a typical 0.944, KL 8.053e-2, reference top-two gap 0.551; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 32479: error 10.268 against a typical 0.944, KL 5.404e-1, reference top-two gap 0.239; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 32552: error 5.817 against a typical 0.944, KL 9.823e-2, reference top-two gap 0.103; its neighbours are typical (a single position)
+  long-32k-gemma (xlong) position 32590: error 5.923 against a typical 0.944, KL 1.104e-1, reference top-two gap 0.533; its neighbours are typical (a single position)
+
+S-18 greedy continuation against the stored one (the margin is twice the category's largest error)
+  english-short (english): 64 of 64 tokens equal
+  english-medium (english): 64 of 64 tokens equal
+  thai-short (thai): 64 of 64 tokens equal
+  thai-medium (thai): 64 of 64 tokens equal
+  code-rust (code): 1 of 64 tokens equal; first difference at continuation token 1 (stored 108, engine 237323); the reference's top two logits were 1.140 apart, closer than the margin 14.336
+  code-python (code): 64 of 64 tokens equal
+  code-go (code): 64 of 64 tokens equal
+  long-prose (long): 64 of 64 tokens equal
+  long-code (long): 64 of 64 tokens equal
+  utf8-split-emoji-gemma (utf8-split): 0 of 64 tokens equal; first difference at continuation token 0 (stored 107, engine 236743); the reference's top two logits were 0.194 apart, closer than the margin 55.564
+  utf8-split-cjk-gemma (utf8-split): 3 of 64 tokens equal; first difference at continuation token 3 (stored 107, engine 101); the reference's top two logits were 1.308 apart, closer than the margin 55.564
+  long-go-gemma (long): 0 of 64 tokens equal; first difference at continuation token 0 (stored 25138, engine 715); the reference's top two logits were 0.378 apart, closer than the margin 25.119
+  long-32k-gemma (xlong): 14 of 64 tokens equal; first difference at continuation token 14 (stored 8960, engine 184235); the reference's top two logits were 0.019 apart, closer than the margin 23.035
+
+S-19 the cost of the 4-bit file, against the original unquantized model (reported, not judged): the total cost of the file, quantization-aware training included, not rounding alone
+  category                           engine   same-weights reference   (perplexity, top-token share, mean KL)
+  english              16.245 0.7005 1.07e0     16.156 0.7051 1.10e0
+  thai                  9.283 0.7710 1.09e0      9.225 0.7710 1.08e0
+  code                 2.502 0.8269 6.53e-1     2.487 0.8285 6.51e-1
+  long                 19.526 0.6965 1.19e0     19.234 0.6965 1.19e0
+  utf8-split           31.006 0.5352 1.55e0     28.127 0.5211 1.61e0
+  xlong                66.483 0.4867 1.91e0     66.442 0.4855 1.91e0
+
+S-11 the stored conversations through the template
+  116 records: 0 differ in text, 0 differ in token IDs
+
+FR-6 where the engine first leaves the reference
+  english-short (english): first top-token difference: none: every stored top token matches; largest error at position 31; first layer far above the typical (over 10 times): layer 2
+      layer error relative to the layer's largest value, from the reference's own input: L0 4.3e-4, L1 3.9e-4, L2 6.6e-3, L3 3.0e-4, L4 4.0e-4, L5 4.7e-4, L6 4.2e-4, L7 4.0e-4, L8 2.4e-4, L9 5.9e-4, L10 5.2e-4, L11 4.8e-4, L12 5.3e-4, L13 4.6e-4, L14 5.5e-4, L15 4.6e-4, L16 4.8e-4, L17 7.8e-4, L18 5.0e-4, L19 4.9e-4, L20 3.9e-4, L21 5.2e-4, L22 3.1e-4, L23 2.2e-4, L24 2.2e-4, L25 3.8e-3, L26 1.3e-3, L27 5.1e-4, L28 9.7e-4, L29 6.5e-4
+  english-medium (english): first top-token difference: position 4; largest error at position 29; layers: no intermediates stored for this prompt
+  thai-short (thai): first top-token difference: none: every stored top token matches; largest error at position 53; layers: no intermediates stored for this prompt
+  thai-medium (thai): first top-token difference: none: every stored top token matches; largest error at position 13; layers: no intermediates stored for this prompt
+  code-rust (code): first top-token difference: position 84; largest error at position 77; first layer far above the typical (over 10 times): layer 3
+      layer error relative to the layer's largest value, from the reference's own input: L0 5.5e-4, L1 6.7e-4, L2 6.4e-4, L3 5.4e-3, L4 6.8e-3, L5 4.4e-4, L6 3.8e-4, L7 4.0e-4, L8 3.4e-4, L9 4.0e-4, L10 5.2e-4, L11 5.9e-4, L12 6.1e-4, L13 8.7e-3, L14 6.5e-4, L15 2.4e-3, L16 7.4e-4, L17 5.1e-3, L18 7.4e-4, L19 4.7e-4, L20 3.9e-4, L21 5.2e-4, L22 2.3e-4, L23 2.2e-4, L24 5.2e-4, L25 4.8e-4, L26 2.0e-3, L27 7.7e-4, L28 9.0e-4, L29 8.5e-4
+  code-python (code): first top-token difference: position 36; largest error at position 96; layers: no intermediates stored for this prompt
+  code-go (code): first top-token difference: position 67; largest error at position 238; layers: no intermediates stored for this prompt
+  long-prose (long): first top-token difference: position 38; largest error at position 165; layers: no intermediates stored for this prompt
+  long-code (long): first top-token difference: position 2; largest error at position 134; layers: no intermediates stored for this prompt
+  utf8-split-emoji-gemma (utf8-split): first top-token difference: position 12; largest error at position 13; layers: no intermediates stored for this prompt
+  utf8-split-cjk-gemma (utf8-split): first top-token difference: position 20; largest error at position 98; layers: no intermediates stored for this prompt
+  long-go-gemma (long): first top-token difference: position 95; largest error at position 123; layers: no intermediates stored for this prompt
+  long-32k-gemma (xlong): first top-token difference: position 1024; largest error at position 11392; layers: no intermediates stored for this prompt
