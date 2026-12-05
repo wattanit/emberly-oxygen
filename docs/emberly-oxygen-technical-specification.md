@@ -139,8 +139,8 @@ All kernels are this project's own Metal Shading Language source, compiled at ru
 | Preset | Thermal limit (slows at) | Power limit | Speed cap |
 | --- | --- | --- | --- |
 | `balanced` (default, FR-94) | serious | none | none |
-| `cool` | fair | half of `balanced`'s measured sustained power | none |
-| `battery` | fair | a third of `balanced`'s measured sustained power | none |
+| `cool` | fair | half of `balanced`'s measured average power on the short chat | none |
+| `battery` | fair | a third of `balanced`'s measured average power on the short chat | none |
 | `max` | critical | none | none |
 
 `balanced` slows at "serious", the operating system's own sign of heavy thermal pressure. That is the fastest pace the machine can sustain without the heavy pressure that FR-94 excludes.
@@ -164,8 +164,8 @@ All kernels are this project's own Metal Shading Language source, compiled at ru
 ## 12. Benchmark harness and baselines (FR-8 to FR-10, FR-100)
 
 - **One client for every engine.** The harness drives engines through the OpenAI-compatible HTTP API: ours (`serve`), llama.cpp's `llama-server` on the same official GGUF, and `mlx_lm.server` on the closest MLX 4-bit conversion. The same request sequence then measures all three under the same conditions. Each engine's version, model file and settings are recorded (FR-9, FR-100).
-- **Workloads:** a short chat (a few turns, 32 to 512 tokens of prompt per turn), a long-prompt turn near the default context, and a **sustained chat of 30 minutes** (initial) with fixed messages, which shows heat building up and throttling (FR-8, FR-94).
-- **Measured:** time to first token, prompt and generation speed, package power and energy per generated token (above the idle power measured just before, and gross), thermal state over time, and peak memory. Each is run three times after a warm-up, and the median and spread are reported (S-7). The sustained run is done once per engine per release.
+- **Workloads:** a short chat (a few turns, 32 to 512 tokens of prompt per turn), a long-prompt turn near the default context, and a **sustained chat of 30 minutes** (initial) with fixed messages, which shows heat building up and throttling (FR-8, FR-94). The sustained chat runs **once, before 1.0.0**, for each engine, and not in the pre-releases (owner, 2026-12-05): it takes hours across three engines and loads the machine heavily. It stops early, recording why, if the thermal state reaches critical.
+- **Measured:** time to first token, prompt and generation speed, package power and energy per generated token (above the idle power measured just before, and gross), thermal state over time, and peak memory. Each is run three times after a warm-up, and the median and spread are reported (S-7).
 - **Conditions recorded:** machine, power source, battery level, starting thermal state, preset, build profile and commit (FR-9, S-7). Debug builds are refused (FR-10).
 - **Cross-check:** once per release, a run is metered by `powermetrics` and by IOReport together, and their agreement is reported (§10).
 
@@ -216,16 +216,15 @@ Each milestone is one pre-release. Each proves one thing and is expanded by its 
 
 - **M1 — `1.0.0-alpha.1`: it runs, correctly.** GGUF loading, the forward pass on Metal, the tokenizer and chat template, greedy and sampled chat in the command line, the oracle's two references and the quality harness (S-17 to S-19 and S-11 reported), the meter and its statistics, the first baseline measurement of llama.cpp and MLX, and the removal of the 0.x model code. *Proves the engine computes Gemma 4 correctly on the GPU, and gives the first numbers against the bar.*
 - **M2 — `1.0.0-alpha.2`: a usable product.** Cache reuse across turns, thinking mode, the HTTP API, idle behaviour and unloading, the download command, the configuration file, and the task check (S-20). *Proves the engine is usable every day, by a person and by other programs.*
-- **M3 — `1.0.0-alpha.3`: fast for one user.** Single-sequence kernel tuning: fused dequantizing products, the expert kernel, attention for both head shapes, fused small operations, and a profile-led order of work, measured against the baselines. *Proves the single-user lever: faster and lower energy per token than at M1, and where the engine stands against llama.cpp and MLX.*
-- **M4 — `1.0.0-alpha.4`: comfortable.** The governor and presets, the sustained workload, and the first measurements on the target machine if available. *Proves the balance of speed and comfort holds over a long chat.*
-- **1.0.0** when the owner's bar against the baselines (Requirements §15) is met.
+- **M3 — `1.0.0-alpha.3`: fast and comfortable for one user.** Single-sequence kernel tuning (fused dequantizing products, the expert kernel, attention for both head shapes, fused small operations, a profile-led order of work), and the governor with its presets, measured against the baselines on the short workloads. *Proves the single-user lever (faster and lower energy per token than at M1, and where the engine stands against llama.cpp and MLX) and that the presets keep their limits.*
+- **Before 1.0.0: the sustained check.** Not a milestone of its own, but a one-time measurement at the end (owner, 2026-12-05): the sustained chat for all three engines (§12), and the target machine's measurements if one is available. Its findings may tune the presets. 1.0.0 is released when the owner's bar against the baselines (Requirements §15) is met.
 
 ## 19. Open Items
 
 - **The exact tensor types in the pinned GGUF (§3.1).** Resolver: the alpha.1 plan, when the revision is pinned.
 - **Whether IOReport gives package power on the development and target machines without administrator rights (§10).** The fallback is `powermetrics` in the benchmark harness only, with power marked unavailable in live statistics. Resolver: alpha.1's first phase.
 - **Whether the reference library's Gemma 4 layers can be run layer by layer in 32-bit as §11 describes, and how long the references take.** Resolver: alpha.1's oracle phase.
-- **The preset values and the governor's steps (§9).** Resolver: the owner, with use and the sustained measurement (Requirements §15).
+- **The preset values and the governor's steps (§9).** Resolver: the owner, with use and the sustained check before 1.0.0 (Requirements §15).
 - **Storing one global-layer vector instead of K and V (§3.2).** Resolver: measured in alpha.3 if memory or bandwidth calls for it.
 - **The default port 8484 and the idle unload period of 15 minutes (§8.2, §13).** Initial values. Resolver: tune with use.
 
