@@ -185,6 +185,27 @@ struct ChatArgs {
     #[arg(long, value_name = "FORMAT", default_value = "f32")]
     weights: String,
 
+    /// A smaller model that drafts for --model: it proposes tokens that the model checks in
+    /// one pass, so one pass can commit several. Its tokenizer, vocabulary size and
+    /// end-of-sequence token must equal the model's, or the command exits with code 1 before
+    /// loading any weights. Greedy replies are identical to a chat without it, turn for turn,
+    /// and a seeded chat replays. Every turn still processes the whole conversation from empty
+    /// caches. --weights and --threads apply to both models.
+    #[arg(long, value_name = "DIR")]
+    draft_model: Option<PathBuf>,
+
+    /// Tokens the draft model proposes per round, 1 to 16; the default is 4. Needs --draft-model.
+    #[arg(long, value_name = "K", requires = "draft_model")]
+    draft_length: Option<usize>,
+
+    /// Print statistics to standard error: the model load time once before the first prompt
+    /// (both models with --draft-model) and, after each reply, that turn's prompt and
+    /// generated token counts, time to first token and generation throughput; with
+    /// --draft-model one more line gives the turn's rounds, proposals made and accepted,
+    /// acceptance rate and tokens committed per target pass.
+    #[arg(long)]
+    stats: bool,
+
     /// Log more, to standard error: -v run summary and timings, -vv each decode
     /// step, -vvv each layer within each step. By default only warnings and errors.
     #[arg(short, long, action = ArgAction::Count)]
@@ -213,21 +234,7 @@ fn run_generate(args: GenerateArgs) -> Result<(), String> {
     // read (FR-71, FR-77, FR-80): the draft length, then the pair.
     let speculation = match &args.draft_model {
         None => None,
-        Some(drafter) => {
-            let k = args.draft_length.unwrap_or(DEFAULT_DRAFT_LENGTH);
-            if k == 0 || k > MAX_DRAFT_LENGTH {
-                return Err(format!("invalid value {k} for --draft-length: it must be from 1 to {MAX_DRAFT_LENGTH}"));
-            }
-            parse_weights(&args.weights)?;
-            check_pair(&args.model, drafter).map_err(|e| {
-                format!(
-                    "--draft-model {} cannot draft for --model {}: {e}",
-                    drafter.display(),
-                    args.model.display()
-                )
-            })?;
-            Some((drafter.as_path(), k))
-        }
+        Some(drafter) => Some((drafter.as_path(), checked_draft_length(&args.model, drafter, args.draft_length, &args.weights)?)),
     };
 
     let start = Instant::now();
@@ -281,8 +288,21 @@ fn run_generate(args: GenerateArgs) -> Result<(), String> {
 
 fn run_chat(args: ChatArgs) -> Result<(), String> {
     init_logging(args.verbose, args.log_file.as_deref())?;
+    // The draft length and the pair are refused before any weights are read (FR-71, FR-77, FR-84).
+    let speculation = match &args.draft_model {
+        None => None,
+        Some(drafter) => Some((drafter.as_path(), checked_draft_length(&args.model, drafter, args.draft_length, &args.weights)?)),
+    };
+    let start = Instant::now();
     let model = load_model(&args.model, args.threads, &args.weights)?;
+    let drafter = match speculation {
+        Some((dir, _)) => Some(load_model(dir, args.threads, &args.weights)?),
+        None => None,
+    };
     let tokenizer = Tokenizer::load(&args.model).map_err(|e| e.to_string())?;
+    if args.stats {
+        print_chat_load(start.elapsed(), model.weight_format());
+    }
 
     let mut sampling = chat_sampling(
         model.config().family,
@@ -300,7 +320,13 @@ fn run_chat(args: ChatArgs) -> Result<(), String> {
         sampling.seed = Some(seed);
         eprintln!("seed: {seed}");
     }
-    let mut chat = Chat::new(&model, &tokenizer, args.system, &sampling, args.max_new_tokens).map_err(|e| e.to_string())?;
+    let mut chat = match (&drafter, speculation) {
+        (Some(drafter), Some((_, k))) => {
+            Chat::with_drafter(&model, drafter, &tokenizer, args.system, &sampling, args.max_new_tokens, k)
+        }
+        _ => Chat::new(&model, &tokenizer, args.system, &sampling, args.max_new_tokens),
+    }
+    .map_err(|e| e.to_string())?;
 
     let mut stdout = io::stdout().lock();
     let mut stdin = io::stdin().lock();
@@ -330,7 +356,13 @@ fn run_chat(args: ChatArgs) -> Result<(), String> {
             }
         };
         match chat.turn(message, &mut write) {
-            Ok(_) => write("\n"),
+            Ok(generation) => {
+                write("\n");
+                if args.stats {
+                    let speculated = speculation.zip(chat.speculation()).map(|((dir, k), s)| (dir, k, *s));
+                    print_turn_stats(model.weight_format(), &generation.stats, speculated);
+                }
+            }
             // A turn that cannot fit is the user's to shorten: say so and go on (FR-36).
             Err(e @ Error::Rejected(_)) => eprintln!("error: {e}"),
             Err(e) => return Err(e.to_string()),
@@ -425,6 +457,56 @@ fn read_stdin() -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| {
         format!("standard input is not valid UTF-8 (at byte {})", e.utf8_error().valid_up_to())
     })
+}
+
+/// What a speculating command refuses before any weights are read (FR-71, FR-77, FR-80, FR-84): the draft
+/// length, the weight format, then the pair. Returns the draft length to use.
+fn checked_draft_length(model: &Path, drafter: &Path, draft_length: Option<usize>, weights: &str) -> Result<usize, String> {
+    let k = draft_length.unwrap_or(DEFAULT_DRAFT_LENGTH);
+    if k == 0 || k > MAX_DRAFT_LENGTH {
+        return Err(format!("invalid value {k} for --draft-length: it must be from 1 to {MAX_DRAFT_LENGTH}"));
+    }
+    parse_weights(weights)?;
+    check_pair(model, drafter)
+        .map_err(|e| format!("--draft-model {} cannot draft for --model {}: {e}", drafter.display(), model.display()))?;
+    Ok(k)
+}
+
+/// The chat's `--stats` load report, once before the first prompt (FR-81), on standard error.
+fn print_chat_load(load_time: Duration, format: WeightFormat) {
+    let _ = io::stderr().write_all(
+        format!("---------- stats ----------\nmodel load:          {:.3} s\nweights:             {}\n", load_time.as_secs_f64(), format.name())
+            .as_bytes(),
+    );
+}
+
+/// The chat's `--stats` report of one turn, on standard error after its reply: the generate command's
+/// lines for the turn, and with a drafter its speculation line (FR-21, FR-81).
+fn print_turn_stats(format: WeightFormat, stats: &Stats, speculation: Option<(&Path, usize, SpeculationStats)>) {
+    let seconds = |d: Duration| format!("{:.3} s", d.as_secs_f64());
+    let first = stats.time_to_first_token.map_or("-".into(), seconds);
+    let rate = stats
+        .generation_tokens_per_second()
+        .map_or("- (fewer than two tokens)".into(), |r| format!("{r:.2} tokens/s"));
+    let mut report = format!(
+        "---------- turn stats ----------\nweights:             {}\nprompt tokens:       {}\ngenerated tokens:    {}\ntime to first token: {first}\ngeneration:          {rate}\n",
+        format.name(),
+        stats.prompt_tokens,
+        stats.generated_tokens,
+    );
+    if let Some((drafter, k, s)) = speculation {
+        let fixed = |r: Option<f64>| r.map_or("-".to_owned(), |r| format!("{r:.3}"));
+        report.push_str(&format!(
+            "speculation:         drafter {}, k {k}, rounds {}, proposed {}, accepted {}, acceptance {}, tokens per pass {}\n",
+            drafter.display(),
+            s.rounds,
+            s.proposed,
+            s.accepted,
+            fixed(s.acceptance_rate()),
+            fixed(s.tokens_per_pass()),
+        ));
+    }
+    let _ = io::stderr().write_all(report.as_bytes());
 }
 
 /// The `--stats` report (FR-21, FR-81), on standard error; with speculation one line more.

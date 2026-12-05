@@ -152,3 +152,23 @@ pub(crate) fn formula_model(seed: usize, int8: bool, threads: usize, context_len
     let qweights = Weights { embed_tokens: q(&weights.embed_tokens), layers, final_norm: weights.final_norm.clone() };
     Model::from_model_weights(config, ModelWeights::Int8(qweights), threads)
 }
+
+/// A tokenizer over the 40 bytes a chat of lowercase text needs (the newline, `a` to `z`, space, `<`, `>`,
+/// `|`, `_` and the digits 0 to 7), for `formula_model`'s vocabulary of 40: any other byte has no entry and
+/// is dropped, as the reference does (FR-13). The chat template's markers are spelled with these bytes.
+pub(crate) fn small_chat_tokenizer() -> Tokenizer {
+    let map = ByteMap::new();
+    let bytes: Vec<u8> = [b'\n']
+        .into_iter()
+        .chain(b'a'..=b'z')
+        .chain([b' ', b'<', b'>', b'|', b'_'])
+        .chain(b'0'..=b'7')
+        .collect();
+    assert_eq!(bytes.len(), 40);
+    let mut vocab = serde_json::Map::new();
+    for (id, b) in bytes.iter().enumerate() {
+        vocab.insert(map.char_for(*b).to_string(), Value::from(id));
+    }
+    let json = serde_json::json!({"model": {"vocab": vocab, "merges": []}, "added_tokens": []});
+    Tokenizer::from_json(&json, Path::new("tokenizer.json")).unwrap()
+}

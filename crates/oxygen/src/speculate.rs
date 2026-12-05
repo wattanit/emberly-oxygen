@@ -55,7 +55,7 @@ fn mismatch(component: &str, drafter: impl std::fmt::Display, target: impl std::
     }
 }
 
-fn check_configs(target: &crate::Config, drafter: &crate::Config) -> Result<(), Error> {
+pub(crate) fn check_configs(target: &crate::Config, drafter: &crate::Config) -> Result<(), Error> {
     if target.vocab_size != drafter.vocab_size {
         return Err(mismatch("vocab_size", drafter.vocab_size, target.vocab_size));
     }

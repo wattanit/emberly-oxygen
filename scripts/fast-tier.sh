@@ -8,7 +8,7 @@
 cd "$(dirname "$0")/.." || exit 1
 start=$(date +%s)
 cargo test --no-fail-fast -p emberly-oxygen --lib \
-  --test batched --test bench_support --test chat --test chat_check --test chat_controls --test chat_report \
+  --test batched --test bench_support --test chat --test chat_check --test chat_controls --test chat_report --test chat_speculation \
   --test comparison --test correctness --test divergence --test fixture_reader --test instruct_model \
   --test kernel --test negative_controls --test pair_check --test qwen_chat --test qwen_sampling \
   --test qwen_workloads --test report --test reproducibility --test sampled_generation \
