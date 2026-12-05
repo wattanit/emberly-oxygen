@@ -47,3 +47,8 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 Exit check: The tiny references and the layer-by-layer equality hold; prompt A's real reference is stored; the price of the full references is in §5 and Spec §19 item 3 is answered; the owner has the price and the first reference session has run on the owner's go (or the owner has chosen to wait); fast tier passes.
 
 Notes: slow or real-model runs in this phase: see §4: one-prompt real runs 15 to 40 minutes each; full references 4 to 10 hours of CPU (estimate), capped at 6 threads, in sessions on the owner's go. Nothing is pushed, tagged or merged.
+
+## 3.8 session runner (code done; sessions S1 to S4 wait for the owner's go)
+
+- [x] `oracle/reference_session.py`: layer-major, cached continuation, chunked long prompt, position subsets, resumable per layer, stop file and thermal stop; tests `test_reference_session.py`; smoke on prompt A against the stored reference.
+- [ ] S1 to S4, once the owner says go.

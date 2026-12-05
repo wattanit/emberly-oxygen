@@ -175,7 +175,7 @@ impl Report {
             }
         }
 
-        let _ = writeln!(w, "\nS-19 the cost of 4-bit, against the unquantized reference (reported, not judged)");
+        let _ = writeln!(w, "\nS-19 the cost of the 4-bit file, against the original unquantized model (reported, not judged): the total cost of the file, quantization-aware training included, not rounding alone");
         match &self.cost_of_4_bit {
             None => {
                 let _ = writeln!(w, "  not run: no unquantized reference was given");

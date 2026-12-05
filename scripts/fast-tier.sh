@@ -35,7 +35,7 @@ grep -q "No threshold is set" "target/fast-tier-$stamp.quality.txt" || status=1
 echo "quality report on the tiny model: $(wc -l < "target/fast-tier-$stamp.quality.txt") lines (target/fast-tier-$stamp.quality.txt)"
 # the oracle's own tests: tiny models, layer-by-layer equals whole-model, the prompt set, and the 0.x helpers
 olog="$PWD/target/fast-tier-$stamp.oracle.log"
-(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle test_chat_template test_tiny_tokenizer test_real_reference > "$olog" 2>&1) || status=1
+(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle test_chat_template test_tiny_tokenizer test_real_reference test_reference_session > "$olog" 2>&1) || status=1
 cat "$olog"
 echo "FAST TIER exit $status, $(( $(date +%s) - start )) s (log: $LOG)"
 ls -1t target/fast-tier-*.log 2>/dev/null | tail -n +61 | xargs rm -f 2>/dev/null
