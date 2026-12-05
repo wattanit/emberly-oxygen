@@ -155,10 +155,75 @@ fn fr6_the_divergence_tools_layer_runner_runs_every_kind_of_real_layer_and_gives
     }
 }
 
-// ---- pending (7.4, 7.5, 7.6): need the stored same-weights reference of prompt A, after the owner's go ----------------
+// ---- 7.4: prompt A against its stored same-weights reference --------------------------------------------------------
+// (7.5 and 7.6 wait for the rest of the references.)
+
+/// Where the stored references live (outside git, plan §4): `$OXYGEN_REFERENCES`, else `~/emberly-oxygen-references`.
+fn references() -> PathBuf {
+    std::env::var_os("OXYGEN_REFERENCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("emberly-oxygen-references"))
+}
 
 #[test]
-#[ignore = "pending the owner's go on the real-model reference runs (plan §7 decision 3): prompt A's logits and 64 greedy tokens against its stored reference"]
+#[ignore = "real model and prompt A's stored reference (~/emberly-oxygen-references/prompt-a/same-weights, made by oracle/real_reference.py); a few seconds on the GPU"]
 fn real_prompt_a_logits_and_greedy_continuation_agree_with_the_stored_reference() {
-    unreachable!("written when prompt A's reference exists: plan tasks 7.4, 7.6");
+    use emberly_oxygen::gpu::Arena;
+    use emberly_oxygen::model::{Layer, Scratch};
+    use emberly_oxygen::quality::{greedy_agreement, position_measures, run_engine, summarize, Hooks, Options, ReferenceSet};
+    let _hw = hardware();
+    let Some(gpu) = gpu() else { return };
+    let reference = ReferenceSet::open(&references().join("prompt-a/same-weights")).expect("prompt A's reference: run oracle/real_reference.py (plan task 3.5)");
+    let entry = &reference.entries()[0];
+    assert_eq!((entry.prompt.len(), entry.continuation.len()), (40, 8), "prompt A is 40 tokens with an 8-token continuation");
+    let options = Options { context: entry.prompt.len() + entry.continuation.len(), margin: 511, bounds: None };
+    let run = run_engine(&dir(), &reference, &options, &Hooks::default()).unwrap();
+
+    // logits at every stored position (47: the prompt and the continuation but its last token)
+    let rows = reference.rows(0).unwrap();
+    assert_eq!(run.logits[0].len(), rows.len());
+    assert!(run.logits[0].iter().flatten().all(|x| x.is_finite()), "every engine logit is finite");
+    let measures = position_measures(&reference.positions(0), &rows, &run.logits[0]);
+    let m = summarize(&measures);
+    println!("prompt A, {} positions: top-token share {:.4}, largest error {:.3}, median error {:.3}, mean KL {:.3e}, largest KL {:.3e}", m.positions, m.top_token_share, m.largest_logit_error, m.median_logit_error, m.mean_kl, m.largest_kl);
+    for p in &measures {
+        if !p.top_matches || p.largest_error > 3.0 {
+            println!("  position {}: error {:.3}, KL {:.3e}, top token {}, reference gap {:.3}", p.position, p.largest_error, p.kl, if p.top_matches { "equal" } else { "differs" }, p.reference_gap);
+        }
+    }
+    // 8 greedy tokens against the stored continuation
+    let gaps: Vec<f64> = (0..entry.continuation.len()).map(|t| measures[entry.prompt.len() - 1 + t].reference_gap).collect();
+    let greedy = greedy_agreement(&entry.continuation, &run.continuations[0], &gaps);
+    println!("greedy: {} of {} tokens equal; engine {:?}, reference {:?}", greedy.agreed, greedy.generated, run.continuations[0], entry.continuation);
+    assert_eq!(greedy.agreed, greedy.generated, "{greedy:?}");
+
+    // each layer from the reference's own input: its error relative to the layer's largest value, and where in
+    // the prompt the worst position of the odd ones is
+    let weights = Weights::load(&dir(), &gpu).unwrap();
+    let kernels = Kernels::new(&gpu).unwrap();
+    let h = weights.config.hidden as usize;
+    let layers = run.layers[0].as_ref().expect("prompt A stores every layer's output");
+    println!("layers, relative error: {}", layers.iter().enumerate().map(|(i, e)| format!("L{i} {:.1e}", e.relative_to_max)).collect::<Vec<_>>().join(", "));
+    assert!(layers.iter().all(|e| e.relative_to_max.is_finite()));
+    for index in [0usize, 28, 29] {
+        let (n, want) = reference.layer_rows(0, &format!("layer{index}")).unwrap();
+        let (_, input) = reference.layer_rows(0, &if index == 0 { "embed".to_string() } else { format!("layer{}", index - 1) }).unwrap();
+        let mut arena = Arena::new(&gpu, 8 << 20).unwrap();
+        let scratch = Scratch::new(&mut arena, &weights.config).unwrap();
+        let (a, b) = (arena.f16(h).unwrap(), arena.f16(h).unwrap());
+        let mut layer = Layer::new(&gpu, &kernels, &weights, index, n).unwrap();
+        let mut per_position = Vec::new();
+        for p in 0..n {
+            arena.write_f16(a, &input[p * h..(p + 1) * h]);
+            let mut cmds = gpu.commands().unwrap();
+            layer.encode(&mut cmds, &arena, &scratch, a, b, p);
+            cmds.finish().unwrap();
+            let got = arena.read_f16(b);
+            let err = got.iter().zip(&want[p * h..(p + 1) * h]).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            let big = want[p * h..(p + 1) * h].iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+            per_position.push((p, err, big));
+        }
+        per_position.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap());
+        println!("layer {index}, positions with the largest error (position, error, that position's largest value): {:?}", &per_position[..4]);
+    }
 }

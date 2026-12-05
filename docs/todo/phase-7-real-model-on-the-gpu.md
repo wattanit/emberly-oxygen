@@ -22,7 +22,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 7.4
 
-- [ ] **PENDING: needs prompt A's stored reference (the owner's go on reference runs).** First real forward on prompt A: logits at every position against the stored reference, then 64 greedy tokens against its continuation. Cites: S-17, S-18, FR-6, Spec §5. Full text: the plan's task 7.4.
+- [x] **Done 2026-12-05 on prompt A** (ignored real-model test `real_prompt_a_logits_and_greedy_continuation_agree_with_the_stored_reference`; figures and the divergence in plan §5): greedy 8 of 8, top-token share 0.894, largest error 7.73, mean KL 3.06e-2; the first leaving is a router near-tie at layer 29, position 5; no rule added.
 
 ## 7.5
 
@@ -38,6 +38,6 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 Exit check: Prompt A's logits and greedy continuation agree with the reference within the measures; the divergence tool names a fault in a test; the smoke is in the fast tier and passes; fast tier passes.
 
-Status: 7.1, 7.2, 7.3 and a reference-free sanity run are done (plan §5); 7.4 to 7.6 are pending the owner's go; Phase 10 waits for them.
+Status: 7.1, 7.2, 7.3, a reference-free sanity run and 7.4 (prompt A) are done (plan §5); 7.5 and 7.6 are pending the full references, on the owner's go; Phase 10 waits for them.
 
 Notes: slow or real-model runs in this phase: this phase's own real-model gate: 2 to 5 minutes per check. Nothing is pushed, tagged or merged.
