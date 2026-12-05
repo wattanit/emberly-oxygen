@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "emberly-oxygen"
-version = "0.7.1"
+version = "1.0.0-alpha.1"
 dependencies = [
  "emberly-oxygen",
  "libc",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "emberly-oxygen-cli"
-version = "0.7.1"
+version = "1.0.0-alpha.1"
 dependencies = [
  "clap",
  "emberly-oxygen",

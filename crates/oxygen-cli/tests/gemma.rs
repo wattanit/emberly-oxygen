@@ -74,6 +74,73 @@ fn library_generate(prompt: &str) -> String {
 }
 
 // FR-19, FR-17, FR-20: standard output is exactly the generated text; at the default level standard error is empty.
+// ---- the powermetrics cross-check (plan task 12.5; FR-99): the parts that need no administrator rights ----
+
+fn script(args: &[&str]) -> (i32, String, String) {
+    let out = std::process::Command::new("bash").arg(root().join("scripts/powermetrics-crosscheck.sh")).args(args).output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn fr99_the_crosscheck_script_averages_a_saved_powermetrics_output() {
+    let fixture = root().join("scripts/testdata/powermetrics-sample.txt");
+    let (code, out, err) = script(&["--parse", fixture.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    // three samples: CPU 1200, 1400 and 1000 mW; GPU 10500, 11500 and 9500 mW; the GPU line printed twice per sample counts once
+    assert!(out.contains("3 samples"), "{out}");
+    assert!(out.contains("CPU 1.20 W, GPU 10.50 W, ANE 0.00 W, package (CPU + GPU + ANE) 11.70 W"), "{out}");
+    let (code, _, err) = script(&["--parse", "/nonexistent/powermetrics.txt"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no such file"), "{err}");
+    let empty = std::env::temp_dir().join(format!("oxygen-empty-powermetrics-{}.txt", std::process::id()));
+    std::fs::write(&empty, "nothing here\n").unwrap();
+    let (code, _, err) = script(&["--parse", empty.to_str().unwrap()]);
+    std::fs::remove_file(&empty).ok();
+    assert_eq!(code, 1);
+    assert!(err.contains("no samples"), "{err}");
+}
+
+#[test]
+fn fr99_the_crosscheck_script_stops_without_administrator_rights_and_a_dry_run_runs_nothing() {
+    let (code, out, err) = script(&["--dry-run", "--model-dir", "models/x"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("powermetrics --samplers cpu_power,gpu_power -i 1000") && out.contains("generate --model-dir models/x"), "{out}");
+    if running_as_root() {
+        return; // as root the script would really sample; this test does not run it
+    }
+    let (code, _, err) = script(&["--model-dir", "models/x"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("administrator rights") && err.contains("sudo"), "{err}");
+    let (code, _, err) = script(&[]);
+    assert_eq!(code, 1);
+    assert!(err.contains("--model-dir"), "{err}");
+}
+
+fn running_as_root() -> bool {
+    std::process::Command::new("id").arg("-u").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0").unwrap_or(false)
+}
+
+// ---- the bench command (plan task 12.4; FR-10) ----
+
+#[test]
+fn fr10_the_bench_command_refuses_a_build_with_debug_assertions_and_names_the_fix() {
+    // the test build keeps debug assertions on, so the binary under test is such a build
+    let model = model();
+    let r = run(&["bench", "--model-dir", &model, "--engine", "oxygen", "--dry-run"], None);
+    assert_error(&r, &["debug assertions", "--release"]);
+}
+
+#[test]
+fn the_bench_command_rejects_what_cannot_run_before_anything_starts() {
+    let model = model();
+    let both = run(&["bench", "--model-dir", &model, "--dry-run", "--record"], None);
+    assert_eq!(both.code, 2, "{}", both.stderr);
+    assert!(both.stderr.contains("--record"), "{}", both.stderr);
+    let engine = run(&["bench", "--model-dir", &model, "--engine", "vllm"], None);
+    assert_eq!(engine.code, 2, "{}", engine.stderr);
+    assert!(engine.stderr.contains("vllm"), "{}", engine.stderr);
+}
+
 #[test]
 fn fr19_generate_prints_the_generated_text_and_nothing_else_and_stderr_is_empty_by_default() {
     let _g = one_at_a_time();

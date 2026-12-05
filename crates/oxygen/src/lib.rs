@@ -6,6 +6,7 @@
 
 mod error;
 mod legacy;
+pub mod bench;
 pub mod chat;
 pub mod engine;
 pub mod stats;

@@ -17,7 +17,7 @@ LOG="target/fast-tier-$stamp.log"
 exec > >(tee "$LOG") 2>&1
 export OXYGEN_REQUIRE_METAL=1   # a missing Metal device fails the hardware tests instead of skipping them
 start=$(date +%s)
-NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models --test quality_helper --test kernels --test layers --test kv --test decode --test prompt_kernels --test prompt --test spm_tokenizer --test chat_template --test engine --test quality_harness --test q6k_model --test real_model"
+NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models --test quality_helper --test kernels --test layers --test kv --test decode --test prompt_kernels --test prompt --test spm_tokenizer --test chat_template --test engine --test quality_harness --test q6k_model --test real_model --test bench"
 KEPT_UNITS="model:: gguf:: meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
 status=0
 cargo check --workspace --all-targets > target/fast-tier-$stamp.check.log 2>&1 || status=1

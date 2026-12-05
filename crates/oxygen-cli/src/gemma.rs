@@ -33,6 +33,50 @@ enum Command {
     /// Judge the engine against the stored references and print the quality report (offline, no verdict: the
     /// thresholds are the owner's).
     Quality(QualityArgs),
+    /// Run the benchmark workloads on our engine and on the llama.cpp and MLX baselines and print the rows; nothing is
+    /// recorded unless --record is given. Needs a release build and the repository as the working directory.
+    Bench(BenchArgs),
+}
+
+#[derive(Args)]
+struct BenchArgs {
+    /// Model directory: the pinned GGUF with its tokenizer files. Ours loads it, llama.cpp is given the same GGUF, and
+    /// the tokenizer sizes the workloads.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// The MLX 4-bit conversion's directory; needed for the mlx engine.
+    #[arg(long, value_name = "DIR")]
+    mlx_dir: Option<PathBuf>,
+    /// The engines to run, one after the other: oxygen, llama.cpp, mlx. Default: all three.
+    #[arg(long = "engine", value_name = "NAME", value_parser = ["oxygen", "llama.cpp", "mlx"])]
+    engines: Vec<String>,
+    /// short-chat, long-prompt or all.
+    #[arg(long, value_name = "NAME", default_value = "all", value_parser = ["short-chat", "long-prompt", "all"])]
+    workload: String,
+    /// Recorded passes through a workload; the median is over these (S-7).
+    #[arg(long, value_name = "N", default_value_t = 3)]
+    runs: usize,
+    /// Passes thrown away before the recorded ones.
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    warmup: usize,
+    /// Seconds the machine is watched idle before each workload's recorded runs.
+    #[arg(long, value_name = "S", default_value_t = 5)]
+    idle_seconds: u64,
+    /// Positions every engine's cache holds.
+    #[arg(long, value_name = "N", default_value_t = 8192)]
+    context: usize,
+    /// The long prompt's length in tokens. Default: the context less the reply and a margin.
+    #[arg(long, value_name = "N")]
+    long_tokens: Option<usize>,
+    /// Print the rows and append nothing (the default).
+    #[arg(long, conflicts_with = "record")]
+    dry_run: bool,
+    /// Append the rows to results/benchmarks.jsonl.
+    #[arg(long)]
+    record: bool,
+    /// Where the servers' logs go.
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -135,6 +179,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Generate(a) => generate(a),
         Command::Chat(a) => chat(a),
         Command::Quality(a) => quality(a),
+        Command::Bench(a) => bench(a),
     }
 }
 
@@ -260,5 +305,62 @@ fn quality(a: QualityArgs) -> Result<(), String> {
     let inputs = Inputs { model_dir: &a.model_dir, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: a.conversations.as_deref().map(|f| (f, a.conversation_tokenizer.as_deref())) };
     let report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
     print!("{}", report.render());
+    Ok(())
+}
+
+fn bench(a: BenchArgs) -> Result<(), String> {
+    use emberly_oxygen::bench::{drivers, row, run, workload};
+    row::refuse_debug_build(cfg!(debug_assertions))?;
+    if a.runs == 0 {
+        return Err("invalid --runs 0: at least one recorded run".into());
+    }
+    let engines: Vec<String> = if a.engines.is_empty() { vec!["oxygen".into(), "llama.cpp".into(), "mlx".into()] } else { a.engines.clone() };
+    if engines.iter().any(|e| e == "mlx") && a.mlx_dir.is_none() {
+        return Err("the mlx engine needs --mlx-dir".into());
+    }
+    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let log_dir = a.log_dir.clone().unwrap_or_else(std::env::temp_dir);
+    // the workloads, sized once with our tokenizer and template and sent unchanged to every engine
+    let tokenizer = SpmTokenizer::load(&a.model_dir).map_err(|e| e.to_string())?;
+    let count = |m: &[emberly_oxygen::bench::openai::Msg]| drivers::count_tokens(&tokenizer, m).unwrap_or(0);
+    let mut workloads = vec![];
+    if a.workload != "long-prompt" {
+        workloads.push(workload::build("short-chat", &workload::SHORT_TARGETS, workload::SHORT_MAX_NEW, &count)?);
+    }
+    if a.workload != "short-chat" {
+        let target = a.long_tokens.unwrap_or_else(|| a.context.saturating_sub(workload::LONG_MAX_NEW + 128));
+        if target + workload::LONG_MAX_NEW > a.context {
+            return Err(format!("the long prompt of {target} tokens plus {} new tokens does not fit the context of {}", workload::LONG_MAX_NEW, a.context));
+        }
+        workloads.push(workload::build("long-prompt", &[target], workload::LONG_MAX_NEW, &count)?);
+    }
+    let plan = run::Plan { warmup: a.warmup, runs: a.runs, idle: std::time::Duration::from_secs(a.idle_seconds) };
+    let conditions = row::conditions(&root, a.warmup, a.runs);
+    let mut meter = emberly_oxygen::meter::Meter::system();
+    let mut rows = vec![];
+    for name in &engines {
+        eprintln!("bench: starting {name}");
+        let log = log_dir.join(format!("oxygen-bench-{}.log", name.replace('.', "_")));
+        // one engine at a time: the previous one is gone (its memory returned, its process stopped) before the next starts
+        let mut driver: Box<dyn drivers::Driver> = match name.as_str() {
+            "oxygen" => Box::new(drivers::Ours::start(&a.model_dir, a.context, MARGIN)?),
+            "llama.cpp" => {
+                let gguf = std::fs::read_dir(&a.model_dir)
+                    .map_err(|e| format!("{}: {e}", a.model_dir.display()))?
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|x| x == "gguf"))
+                    .ok_or_else(|| format!("{}: no .gguf file", a.model_dir.display()))?;
+                Box::new(drivers::llama_cpp(&gguf, a.context, &log)?)
+            }
+            _ => Box::new(drivers::mlx(a.mlx_dir.as_deref().ok_or("the mlx engine needs --mlx-dir")?, &log)?),
+        };
+        for w in &workloads {
+            eprintln!("bench: {name}: {} ({} warm-up, {} recorded)", w.id, plan.warmup, plan.runs);
+            rows.extend(run::run_workload(driver.as_mut(), &mut meter, w, plan, &conditions)?);
+        }
+    }
+    let path = root.join("results/benchmarks.jsonl");
+    print!("{}", run::write_rows(&rows, &path, !a.record)?);
     Ok(())
 }
