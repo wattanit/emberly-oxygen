@@ -14,7 +14,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 8.2
 
-- [ ] `tokenizer/components.rs` gains what Gemma 4's `tokenizer.json` needs (Split pre-tokenizer, Replace normalizer, byte fallback as found in Phase 2); tests first against the corpus; an unsupported component is rejected naming it (FR-12). Cites: FR-13, FR-14, FR-12, Spec §6. Full text: the plan's task 8.2.
+- [ ] A new SentencePiece-style BPE with byte fallback beside the 0.x byte-level one (`▁` normalizer, whole-text merging with a priority queue, merges as pairs, `<0xNN>` fallback, special tokens, decoder), tests first against the corpus; measure the vocabulary's load time. Cites: FR-13, FR-14, FR-12, Spec §6. Full text: the plan's task 8.2.
 
 ## 8.3
 

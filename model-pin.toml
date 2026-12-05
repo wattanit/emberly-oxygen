@@ -1,0 +1,64 @@
+# The pinned model files (Requirements FR-89, Specification §4). Changing a revision invalidates every stored
+# reference of this model and is a version bump of the Requirements. Verified on 2026-12-05: SHA-256 of the
+# two large files equals the hash the host publishes; the small files equal the host's git blob IDs.
+# `scripts/verify-pin.sh` re-checks every file in models/gemma-4-26b-a4b-it/.
+
+[model]
+name = "gemma-4-26B-A4B-it"
+directory = "gemma-4-26b-a4b-it"
+
+# The official quantization-aware-trained 4-bit GGUF (Q4_0 matrices, F32 norms and router, and the tied
+# embedding table in Q6_K, whose acceptance is pending the owner: plan §7 item 11).
+[[files]]
+repo = "google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
+revision = "d1c082be9cf3c8a514acf63b8761f4b41935842e"
+path = "gemma-4-26B_q4_0-it.gguf"
+bytes = 14439363584
+sha256 = "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"
+role = "engine"
+
+# Configuration, tokenizer and generation defaults come from the instruction-tuned repository (Spec §4).
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+path = "config.json"
+bytes = 3815
+sha256 = "ed0c1eb3633de771906e9ba004a44cc5635bcc06ee2062077c3d2e88a50707d3"
+role = "engine"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+path = "tokenizer.json"
+bytes = 32169626
+sha256 = "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f"
+role = "engine"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+path = "generation_config.json"
+bytes = 208
+sha256 = "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de"
+role = "engine"
+
+# Read by the oracle only (the reference's chat template and tokenizer settings); the engine never opens them.
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+path = "tokenizer_config.json"
+bytes = 3082
+sha256 = "9f4fec4b1dc6ecddf8f4a92e9caea5971c0e67d81309f3f9066a2bee8c362633"
+role = "oracle"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it"
+revision = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
+path = "chat_template.jinja"
+bytes = 18683
+sha256 = "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4"
+role = "oracle"
+
+# Not downloaded: the vision projector file `gemma-4-26B-it-mmproj.gguf` of the GGUF repository (the engine
+# never opens it, FR-90), and the unquantized weights of google/gemma-4-26B-A4B-it (the second reference,
+# fetched at Phase 3 after the owner's go, revision above).

@@ -6,8 +6,10 @@
 
 mod error;
 mod legacy;
+pub mod gguf;
 pub mod gpu;
 pub mod meter;
+pub mod model;
 mod rng;
 mod sampling;
 mod safetensors;

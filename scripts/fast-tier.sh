@@ -10,8 +10,8 @@
 # usage: scripts/fast-tier.sh
 cd "$(dirname "$0")/.." || exit 1
 start=$(date +%s)
-NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies"
-KEPT_UNITS="meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
+NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load"
+KEPT_UNITS="model:: gguf:: meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
 status=0
 cargo check --workspace --all-targets > /tmp/oxygen-check.log 2>&1 || status=1
 tail -3 /tmp/oxygen-check.log

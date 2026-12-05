@@ -165,13 +165,19 @@ impl Gpu {
     /// and block until it completes. Waiting blocks, nothing polls (Spec §2). A command buffer that ends in
     /// error returns an error naming the kernel.
     pub fn run(&self, kernel: &Kernel, buffers: &[&Buffer], threads: usize, group: usize) -> Result<(), GpuError> {
+        let bound: Vec<(&Buffer, usize)> = buffers.iter().map(|&b| (b, 0)).collect();
+        self.run_bound(kernel, &bound, threads, group)
+    }
+
+    /// Like [`Gpu::run`], with a byte offset for each buffer (a tensor inside the wrapped weights file).
+    pub fn run_bound(&self, kernel: &Kernel, buffers: &[(&Buffer, usize)], threads: usize, group: usize) -> Result<(), GpuError> {
         let fail = |message: String| GpuError::Failed { kernel: kernel.name.clone(), message };
         let command_buffer = self.queue.commandBuffer().ok_or_else(|| fail("no command buffer".into()))?;
         let encoder = command_buffer.computeCommandEncoder().ok_or_else(|| fail("no encoder".into()))?;
         encoder.setComputePipelineState(&kernel.pipeline);
-        for (i, b) in buffers.iter().enumerate() {
+        for (i, (b, offset)) in buffers.iter().enumerate() {
             // SAFETY: the buffer is live for the encoding and the index is the kernel's own argument slot.
-            unsafe { encoder.setBuffer_offset_atIndex(Some(&b.buffer), 0, i) };
+            unsafe { encoder.setBuffer_offset_atIndex(Some(&b.buffer), *offset, i) };
         }
         let group = group.min(kernel.pipeline.maxTotalThreadsPerThreadgroup()).max(1);
         encoder.dispatchThreads_threadsPerThreadgroup(
