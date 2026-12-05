@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # The fast tier of a phase gate (owner's rule, about 5 minutes): unit tests, the tiny Gemma-4-shaped models
 # through the kernels, the harness on a tiny model, and the one short real-model smoke (from Phase 7). The slow
 # real-model sweeps are #[ignore]d and never run here.
@@ -9,18 +9,27 @@
 # New test targets are added to NEW_TESTS as the phases create them.
 # usage: scripts/fast-tier.sh
 cd "$(dirname "$0")/.." || exit 1
+# Every run keeps its whole output in target/fast-tier-<time>-<pid>.log (a name no other run shares), so a failure
+# can be read afterwards; the newest 20 logs are kept.
+mkdir -p target
+stamp="$(date +%Y%m%d-%H%M%S)-$$"
+LOG="target/fast-tier-$stamp.log"
+exec > >(tee "$LOG") 2>&1
 start=$(date +%s)
 NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models"
 KEPT_UNITS="model:: gguf:: meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
 status=0
-cargo check --workspace --all-targets > /tmp/oxygen-check.log 2>&1 || status=1
-tail -3 /tmp/oxygen-check.log
+cargo check --workspace --all-targets > target/fast-tier-$stamp.check.log 2>&1 || status=1
+tail -3 target/fast-tier-$stamp.check.log
 # shellcheck disable=SC2086
 cargo test --no-fail-fast -p emberly-oxygen $NEW_TESTS 2>&1 || status=1
 for f in $KEPT_UNITS; do filters="$filters $f"; done
 # shellcheck disable=SC2086
 cargo test --no-fail-fast -p emberly-oxygen --lib -- $filters 2>&1 || status=1
 # the oracle's own tests: tiny models, layer-by-layer equals whole-model, the prompt set, and the 0.x helpers
-(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle > /tmp/oxygen-oracle.log 2>&1; r=$?; tail -6 /tmp/oxygen-oracle.log; exit $r) || status=1
-echo "FAST TIER exit $status, $(( $(date +%s) - start )) s"
+olog="$PWD/target/fast-tier-$stamp.oracle.log"
+(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle > "$olog" 2>&1) || status=1
+cat "$olog"
+echo "FAST TIER exit $status, $(( $(date +%s) - start )) s (log: $LOG)"
+ls -1t target/fast-tier-*.log 2>/dev/null | tail -n +61 | xargs rm -f 2>/dev/null
 exit $status

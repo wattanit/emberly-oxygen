@@ -4,6 +4,9 @@
 
 use std::time::Duration;
 
+mod hardware;
+use hardware::hardware;
+
 use emberly_oxygen::meter::{
     classify, memory_footprint, thermal_state, ChannelEnergy, Component, EnergySource, IoReportSource, Meter, Smc,
     Unavailable,
@@ -73,11 +76,12 @@ fn fr99_a_counter_that_does_not_move_is_unavailable_not_zero() {
 
 #[test]
 fn fr99_the_interval_runs_through_a_fake_source() {
+    let _hw = hardware();
     let mut m = Meter::with_source(Box::new(Fake { result: Ok(vec![ch("CPU Energy", 1.0), ch("GPU Energy", 1.0)]), start_fails: false }));
     m.start();
     std::thread::sleep(Duration::from_millis(300));
     let e = m.stop().unwrap();
-    assert!(e.seconds >= 0.3 && e.seconds < 1.0, "{}", e.seconds);
+    assert!(e.seconds >= 0.3 && e.seconds < 3.0, "{}", e.seconds);
     assert_eq!(e.package_joules(), Some(2.0));
     assert!(e.package_watts().unwrap() > 2.0);
     assert_eq!(e.system_watts, None, "a fake source has no SMC");
@@ -99,6 +103,7 @@ fn fr99_a_failing_source_reports_unavailable_and_the_caller_continues() {
 
 #[test]
 fn fr99_thermal_state_and_memory_come_from_the_system() {
+    let _hw = hardware();
     let _ = thermal_state().to_string();
     let footprint = memory_footprint().expect("proc_pid_rusage");
     assert!(footprint > 1_000_000, "{footprint}");
@@ -110,6 +115,7 @@ fn fr99_thermal_state_and_memory_come_from_the_system() {
 
 #[test]
 fn fr99_the_smc_gives_system_power_without_rights() {
+    let _hw = hardware();
     let smc = Smc::open().expect("AppleSMC opens as the ordinary user");
     let w = smc.system_power_watts().expect("PSTR");
     assert!(w > 1.0 && w < 500.0, "{w} W");

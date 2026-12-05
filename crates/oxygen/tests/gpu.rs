@@ -6,6 +6,9 @@ use std::time::Duration;
 use emberly_oxygen::gpu::{check_platform, Gpu, GpuError};
 use emberly_oxygen::meter::Meter;
 
+mod hardware;
+use hardware::hardware;
+
 const ADD: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -56,6 +59,7 @@ pub fn f16_to_f32(h: u16) -> f32 {
 
 #[test]
 fn a1_the_platform_check_passes_on_apple_silicon() {
+    let _hw = hardware();
     // the other branch is a compile-time `cfg`, which cannot be exercised on this machine
     check_platform().expect("this machine is Apple Silicon");
     let gpu = Gpu::new().expect("a Metal device");
@@ -64,6 +68,7 @@ fn a1_the_platform_check_passes_on_apple_silicon() {
 
 #[test]
 fn spec5_a_kernel_from_our_own_source_runs_with_16_bit_storage_and_32_bit_arithmetic() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let lib = gpu.library(ADD).unwrap();
     let k = gpu.kernel(&lib, "add_f16").unwrap();
@@ -83,6 +88,7 @@ fn spec5_a_kernel_from_our_own_source_runs_with_16_bit_storage_and_32_bit_arithm
 
 #[test]
 fn spec14_errors_name_what_failed() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let Err(e) = gpu.library("kernel void broken( {") else { panic!("compiled") };
     assert!(matches!(e, GpuError::Compile(_)) && e.to_string().contains("did not compile"), "{e}");
@@ -103,13 +109,18 @@ kernel void burn(device float* out [[buffer(0)]], uint i [[thread_position_in_gr
 
 #[test]
 fn fr99_the_gpus_energy_shows_in_the_meter() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let k = gpu.kernel(&gpu.library(BURN).unwrap(), "burn").unwrap();
     let out = gpu.buffer(4 * 1_048_576).unwrap();
     let mut meter = Meter::system();
-    meter.start();
-    std::thread::sleep(Duration::from_millis(1500));
-    let idle = meter.stop().expect("IOReport energy channels").gpu_watts().expect("GPU channel");
+    // the lowest of two idle readings: another process may touch the GPU during one of them
+    let mut idle = f64::MAX;
+    for _ in 0..2 {
+        meter.start();
+        std::thread::sleep(Duration::from_millis(1000));
+        idle = idle.min(meter.stop().expect("IOReport energy channels").gpu_watts().expect("GPU channel"));
+    }
     meter.start();
     let t = std::time::Instant::now();
     while t.elapsed() < Duration::from_millis(1500) {
@@ -178,4 +189,39 @@ fn spec15_unsafe_is_confined_to_gpu_meter_and_the_memory_mapping() {
     let files = source_files();
     assert!(files.iter().any(|(p, _)| p == "gpu/mod.rs"), "the scan reads the tree");
     assert_eq!(unsafe_outside_allowed(&files), Vec::<String>::new());
+}
+
+#[test]
+fn hardware_tests_run_one_at_a_time_across_threads() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let inside = Arc::new(AtomicUsize::new(0));
+    let worst = Arc::new(AtomicUsize::new(0));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let (inside, worst) = (inside.clone(), worst.clone());
+            std::thread::spawn(move || {
+                let _hw = hardware();
+                let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                worst.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(30));
+                inside.fetch_sub(1, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(worst.load(Ordering::SeqCst), 1, "two holders at once");
+}
+
+#[test]
+fn hardware_lock_is_not_poisoned_by_a_test_that_panicked_while_holding_it() {
+    let r = std::thread::spawn(|| {
+        let _hw = hardware();
+        panic!("a failing hardware test");
+    })
+    .join();
+    assert!(r.is_err());
+    let _hw = hardware(); // would panic or hang if the lock stayed poisoned
 }

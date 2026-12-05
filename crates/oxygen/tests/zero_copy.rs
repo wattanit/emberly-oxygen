@@ -4,6 +4,9 @@
 
 use std::io::Write;
 
+mod hardware;
+use hardware::hardware;
+
 use emberly_oxygen::gpu::Gpu;
 use emberly_oxygen::meter::memory_footprint;
 
@@ -42,6 +45,7 @@ fn scratch_file(bytes: usize) -> std::path::PathBuf {
 
 #[test]
 fn spec3_1_a_mapped_file_is_read_by_the_gpu_without_a_second_copy() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let bytes = 1024 * MIB;
     let path = scratch_file(bytes);
@@ -86,6 +90,7 @@ fn spec3_1_a_mapped_file_is_read_by_the_gpu_without_a_second_copy() {
 
 #[test]
 fn spec3_1_a_misaligned_or_empty_span_is_refused_not_wrapped() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let data = vec![0u8; 3 * 16384];
     let offset = 16384 - (data.as_ptr() as usize % 16384) + 8; // 8 bytes past a page boundary

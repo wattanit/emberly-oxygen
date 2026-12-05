@@ -4,6 +4,9 @@
 
 use std::path::PathBuf;
 
+mod hardware;
+use hardware::hardware;
+
 use emberly_oxygen::gguf::{GgmlType, Gguf};
 use emberly_oxygen::gpu::Gpu;
 use emberly_oxygen::model::{validate_tensors, TextConfig, Weights};
@@ -15,6 +18,7 @@ fn dir(name: &str) -> PathBuf {
 
 #[test]
 fn fr12_both_tiny_models_pass_the_loaders_checks_with_the_real_models_layout() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     for name in ["tiny-q6k", "tiny-q40"] {
         let w = Weights::load(&dir(name), &gpu).unwrap_or_else(|e| panic!("{name}: {e}"));

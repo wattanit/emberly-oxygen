@@ -4,6 +4,9 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod hardware;
+use hardware::hardware;
+
 use emberly_oxygen::gpu::Gpu;
 use emberly_oxygen::meter::memory_footprint;
 use emberly_oxygen::model::{LoadError, Weights};
@@ -26,6 +29,7 @@ kernel void sum_f32(device const float* data [[buffer(0)]], device float* out [[
 
 #[test]
 fn fr91_the_real_model_loads_as_one_wrapped_buffer_and_costs_no_second_copy() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let before = memory_footprint().unwrap();
     let t = Instant::now();
@@ -48,6 +52,7 @@ fn fr91_the_real_model_loads_as_one_wrapped_buffer_and_costs_no_second_copy() {
 
 #[test]
 fn spec3_1_a_tensor_read_by_the_gpu_at_its_offset_equals_the_file_bytes() {
+    let _hw = hardware();
     let gpu = Gpu::new().unwrap();
     let w = Weights::load(&dir(), &gpu).unwrap();
     let t = w.tensor("output_norm.weight").unwrap();
