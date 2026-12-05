@@ -29,3 +29,22 @@ pub fn hardware() -> Hardware {
     file.lock().expect("the advisory lock");
     Hardware { _thread: thread, _process: file }
 }
+
+/// What to do when no Metal device can be opened: skip with a message that says so, or fail when the run
+/// requires Metal (`OXYGEN_REQUIRE_METAL=1`, which `scripts/fast-tier.sh` sets). A test never passes silently
+/// without having run.
+pub fn skip_or_fail(error: &dyn std::fmt::Display, require: bool) -> Option<emberly_oxygen::gpu::Gpu> {
+    if require {
+        panic!("a Metal device is required (OXYGEN_REQUIRE_METAL is set) and none could be opened: {error}");
+    }
+    eprintln!("SKIPPED: no Metal device ({error}); this test did not run");
+    None
+}
+
+/// The GPU for a test, or `None` after printing why the test is skipped.
+pub fn gpu() -> Option<emberly_oxygen::gpu::Gpu> {
+    match emberly_oxygen::gpu::Gpu::new() {
+        Ok(g) => Some(g),
+        Err(e) => skip_or_fail(&e, std::env::var_os("OXYGEN_REQUIRE_METAL").is_some_and(|v| v != "0")),
+    }
+}

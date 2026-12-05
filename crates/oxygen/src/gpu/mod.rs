@@ -3,6 +3,15 @@
 //! Kernels are this project's own Metal Shading Language source, compiled at run time from source embedded
 //! in the binary (HC-1). Nothing here knows the model.
 
+mod arena;
+mod commands;
+mod half;
+pub mod kernels;
+
+pub use arena::{Arena, Region, ALIGN};
+pub use commands::{Arg, Commands, Grid};
+pub use half::{f16_to_f32, f32_to_f16};
+
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
@@ -206,6 +215,28 @@ impl Buffer {
 
     fn contents(&self) -> NonNull<c_void> {
         self.buffer.contents()
+    }
+
+    /// Copy `data` into the buffer at a byte offset. Only valid when no command buffer is using the buffer.
+    pub fn write_at<T: Copy>(&self, byte_offset: usize, data: &[T]) {
+        let bytes = std::mem::size_of_val(data);
+        assert!(byte_offset + bytes <= self.len(), "write past the end of the buffer");
+        // SAFETY: the range is inside the buffer (asserted), shared storage is CPU-visible, `data` does not
+        // overlap it, and no command buffer is in flight (the engine thread writes between launches).
+        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, (self.contents().as_ptr() as *mut u8).add(byte_offset), bytes) };
+    }
+
+    /// Read `count` `T`s from a byte offset.
+    pub fn read_at<T: Copy>(&self, byte_offset: usize, count: usize) -> Vec<T> {
+        assert!(byte_offset + count * std::mem::size_of::<T>() <= self.len(), "read past the end of the buffer");
+        let mut out = Vec::with_capacity(count);
+        // SAFETY: as `read`, from `byte_offset`; `T` is plain data and the shared storage is suitably aligned for
+        // the 2- and 4-byte types the arena stores at 256-byte offsets.
+        unsafe {
+            std::ptr::copy_nonoverlapping((self.contents().as_ptr() as *const u8).add(byte_offset), out.as_mut_ptr() as *mut u8, count * std::mem::size_of::<T>());
+            out.set_len(count);
+        }
+        out
     }
 
     /// Read the buffer's bytes as `T`s. Only valid when no command buffer is writing it (the engine thread

@@ -15,7 +15,8 @@ Writes, per model, into the output directory:
   config.json            the library config (text only, as the loader reads `text_config`)
   model.safetensors      32-bit weights, library names (the oracle's input)
   model.gguf             the engine's input: real GGUF tensor names, fused experts, Q4_0 / Q6_K / F32
-  reference.safetensors  32-bit logits at every position, every layer's output, per prompt
+  reference.safetensors  32-bit logits at every position, the scaled embedding (layer 0's input) and every layer's
+                         output, per prompt
   reference.json         prompts, greedy continuations (64 tokens), settings
 
 Run: uv run python tiny_models.py <outdir>
@@ -280,12 +281,15 @@ def references(model: Gemma4ForCausalLM, prompt_ids: list[list[int]]):
     layers = model.model.layers
     for k, ids in enumerate(prompt_ids):
         captured = []
+        embedded = []
         hooks = [l.register_forward_hook(lambda _m, _i, out: captured.append(out.detach().clone())) for l in layers]
+        hooks.append(model.model.embed_tokens.register_forward_hook(lambda _m, _i, out: embedded.append(out.detach().clone())))
         x = torch.tensor([ids])
         logits = model(x, use_cache=False).logits[0]
         for h in hooks:
             h.remove()
         tensors[f"p{k}.logits"] = logits.contiguous()
+        tensors[f"p{k}.embed"] = embedded[0][0].contiguous()  # the input of layer 0: embedding times sqrt(hidden)
         for i, c in enumerate(captured):
             tensors[f"p{k}.layer{i}"] = c[0].contiguous()
         seq = list(ids)

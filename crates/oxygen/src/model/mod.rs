@@ -2,9 +2,13 @@
 //! table (Spec §1.1, §4). Gemma-specific code stays here and in the kernels (plan, working rules).
 
 mod config;
+mod layer;
 mod tensors;
 mod weights;
 
+#[cfg(feature = "negative-controls")]
+pub use layer::Fault;
+pub use layer::{inv_freq, Dims, Layer, LayerError, Scratch};
 pub use config::{validate_metadata, LayerKind, ModelError, TextConfig};
 pub use weights::{LoadError, LoadTimes, TensorRef, Weights, CONFIG_FILE};
 pub use tensors::{validate_tensors, TensorSummary, PENDING_OWNER_Q6K};
