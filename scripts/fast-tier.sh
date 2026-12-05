@@ -17,7 +17,7 @@ LOG="target/fast-tier-$stamp.log"
 exec > >(tee "$LOG") 2>&1
 export OXYGEN_REQUIRE_METAL=1   # a missing Metal device fails the hardware tests instead of skipping them
 start=$(date +%s)
-NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models --test quality_helper --test kernels --test layers --test kv --test decode --test prompt_kernels --test prompt"
+NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models --test quality_helper --test kernels --test layers --test kv --test decode --test prompt_kernels --test prompt --test spm_tokenizer --test chat_template"
 KEPT_UNITS="model:: gguf:: meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
 status=0
 cargo check --workspace --all-targets > target/fast-tier-$stamp.check.log 2>&1 || status=1
@@ -29,7 +29,7 @@ for f in $KEPT_UNITS; do filters="$filters $f"; done
 cargo test --no-fail-fast -p emberly-oxygen --lib -- $filters 2>&1 || status=1
 # the oracle's own tests: tiny models, layer-by-layer equals whole-model, the prompt set, and the 0.x helpers
 olog="$PWD/target/fast-tier-$stamp.oracle.log"
-(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle > "$olog" 2>&1) || status=1
+(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle test_chat_template > "$olog" 2>&1) || status=1
 cat "$olog"
 echo "FAST TIER exit $status, $(( $(date +%s) - start )) s (log: $LOG)"
 ls -1t target/fast-tier-*.log 2>/dev/null | tail -n +61 | xargs rm -f 2>/dev/null

@@ -10,28 +10,28 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 8.1
 
-- [ ] The oracle's tokenizer corpus from the library's tokenizer: English, Thai, code, prompts that split multi-byte characters, marker-like text, and the byte-fallback cases. Cites: FR-13, Spec §6. Full text: the plan's task 8.1.
+- [x] The oracle's tokenizer corpus from the library's tokenizer: English, Thai, code, prompts that split multi-byte characters, marker-like text, and the byte-fallback cases. Cites: FR-13, Spec §6. Full text: the plan's task 8.1.
 
 ## 8.2
 
-- [ ] A new SentencePiece-style BPE with byte fallback beside the 0.x byte-level one (`▁` normalizer, whole-text merging with a priority queue, merges as pairs, `<0xNN>` fallback, special tokens, decoder), tests first against the corpus; measure the vocabulary's load time. Cites: FR-13, FR-14, FR-12, Spec §6. Full text: the plan's task 8.2.
+- [x] A new SentencePiece-style BPE with byte fallback beside the 0.x byte-level one (`▁` normalizer, whole-text merging with a priority queue, merges as pairs, `<0xNN>` fallback, special tokens, decoder), tests first against the corpus; measure the vocabulary's load time. Cites: FR-13, FR-14, FR-12, Spec §6. Full text: the plan's task 8.2.
 
 ## 8.3
 
-- [ ] The streaming decoder on the real vocabulary: Thai and other multi-byte text split across tokens never yields an incomplete UTF-8 sequence. Cites: FR-15, Spec §6. Full text: the plan's task 8.3.
+- [x] The streaming decoder on the real vocabulary: Thai and other multi-byte text split across tokens never yields an incomplete UTF-8 sequence. Cites: FR-15, Spec §6. Full text: the plan's task 8.3.
 
 ## 8.4
 
-- [ ] `chat/`: Gemma 4's template implemented in Rust (not interpreted from Jinja): roles, the generation prompt, markers encoded as the vocabulary's single tokens, user text that spells a marker encoded as the marker (the 2026-11-08 decision), the thinking flag's rendering. Cites: FR-33, S-11, Spec §6. Full text: the plan's task 8.4.
+- [x] `chat/`: Gemma 4's template implemented in Rust (not interpreted from Jinja): roles, the generation prompt, markers encoded as the vocabulary's single tokens, user text that spells a marker encoded as the marker (the 2026-11-08 decision), the thinking flag's rendering. Cites: FR-33, S-11, Spec §6. Full text: the plan's task 8.4.
 
 ## 8.5
 
-- [ ] Reply end: the end-of-turn ID and any other stop IDs read from the pinned files, not hard-coded; the history records the turn closed as the template renders it whether or not the model produced the token (FR-34); a reply enters the history as the text the user saw (FR-35). Cites: FR-34, FR-35, Spec §6. Full text: the plan's task 8.5.
+- [x] Reply end: the end-of-turn ID and any other stop IDs read from the pinned files, not hard-coded; the history records the turn closed as the template renders it whether or not the model produced the token (FR-34); a reply enters the history as the text the user saw (FR-35). Cites: FR-34, FR-35, Spec §6. Full text: the plan's task 8.5.
 
 ## 8.6
 
-- [ ] Gate: fast tier. Cites: Spec §17. Full text: the plan's task 8.6.
+- [x] Gate: fast tier. Cites: Spec §17. Full text: the plan's task 8.6.
 
 Exit check: Every corpus entry and every stored conversation equals the reference; streaming never breaks a character; fast tier passes.
 
-Notes: slow or real-model runs in this phase: none. Nothing is pushed, tagged or merged.
+Notes: tool turns, images, audio and video of the template are outside alpha.1 (a `tool` role is refused by name). Slow or real-model runs in this phase: none. Nothing is pushed, tagged or merged.

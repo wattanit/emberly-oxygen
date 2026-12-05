@@ -6,6 +6,7 @@
 
 mod error;
 mod legacy;
+pub mod chat;
 pub mod gguf;
 pub mod gpu;
 pub mod kv;
@@ -36,6 +37,7 @@ pub use legacy::speculate::speculative_step_counts_with_fault;
 pub use sampling::distribution_with_fault;
 pub use legacy::quant::{QTensor, QUANT_BLOCK};
 pub use legacy::tensor::Tensor;
+pub use tokenizer::spm::{SpmStream, SpmTokenizer};
 pub use tokenizer::{StreamDecoder, Tokenizer};
 
 /// The engine's own kernels, reachable for the benchmark's kernel group, which
