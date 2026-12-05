@@ -214,7 +214,7 @@ impl SpmTokenizer {
         let mut symbols: Vec<Symbol> = Vec::with_capacity(text.len());
         let mut unknown_run = false;
         let mut buf = [0u8; 4];
-        let mut push = |symbols: &mut Vec<Symbol>, id: u32| symbols.push(Symbol { id, prev: usize::MAX, next: usize::MAX, alive: true });
+        let push = |symbols: &mut Vec<Symbol>, id: u32| symbols.push(Symbol { id, prev: usize::MAX, next: usize::MAX, alive: true });
         for ch in text.chars() {
             if let Some(&id) = self.by_text.get(&*ch.encode_utf8(&mut buf)) {
                 push(&mut symbols, id);

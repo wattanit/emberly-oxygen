@@ -5,6 +5,7 @@
 //! is the Specification's choice, not the Requirements': FR-28 promises
 //! reproduction within a build only, so a later release may replace it.
 
+#[derive(Clone)]
 pub(crate) struct Rng {
     state: [u64; 4],
 }

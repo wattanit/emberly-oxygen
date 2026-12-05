@@ -4,14 +4,17 @@
 //! itself. Text already streamed stays printed and the error follows it.
 
 mod cli;
+mod gemma;
 
 use std::io::Write;
 
 use clap::Parser;
 
 fn main() {
-    let args = cli::Cli::parse();
-    if let Err(message) = cli::run(args) {
+    // A Gemma 4 model directory is named with --model-dir; the 0.x commands take --model (removed with Phase 10).
+    let gemma = std::env::args().any(|a| a == "--model-dir" || a.starts_with("--model-dir="));
+    let result = if gemma { gemma::run(gemma::Cli::parse()) } else { cli::run(cli::Cli::parse()) };
+    if let Err(message) = result {
         fail(&message);
     }
 }

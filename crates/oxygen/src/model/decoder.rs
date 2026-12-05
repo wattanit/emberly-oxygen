@@ -134,7 +134,8 @@ impl<'a> Decoder<'a> {
             Grid::elements(h),
         );
         let mut at = 0;
-        for layer in &self.layers {
+        for (index, layer) in self.layers.iter().enumerate() {
+            tracing::trace!(target: "oxygen::model", layer = index, position, "layer encoded");
             layer.encode(&mut cmds, &self.arena, &self.scratch, self.hidden[at], self.hidden[1 - at], position);
             at = 1 - at;
         }
@@ -205,7 +206,8 @@ impl<'a> Decoder<'a> {
                 );
             }
             let mut at = 0;
-            for layer in &self.layers {
+            for (index, layer) in self.layers.iter().enumerate() {
+                tracing::trace!(target: "oxygen::model", layer = index, start, tokens = n, "layer encoded");
                 layer.encode_span(&mut cmds, &arena, &scratch, hidden[at], hidden[1 - at], start, n);
                 at = 1 - at;
             }
@@ -243,6 +245,11 @@ impl<'a> Decoder<'a> {
             }
         }
         Ok(result)
+    }
+
+    /// The vocabulary size: the number of logits a step returns.
+    pub fn vocab(&self) -> usize {
+        self.weights.config.vocab as usize
     }
 
     /// Positions fed so far.

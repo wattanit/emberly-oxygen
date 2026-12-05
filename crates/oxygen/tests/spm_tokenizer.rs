@@ -326,3 +326,24 @@ fn fr15_a_stream_stopped_inside_a_character_flushes_one_replacement_per_missing_
     assert!(stream.push(262_144).is_err());
     assert_eq!(stream.push(t.token_id("a").unwrap()).unwrap(), "a", "a rejected id leaves the stream usable");
 }
+
+// ---- the tiny models' tokenizer (Phase 9) -------------------------------------------------------------------------
+
+#[test]
+fn fr13_the_tiny_tokenizer_agrees_with_the_reference_library_on_its_cases_and_has_the_real_marker_ids() {
+    for name in ["tiny-q40", "tiny-q6k"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny").join(name);
+        let t = SpmTokenizer::load(&dir).unwrap();
+        assert_eq!(t.vocab_size(), 512);
+        let cases: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("tokenizer-cases.json")).unwrap()).unwrap();
+        for case in cases.as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let ids = ids_of(&case["ids"]);
+            assert_eq!(t.encode(text).unwrap(), ids, "{name}: {text:?}");
+            assert_eq!(t.decode(&ids).unwrap(), case["decoded"].as_str().unwrap(), "{name}: {text:?}");
+        }
+        for (text, id) in [("<bos>", 2u32), ("<eos>", 1), ("<|turn>", 105), ("<turn|>", 106), ("<|channel>", 100), ("<channel|>", 101), ("<|think|>", 98)] {
+            assert_eq!(t.token_id(text), Some(id), "{name}: {text}");
+        }
+    }
+}

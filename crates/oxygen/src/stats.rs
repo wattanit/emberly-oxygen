@@ -1,0 +1,68 @@
+//! Run statistics (FR-99, FR-21, Spec §9, §10): what a reply cost, as the commands print it on request.
+//!
+//! Power and energy come from the meter. Package power needs the CPU and the GPU readings, which the operating system
+//! gives an ordinary user only for the GPU (plan §5, Phase 1), so it is reported as unavailable, with the GPU's
+//! energy and the whole machine's power beside it. No governor exists before M3, so the binding limit is none.
+
+use std::time::Duration;
+
+use crate::meter::{Energy, ThermalState};
+
+#[derive(Debug, Clone)]
+pub struct RunStats {
+    pub prompt_tokens: usize,
+    pub generated_tokens: usize,
+    /// From receiving the request to choosing the first token: the prompt pass and the first choice.
+    pub time_to_first_token: Duration,
+    /// From the first token to the last.
+    pub decode_time: Duration,
+    /// The meter's reading over the generation, or why there is none.
+    pub energy: Result<Energy, String>,
+    pub thermal_start: ThermalState,
+    pub thermal_end: ThermalState,
+    pub memory_bytes: Option<u64>,
+}
+
+impl RunStats {
+    /// Tokens after the first, per second after it; `None` with fewer than two tokens.
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        let after_first = self.generated_tokens.checked_sub(1).filter(|&n| n > 0)?;
+        (self.decode_time.as_secs_f64() > 0.0).then(|| after_first as f64 / self.decode_time.as_secs_f64())
+    }
+
+    /// The report, one line per topic, for standard error. A figure the system does not give is "unavailable".
+    pub fn report(&self) -> String {
+        let mut out = format!("stats: {} prompt tokens, {} generated tokens\n", self.prompt_tokens, self.generated_tokens);
+        out += &format!("stats: time to first token {:.3} s, ", self.time_to_first_token.as_secs_f64());
+        out += &match self.tokens_per_second() {
+            Some(v) => format!("generation {v:.1} tokens/s\n"),
+            None => "generation speed unavailable (fewer than two tokens)\n".to_owned(),
+        };
+        match &self.energy {
+            Ok(e) => {
+                let per_token = |joules: Option<f64>| match joules {
+                    Some(j) if self.generated_tokens > 0 => format!("{:.3} J per generated token", j / self.generated_tokens as f64),
+                    _ => "unavailable".to_owned(),
+                };
+                let watts = |w: Option<f64>| w.map_or("unavailable".to_owned(), |w| format!("{w:.2} W"));
+                out += &format!(
+                    "stats: package power {}, energy {}; GPU power {}, GPU energy {}; system power {}\n",
+                    watts(e.package_watts()),
+                    per_token(e.package_joules()),
+                    watts(e.gpu_watts()),
+                    per_token(e.gpu),
+                    watts(e.system_watts),
+                );
+            }
+            Err(why) => out += &format!("stats: package power unavailable, energy per token unavailable ({why})\n"),
+        }
+        out += &format!(
+            "stats: thermal state {} at start, {} at end; memory {}\n",
+            self.thermal_start,
+            self.thermal_end,
+            self.memory_bytes.map_or("unavailable".to_owned(), |b| format!("{:.2} GiB", b as f64 / (1u64 << 30) as f64)),
+        );
+        out += "stats: binding limit: none\n";
+        out
+    }
+}

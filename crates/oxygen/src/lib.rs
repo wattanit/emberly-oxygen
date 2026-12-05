@@ -7,6 +7,8 @@
 mod error;
 mod legacy;
 pub mod chat;
+pub mod engine;
+pub mod stats;
 pub mod gguf;
 pub mod gpu;
 pub mod kv;
@@ -26,7 +28,7 @@ pub use error::Error;
 pub use legacy::fault::Fault;
 pub use legacy::generate::{generate, generate_with, Generation, Stats};
 pub use legacy::model::{Capture, Logits, Model, Session, WeightFormat};
-pub use sampling::{distribution, Sampling};
+pub use sampling::{distribution, greedy, Generator, Sampling};
 pub use legacy::speculate::{check_pair, generate_speculative, SpeculationStats, SpeculativeGeneration, MAX_DRAFT_LENGTH};
 #[doc(hidden)]
 pub use legacy::speculate::{speculate_observed, speculative_step_counts, CacheView};

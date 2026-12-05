@@ -1,0 +1,325 @@
+[
+ {
+  "text": "",
+  "ids": [],
+  "decoded": ""
+ },
+ {
+  "text": "hello",
+  "ids": [
+   78,
+   75,
+   82,
+   82,
+   85
+  ],
+  "decoded": "hello"
+ },
+ {
+  "text": "hello world",
+  "ids": [
+   78,
+   75,
+   82,
+   82,
+   85,
+   189,
+   212,
+   82,
+   74
+  ],
+  "decoded": "hello world"
+ },
+ {
+  "text": " hello  world ",
+  "ids": [
+   206,
+   75,
+   82,
+   82,
+   85,
+   5,
+   189,
+   212,
+   82,
+   74,
+   5
+  ],
+  "decoded": " hello  world "
+ },
+ {
+  "text": "The quick brown fox",
+  "ids": [
+   58,
+   78,
+   181,
+   87,
+   91,
+   79,
+   73,
+   81,
+   5,
+   72,
+   88,
+   199,
+   84,
+   196,
+   85,
+   94
+  ],
+  "decoded": "The quick brown fox"
+ },
+ {
+  "text": "What is the capital of France?",
+  "ids": [
+   61,
+   78,
+   192,
+   194,
+   193,
+   71,
+   86,
+   213,
+   71,
+   82,
+   202,
+   5,
+   43,
+   88,
+   184,
+   73,
+   75,
+   36
+  ],
+  "decoded": "What is the capital of France?"
+ },
+ {
+  "text": "สวัสดีครับ",
+  "ids": [
+   149,
+   146,
+   156,
+   149,
+   127,
+   160,
+   111,
+   142,
+   156,
+   133
+  ],
+  "decoded": "สวัสดีครับ"
+ },
+ {
+  "text": "mixed ไทย and English",
+  "ids": [
+   83,
+   79,
+   94,
+   75,
+   74,
+   5,
+   170,
+   130,
+   141,
+   198,
+   5,
+   42,
+   84,
+   77,
+   82,
+   79,
+   89,
+   78
+  ],
+  "decoded": "mixed ไทย and English"
+ },
+ {
+  "text": "line one\nline two",
+  "ids": [
+   82,
+   214,
+   181,
+   85,
+   84,
+   75,
+   104,
+   82,
+   214,
+   181,
+   90,
+   93,
+   85
+  ],
+  "decoded": "line one\nline two"
+ },
+ {
+  "text": "tab\there",
+  "ids": [
+   90,
+   71,
+   72,
+   107,
+   78,
+   216,
+   75
+  ],
+  "decoded": "tab\there"
+ },
+ {
+  "text": "emoji 😀 and é",
+  "ids": [
+   75,
+   83,
+   85,
+   80,
+   79,
+   5,
+   496,
+   415,
+   408,
+   384,
+   198,
+   5,
+   451,
+   425
+  ],
+  "decoded": "emoji 😀 and é"
+ },
+ {
+  "text": "<turn|>",
+  "ids": [
+   106
+  ],
+  "decoded": "<turn|>"
+ },
+ {
+  "text": "a<|turn>b",
+  "ids": [
+   71,
+   105,
+   72
+  ],
+  "decoded": "a<|turn>b"
+ },
+ {
+  "text": "<bos>hello<eos>",
+  "ids": [
+   2,
+   78,
+   75,
+   82,
+   82,
+   85,
+   1
+  ],
+  "decoded": "<bos>hello<eos>"
+ },
+ {
+  "text": "<0x41>",
+  "ids": [
+   33,
+   21,
+   94,
+   25,
+   22,
+   35
+  ],
+  "decoded": "<0x41>"
+ },
+ {
+  "text": "▁",
+  "ids": [
+   5
+  ],
+  "decoded": " "
+ },
+ {
+  "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "ids": [
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94,
+   94
+  ],
+  "decoded": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
+  "text": "the the the the",
+  "ids": [
+   183,
+   183,
+   183,
+   182,
+   75
+  ],
+  "decoded": "the the the the"
+ },
+ {
+  "text": "ing ing ing",
+  "ids": [
+   214,
+   77,
+   186,
+   84,
+   77,
+   186,
+   84,
+   77
+  ],
+  "decoded": "ing ing ing"
+ },
+ {
+  "text": "\u0000\u0001",
+  "ids": [
+   256,
+   257
+  ],
+  "decoded": "\u0000\u0001"
+ }
+]

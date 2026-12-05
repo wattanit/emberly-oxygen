@@ -13,6 +13,9 @@
 
 use std::path::Path;
 
+mod session;
+pub use session::{Session, SessionOptions, TurnResult};
+
 use serde_json::Value;
 
 use crate::{Error, SpmTokenizer};
@@ -174,6 +177,15 @@ impl Stops {
             return Err(Error::Malformed { path: gpath, reason: format!("eos_token_id {bad} is not a token of the vocabulary") });
         }
         Ok(Stops { bos: token("bos_token")?, end_of_turn: token("eot_token")?, eos })
+    }
+
+    /// Every ID that ends a reply: the end-of-turn token and the generation configuration's list.
+    pub fn stop_ids(&self) -> Vec<u32> {
+        let mut ids = self.eos.clone();
+        if !ids.contains(&self.end_of_turn) {
+            ids.push(self.end_of_turn);
+        }
+        ids
     }
 
     pub fn is_stop(&self, id: u32) -> bool {

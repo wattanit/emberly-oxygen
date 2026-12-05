@@ -40,6 +40,53 @@ impl Sampling {
     }
 }
 
+/// The token with the highest score, the lowest ID on an exact tie (FR-16).
+pub fn greedy(logits: &[f32]) -> u32 {
+    let mut best = 0;
+    for (i, &l) in logits.iter().enumerate() {
+        if l > logits[best] {
+            best = i;
+        }
+    }
+    best as u32
+}
+
+/// A seeded generator of draws (FR-28). One generator can serve a whole conversation: it is passed to the engine with
+/// each turn and handed back, and a turn that fails does not consume it because the caller keeps the old copy.
+#[derive(Clone)]
+pub struct Generator {
+    rng: Rng,
+    seed: u64,
+}
+
+impl std::fmt::Debug for Generator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Generator(seed {})", self.seed)
+    }
+}
+
+impl Generator {
+    pub fn new(seed: u64) -> Self {
+        Generator { rng: Rng::new(seed), seed }
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// The next token: the highest-scoring when `sampling.temperature` is 0 (and then no draw is used), otherwise one
+    /// draw from the adjusted distribution of the logits and the context (the prompt and the tokens chosen so far).
+    pub fn choose(&mut self, logits: &[f32], context: &[u32], sampling: &Sampling) -> Result<u32, Error> {
+        sampling.validate()?;
+        if sampling.temperature == 0.0 {
+            return Ok(greedy(logits));
+        }
+        let distribution = distribution(logits, context, sampling)?;
+        let (token, _) = pick(&distribution, self.rng.next_f64());
+        Ok(token as u32)
+    }
+}
+
 /// What one draw chose, with what the debug log reports about it (Spec §14).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Choice {

@@ -10,5 +10,6 @@ for m in tiny-q6k tiny-q40; do
   mkdir -p crates/oxygen/tests/data/tiny/$m
   cp "$tmp/$m"/{config.json,model.gguf,reference.json,reference.safetensors} crates/oxygen/tests/data/tiny/$m/
 done
+(cd oracle && uv run python tiny_tokenizer.py)
 rm -rf "$tmp"
 du -sh crates/oxygen/tests/data/tiny

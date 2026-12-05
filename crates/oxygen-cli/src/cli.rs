@@ -418,14 +418,14 @@ fn load_model(dir: &Path, threads: Option<usize>, weights: &str) -> Result<Model
 }
 
 /// A seed from the system clock, for a sampled run that was not given one.
-fn clock_seed() -> u64 {
+pub(crate) fn clock_seed() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
 }
 
 /// Installs the subscriber that formats the library's events, with their span
 /// path, to standard error or to `log_file` (FR-23, FR-24). The file is created
 /// here, before any work.
-fn init_logging(verbose: u8, log_file: Option<&Path>) -> Result<(), String> {
+pub(crate) fn init_logging(verbose: u8, log_file: Option<&Path>) -> Result<(), String> {
     let level = match verbose {
         0 => LevelFilter::WARN,
         1 => LevelFilter::INFO,
@@ -448,7 +448,7 @@ fn init_logging(verbose: u8, log_file: Option<&Path>) -> Result<(), String> {
 
 /// All of standard input as the prompt, byte for byte. Text that is not UTF-8
 /// is an error rather than being repaired.
-fn read_stdin() -> Result<String, String> {
+pub(crate) fn read_stdin() -> Result<String, String> {
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
