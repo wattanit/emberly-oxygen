@@ -75,6 +75,18 @@ fn fr99_a_counter_that_does_not_move_is_unavailable_not_zero() {
 }
 
 #[test]
+fn fr99_a_gpu_energy_of_exactly_zero_over_an_interval_is_a_missed_reading_not_zero_watts() {
+    // Found when the gate failed (plan §5): about one interval in ten the IOReport GPU Energy channel reads exactly
+    // 0 J although the GPU idles at about 1 W and draws about 50 W under load. A real idle never reads 0.
+    let e = Meter::fold(&[ch("GPU Energy", 0.0)], 1.0);
+    assert_eq!(e.gpu, None);
+    assert_eq!(e.gpu_watts(), None);
+    // a short interval keeps its zero (too short to show movement), and a real reading is kept
+    assert_eq!(Meter::fold(&[ch("GPU Energy", 0.0)], 0.01).gpu, Some(0.0));
+    assert_eq!(Meter::fold(&[ch("GPU Energy", 1.1)], 1.0).gpu, Some(1.1));
+}
+
+#[test]
 fn fr99_the_interval_runs_through_a_fake_source() {
     let _hw = hardware();
     let mut m = Meter::with_source(Box::new(Fake { result: Ok(vec![ch("CPU Energy", 1.0), ch("GPU Energy", 1.0)]), start_fails: false }));

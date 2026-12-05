@@ -209,6 +209,11 @@ impl Meter {
             if e.dram == Some(0.0) {
                 e.dram = None;
             }
+            // The GPU channel is live, but about one interval in ten it reads exactly 0 (plan §5, Phase 4 gate fix):
+            // a missed reading, since an idle GPU draws about 1 W here. Callers see "unavailable" and may measure again.
+            if e.gpu == Some(0.0) {
+                e.gpu = None;
+            }
         }
         e
     }

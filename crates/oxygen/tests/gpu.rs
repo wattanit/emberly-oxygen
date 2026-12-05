@@ -114,19 +114,27 @@ fn fr99_the_gpus_energy_shows_in_the_meter() {
     let k = gpu.kernel(&gpu.library(BURN).unwrap(), "burn").unwrap();
     let out = gpu.buffer(4 * 1_048_576).unwrap();
     let mut meter = Meter::system();
+    // The GPU channel sometimes misses an interval (reads exactly 0, which the meter reports as unavailable, plan §5):
+    // measure again, up to five times, and never accept a missing reading as a result.
+    let mut reading = |work: &dyn Fn()| -> f64 {
+        for _ in 0..5 {
+            meter.start();
+            work();
+            if let Some(w) = meter.stop().ok().and_then(|e| e.gpu_watts()) {
+                return w;
+            }
+        }
+        panic!("the GPU energy channel gave no reading in five intervals");
+    };
     // the lowest of two idle readings: another process may touch the GPU during one of them
-    let mut idle = f64::MAX;
-    for _ in 0..2 {
-        meter.start();
-        std::thread::sleep(Duration::from_millis(1000));
-        idle = idle.min(meter.stop().expect("IOReport energy channels").gpu_watts().expect("GPU channel"));
-    }
-    meter.start();
-    let t = std::time::Instant::now();
-    while t.elapsed() < Duration::from_millis(1500) {
-        gpu.run(&k, &[&out], 1_048_576, 256).unwrap();
-    }
-    let busy = meter.stop().unwrap().gpu_watts().unwrap();
+    let idle_wait = || std::thread::sleep(Duration::from_millis(1000));
+    let idle = reading(&idle_wait).min(reading(&idle_wait));
+    let busy = reading(&|| {
+        let t = std::time::Instant::now();
+        while t.elapsed() < Duration::from_millis(1500) {
+            gpu.run(&k, &[&out], 1_048_576, 256).unwrap();
+        }
+    });
     println!("GPU power idle {idle:.2} W, busy {busy:.2} W");
     assert!(busy > idle * 3.0 + 1.0, "idle {idle} W, busy {busy} W");
 }
