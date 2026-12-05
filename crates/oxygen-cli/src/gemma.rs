@@ -30,6 +30,40 @@ enum Command {
     /// Chat in the terminal: one message per line, each reply streamed to standard output. Ends at end of input or a
     /// line that is exactly /exit.
     Chat(ChatArgs),
+    /// Judge the engine against the stored references and print the quality report (offline, no verdict: the
+    /// thresholds are the owner's).
+    Quality(QualityArgs),
+}
+
+#[derive(Args)]
+struct QualityArgs {
+    /// Model directory the engine loads.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// The same-weights reference: a directory with reference.json and reference.safetensors.
+    #[arg(long, value_name = "DIR")]
+    reference: PathBuf,
+    /// The unquantized reference, for S-19; without it that section says it was not run.
+    #[arg(long, value_name = "DIR")]
+    unquantized: Option<PathBuf>,
+    /// The manifest recorded when the references were finished; the files are compared with it.
+    #[arg(long, value_name = "FILE")]
+    manifest: Option<PathBuf>,
+    /// Write the manifest of the same-weights reference's files to FILE (a size and hash per file) and go on.
+    #[arg(long, value_name = "FILE")]
+    record_manifest: Option<PathBuf>,
+    /// The stored conversations (S-11), as made by oracle/chat_template_reference.py.
+    #[arg(long, value_name = "FILE")]
+    conversations: Option<PathBuf>,
+    /// The directory of the tokenizer those conversations were made with; without it only their text is judged.
+    #[arg(long, value_name = "DIR", requires = "conversations")]
+    conversation_tokenizer: Option<PathBuf>,
+    /// Positions the cache holds. Default: the longest stored prompt followed by its continuation.
+    #[arg(long, value_name = "N")]
+    context: Option<usize>,
+    /// The sliding layers' ring margin; the prompt pass takes chunks of one more positions.
+    #[arg(long, value_name = "N", default_value_t = MARGIN)]
+    margin: usize,
 }
 
 #[derive(Args)]
@@ -94,6 +128,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Generate(a) => generate(a),
         Command::Chat(a) => chat(a),
+        Command::Quality(a) => quality(a),
     }
 }
 
@@ -203,5 +238,21 @@ fn chat(a: ChatArgs) -> Result<(), String> {
             Err(e) => eprintln!("error: {e}"),
         }
     }
+    Ok(())
+}
+
+fn quality(a: QualityArgs) -> Result<(), String> {
+    use emberly_oxygen::quality::{evaluate, Hooks, Inputs, Manifest, Options, ReferenceSet};
+    let same = ReferenceSet::open(&a.reference).map_err(|e| e.to_string())?;
+    let unquantized = a.unquantized.as_deref().map(ReferenceSet::open).transpose().map_err(|e| e.to_string())?;
+    let manifest = a.manifest.as_deref().map(Manifest::read).transpose().map_err(|e| e.to_string())?;
+    if let Some(path) = &a.record_manifest {
+        same.verify(None).map_err(|e| e.to_string())?.manifest().write(path).map_err(|e| e.to_string())?;
+    }
+    let longest = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap_or(1);
+    let options = Options { context: a.context.unwrap_or(longest), margin: a.margin };
+    let inputs = Inputs { model_dir: &a.model_dir, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: a.conversations.as_deref().map(|f| (f, a.conversation_tokenizer.as_deref())) };
+    let report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
+    print!("{}", report.render());
     Ok(())
 }

@@ -267,6 +267,11 @@ def token_strings() -> list[str]:
     return toks
 
 
+# What the quality harness (Phase 11) groups the tiny prompts by (S-5): by length against the sliding window of 16.
+PROMPT_NAMES = ["single-token", "five-tokens", "twelve-tokens", "forty-tokens", "seventy-tokens", "repeated-run"]
+PROMPT_CATEGORIES = ["short", "short", "medium", "beyond-window", "beyond-window", "repeated-run"]
+
+
 def prompts(g: torch.Generator) -> list[list[int]]:
     """Token-id prompts: short, one longer than the sliding window, and one with a repeated run."""
     lens = [1, 5, 12, 40, 70]
@@ -299,7 +304,7 @@ def references(model: Gemma4ForCausalLM, prompt_ids: list[list[int]]):
         # logits for the whole sequence prompt + continuation (all but its last token fed): position n-1+t predicts
         # continuation token t, so the continuation's margins and a teacher-forced run can be checked
         tensors[f"p{k}.seq_logits"] = model(torch.tensor([seq[:-1]]), use_cache=False).logits[0].contiguous()
-        meta.append({"prompt": ids, "continuation": seq[len(ids):]})
+        meta.append({"id": PROMPT_NAMES[k], "category": PROMPT_CATEGORIES[k], "prompt": ids, "continuation": seq[len(ids):]})
     return tensors, meta
 
 

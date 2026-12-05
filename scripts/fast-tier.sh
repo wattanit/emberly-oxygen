@@ -17,7 +17,7 @@ LOG="target/fast-tier-$stamp.log"
 exec > >(tee "$LOG") 2>&1
 export OXYGEN_REQUIRE_METAL=1   # a missing Metal device fails the hardware tests instead of skipping them
 start=$(date +%s)
-NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models --test quality_helper --test kernels --test layers --test kv --test decode --test prompt_kernels --test prompt --test spm_tokenizer --test chat_template --test engine"
+NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models --test quality_helper --test kernels --test layers --test kv --test decode --test prompt_kernels --test prompt --test spm_tokenizer --test chat_template --test engine --test quality_harness"
 KEPT_UNITS="model:: gguf:: meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
 status=0
 cargo check --workspace --all-targets > target/fast-tier-$stamp.check.log 2>&1 || status=1
@@ -29,6 +29,10 @@ cargo test --no-fail-fast -p emberly-oxygen-cli --test gemma 2>&1 || status=1
 for f in $KEPT_UNITS; do filters="$filters $f"; done
 # shellcheck disable=SC2086
 cargo test --no-fail-fast -p emberly-oxygen --lib -- $filters 2>&1 || status=1
+# the quality harness's one command on the tiny model (task 11.4): offline, a report with no verdict; its text is kept
+scripts/quality.sh tiny > "target/fast-tier-$stamp.quality.txt" 2> "target/fast-tier-$stamp.quality.err" || { status=1; cat "target/fast-tier-$stamp.quality.err"; }
+grep -q "No threshold is set" "target/fast-tier-$stamp.quality.txt" || status=1
+echo "quality report on the tiny model: $(wc -l < "target/fast-tier-$stamp.quality.txt") lines (target/fast-tier-$stamp.quality.txt)"
 # the oracle's own tests: tiny models, layer-by-layer equals whole-model, the prompt set, and the 0.x helpers
 olog="$PWD/target/fast-tier-$stamp.oracle.log"
 (cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle test_chat_template test_tiny_tokenizer > "$olog" 2>&1) || status=1

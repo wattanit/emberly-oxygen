@@ -252,6 +252,26 @@ fn fr38_a_system_message_is_part_of_the_conversation() {
     assert_ne!(with.stdout, without.stdout, "the system turn changes the prompt, so the reply");
 }
 
+// ---- quality (Phase 11): the harness through the binary --------------------------------------------------------------
+
+#[test]
+fn fr7_the_quality_command_prints_the_report_offline_with_no_verdict_and_exits_zero() {
+    let _g = one_at_a_time();
+    let model = model();
+    let r = run(&["quality", "--model-dir", &model, "--reference", &model, "--margin", "8", "--context", "160"], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let out = String::from_utf8(r.stdout).unwrap();
+    assert!(out.contains("No threshold is set"), "{out}");
+    for section in ["S-17", "S-18", "S-19", "S-11", "FR-6", "FR-13", "FR-4"] {
+        assert!(out.contains(section), "{section}");
+    }
+    let lower = out.to_lowercase();
+    assert!(!lower.contains("pass") && !lower.contains("fail"), "the report gives no verdict");
+    assert!(out.contains("short") && out.contains("beyond-window"), "per category");
+    let missing = run(&["quality", "--model-dir", &model, "--reference", "/no/such/reference"], None);
+    assert_error(&missing, &["/no/such/reference", "reference.json"]);
+}
+
 // ---- pending for the real model (Phase 7) ---------------------------------------------------------------------------
 
 #[test]

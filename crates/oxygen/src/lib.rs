@@ -13,6 +13,7 @@ pub mod gguf;
 pub mod gpu;
 pub mod kv;
 pub mod meter;
+pub mod quality;
 pub mod model;
 mod rng;
 mod sampling;

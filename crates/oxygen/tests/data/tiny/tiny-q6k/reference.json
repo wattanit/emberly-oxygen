@@ -4,6 +4,8 @@
  "continuation_tokens": 64,
  "prompts": [
   {
+   "id": "single-token",
+   "category": "short",
    "prompt": [
     2
    ],
@@ -75,6 +77,8 @@
    ]
   },
   {
+   "id": "five-tokens",
+   "category": "short",
    "prompt": [
     2,
     390,
@@ -150,6 +154,8 @@
    ]
   },
   {
+   "id": "twelve-tokens",
+   "category": "medium",
    "prompt": [
     2,
     293,
@@ -232,6 +238,8 @@
    ]
   },
   {
+   "id": "forty-tokens",
+   "category": "beyond-window",
    "prompt": [
     2,
     200,
@@ -342,6 +350,8 @@
    ]
   },
   {
+   "id": "seventy-tokens",
+   "category": "beyond-window",
    "prompt": [
     2,
     429,
@@ -482,6 +492,8 @@
    ]
   },
   {
+   "id": "repeated-run",
+   "category": "repeated-run",
    "prompt": [
     2,
     7,
