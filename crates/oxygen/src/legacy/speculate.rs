@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::generate::{argmax, Stats};
+use crate::legacy::generate::{argmax, Stats};
 use crate::rng::Rng;
 use crate::sampling::{distribution, pick};
 use crate::{Error, Logits, Model, Sampling, Session, Tokenizer};
@@ -490,8 +490,8 @@ fn step_counts(p: &[f64], q: &[f64], seed: u64, draws: u64, accept_all: bool, re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generate::generate;
-    use crate::test_models::{bigram_model, byte_tokenizer, formula_model, EOS};
+    use crate::legacy::generate::generate;
+    use crate::legacy::test_models::{bigram_model, byte_tokenizer, formula_model, EOS};
     use crate::{Logits, Session};
 
     const CONTEXT: usize = 128;
@@ -683,10 +683,10 @@ mod tests {
                         // And the tokens are the target's own.
                         let mut alone = target.session(false);
                         let logits = alone.prefill(&prompt, Logits::Last).unwrap();
-                        let mut expected = vec![crate::generate::argmax(&logits)];
+                        let mut expected = vec![crate::legacy::generate::argmax(&logits)];
                         while expected.len() < 30 {
                             let logits = alone.step(*expected.last().unwrap()).unwrap();
-                            expected.push(crate::generate::argmax(&logits));
+                            expected.push(crate::legacy::generate::argmax(&logits));
                         }
                         assert_eq!(ids, expected, "int8={int8} threads={threads} drafter={drafter_seed} k={k}");
                         if drafter_seed == 1 {

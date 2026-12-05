@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::generate::{run, Stats};
+use crate::legacy::generate::{run, Stats};
 use crate::rng::Rng;
-use crate::speculate::{check_configs, speculate_core, SpeculationStats, MAX_DRAFT_LENGTH};
+use crate::legacy::speculate::{check_configs, speculate_core, SpeculationStats, MAX_DRAFT_LENGTH};
 use crate::{Error, Family, Generation, Model, Sampling, Tokenizer};
 
 /// Who wrote a message.
@@ -475,8 +475,8 @@ mod tests {
 #[cfg(test)]
 mod speculation_tests {
     use super::*;
-    use crate::speculate::speculate_ids;
-    use crate::test_models::{bigram_model, byte_tokenizer, formula_model, small_chat_tokenizer, EOS};
+    use crate::legacy::speculate::speculate_ids;
+    use crate::legacy::test_models::{bigram_model, byte_tokenizer, formula_model, small_chat_tokenizer, EOS};
     use crate::generate_speculative;
 
     const USERS: [&str; 4] = ["hello there", "and then 3 4", "abc abc abc abc", "last one 7"];

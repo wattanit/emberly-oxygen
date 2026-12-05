@@ -172,7 +172,7 @@ pub(crate) fn perturb_logits(_fault: Option<Fault>, _position: usize, _logits: &
 #[cfg(feature = "negative-controls")]
 pub(crate) fn rope_interleaved(_fault: Fault, x: &mut [f32], position: usize, heads: usize, head_dim: usize, theta: f32) {
     assert_eq!(x.len(), heads * head_dim);
-    let angles = crate::ops::rope_angles(position, head_dim, theta);
+    let angles = crate::legacy::ops::rope_angles(position, head_dim, theta);
     for head in x.chunks_exact_mut(head_dim) {
         for (i, &(cos, sin)) in angles.iter().enumerate() {
             let (a, b) = (head[2 * i], head[2 * i + 1]);

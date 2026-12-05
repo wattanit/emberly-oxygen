@@ -4,48 +4,35 @@
 //! command-line tool need: loading, tokenization, the forward pass one token
 //! at a time, and greedy generation (Spec §1).
 
-mod chat;
-mod config;
 mod error;
-mod fault;
-mod forward;
-mod generate;
-mod kv_cache;
-mod model;
-mod ops;
-mod pool;
-mod qops;
-mod quant;
+mod legacy;
+pub mod gpu;
+pub mod meter;
 mod rng;
 mod sampling;
 mod safetensors;
-mod speculate;
-mod tensor;
 #[cfg(test)]
 mod test_log;
-#[cfg(test)]
-mod test_models;
 mod tokenizer;
-mod weights;
 
-pub use chat::{render, Chat, Message, Role};
-pub use config::{Config, Family};
+pub use legacy::chat::{render, Chat, Message, Role};
+pub use legacy::config::{Config, Family};
 pub use error::Error;
 #[cfg(feature = "negative-controls")]
-pub use fault::Fault;
-pub use generate::{generate, generate_with, Generation, Stats};
-pub use model::{Capture, Logits, Model, Session, WeightFormat};
+pub use legacy::fault::Fault;
+pub use legacy::generate::{generate, generate_with, Generation, Stats};
+pub use legacy::model::{Capture, Logits, Model, Session, WeightFormat};
 pub use sampling::{distribution, Sampling};
-pub use speculate::{check_pair, generate_speculative, SpeculationStats, SpeculativeGeneration, MAX_DRAFT_LENGTH};
+pub use legacy::speculate::{check_pair, generate_speculative, SpeculationStats, SpeculativeGeneration, MAX_DRAFT_LENGTH};
 #[doc(hidden)]
-pub use speculate::{speculate_observed, speculative_step_counts, CacheView};
+pub use legacy::speculate::{speculate_observed, speculative_step_counts, CacheView};
 #[cfg(feature = "negative-controls")]
 #[doc(hidden)]
-pub use speculate::speculative_step_counts_with_fault;
+pub use legacy::speculate::speculative_step_counts_with_fault;
 #[cfg(feature = "negative-controls")]
 pub use sampling::distribution_with_fault;
-pub use quant::{QTensor, QUANT_BLOCK};
-pub use tensor::Tensor;
+pub use legacy::quant::{QTensor, QUANT_BLOCK};
+pub use legacy::tensor::Tensor;
 pub use tokenizer::{StreamDecoder, Tokenizer};
 
 /// The engine's own kernels, reachable for the benchmark's kernel group, which
@@ -58,28 +45,28 @@ pub mod kernels {
     /// The matrix-vector product every projection in the forward pass uses:
     /// `output[i]` is the dot product of weight row `i` with `input`.
     pub fn matvec(weight: &Tensor, input: &[f32], output: &mut [f32]) {
-        crate::ops::matvec(weight, input, output);
+        crate::legacy::ops::matvec(weight, input, output);
     }
 
     /// The matrix-matrix product the batched prompt pass uses (FR-40, Spec §4):
     /// `count` input rows of `input` (row-major `[count, cols]`), each dotted
     /// with every weight row, written to `output` as `[count, rows]`.
     pub fn matmul(weight: &Tensor, input: &[f32], count: usize, output: &mut [f32]) {
-        crate::ops::matmul(weight, input, count, output);
+        crate::legacy::ops::matmul(weight, input, count, output);
     }
 
     /// The register-blocked matrix-matrix product the batched prompt pass uses
     /// from release 0.4.2 (FR-46, Spec §4): the same shapes as [`matmul`], each
     /// element one index-order sum with fused multiply-adds.
     pub fn matmul_blocked(weight: &Tensor, input: &[f32], count: usize, output: &mut [f32]) {
-        crate::ops::matmul_blocked(weight, input, count, output);
+        crate::legacy::ops::matmul_blocked(weight, input, count, output);
     }
 
     /// The partial-sum matrix-vector product with `N` independent sums (FR-25,
     /// Spec §4); the engine's own `matvec` is this at the width `ops::LANES` names. Public so the
     /// tests and the benchmark can try other widths.
     pub fn matvec_lanes<const N: usize>(weight: &Tensor, input: &[f32], output: &mut [f32]) {
-        crate::ops::matvec_lanes::<N>(weight, input, output);
+        crate::legacy::ops::matvec_lanes::<N>(weight, input, output);
     }
 
     /// One full sampling step on a step's logits: the controls, the softmax and

@@ -316,7 +316,7 @@ mod tests {
     use super::*;
     use crate::test_log::{collect, Logged};
     use crate::tokenizer::byte_map::ByteMap;
-    use crate::weights::{LayerWeights, Weights};
+    use crate::legacy::weights::{LayerWeights, Weights};
     use crate::{Config, Tensor};
 
     /// Token IDs 0 to 255 are the bytes of the same value; 256 is the end-of-sequence token.
@@ -349,7 +349,7 @@ mod tests {
             context_length,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
-            family: crate::config::Family::Llama,
+            family: crate::legacy::config::Family::Llama,
             eos_token_id: EOS,
         }
     }

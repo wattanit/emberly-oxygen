@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::pool::{Job, Pool};
+use crate::legacy::pool::{Job, Pool};
 use crate::Tensor;
 
 /// How many independent partial sums the engine's matrix-vector product keeps
@@ -1596,7 +1596,7 @@ mod tests {
             let mut plain = vec![0f32; count * rows];
             matmul_blocked_pooled_min(&pool, &weight, &input, count, &mut plain, 0);
             let mut q_plain = vec![0f32; count * rows];
-            crate::qops::q_matmul_pooled_min(&pool, &quantized, &input, count, &mut q_plain, 0);
+            crate::legacy::qops::q_matmul_pooled_min(&pool, &quantized, &input, count, &mut q_plain, 0);
             for (name, product) in [("f32", plain), ("int8", q_plain)] {
                 let mut biased = product.clone();
                 add_bias_rows_pooled_min(&pool, &mut biased, &bias, 0);

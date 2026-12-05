@@ -155,7 +155,7 @@ mod tests {
             context_length: 16,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
-            family: crate::config::Family::Llama,
+            family: crate::legacy::config::Family::Llama,
             eos_token_id: 0,
         }
     }
@@ -335,7 +335,7 @@ mod tests {
     // --- the Qwen2 family's bias (FR-61, Spec §3, §5) ---
 
     fn qwen_config() -> Config {
-        Config { family: crate::config::Family::Qwen2, ..tiny_config() }
+        Config { family: crate::legacy::config::Family::Qwen2, ..tiny_config() }
     }
 
     /// The tiny tensors with a bias on each layer's query, key and value projection.
@@ -434,7 +434,7 @@ mod tests {
     // FR-61, FR-57, Spec §3: in the int8 format the biases are f32 and equal the f32 model's, bit for bit.
     #[test]
     fn int8_biases_are_f32_and_identical() {
-        let config = Config { hidden_size: 32, heads: 2, kv_heads: 1, head_dim: 16, intermediate_size: 64, family: crate::config::Family::Qwen2, ..tiny_config() };
+        let config = Config { hidden_size: 32, heads: 2, kv_heads: 1, head_dim: 16, intermediate_size: 64, family: crate::legacy::config::Family::Qwen2, ..tiny_config() };
         let mut tensors = block_tensors();
         for i in 0..2 {
             for (name, len) in [("q_proj", 32), ("k_proj", 16), ("v_proj", 16)] {

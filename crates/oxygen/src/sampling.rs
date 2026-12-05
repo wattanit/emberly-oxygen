@@ -1,6 +1,6 @@
 //! Sampling settings and the sampler (Spec §8, FR-26 to FR-30).
 
-use crate::fault::Fault;
+use crate::legacy::fault::Fault;
 use crate::rng::Rng;
 use crate::Error;
 

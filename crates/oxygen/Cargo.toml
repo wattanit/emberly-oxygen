@@ -10,6 +10,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 memmap2 = "0.9.12"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-metal = "0.3.2"
+objc2-core-foundation = "0.3.2"
 
 [dev-dependencies]
 matrixmultiply = "0.3.11"

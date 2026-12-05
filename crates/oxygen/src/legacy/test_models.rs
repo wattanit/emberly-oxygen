@@ -6,10 +6,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::config::Family;
-use crate::model::ModelWeights;
+use crate::legacy::config::Family;
+use crate::legacy::model::ModelWeights;
 use crate::tokenizer::byte_map::ByteMap;
-use crate::weights::{LayerWeights, Weights};
+use crate::legacy::weights::{LayerWeights, Weights};
 use crate::{Config, Model, QTensor, Tensor, Tokenizer};
 
 /// Token IDs 0 to 255 are the bytes of the same value; 256 is the end-of-sequence token.

@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use crate::ops::threads_pay;
-use crate::pool::{Job, Pool};
-use crate::quant::{QTensor, QUANT_BLOCK};
+use crate::legacy::ops::threads_pay;
+use crate::legacy::pool::{Job, Pool};
+use crate::legacy::quant::{QTensor, QUANT_BLOCK};
 
 /// Lanes the row's accumulators keep (Spec §4).
 const LANES: usize = 16;
@@ -123,7 +123,7 @@ pub(crate) fn q_matmul(weight: &QTensor, input: &[f32], count: usize, output: &m
 /// [`q_matvec`] with the weight's rows divided among the pool's threads (FR-43, FR-57): each
 /// worker owns whole output elements, so no sum is split.
 pub(crate) fn q_matvec_pooled(pool: &Pool, weight: &QTensor, input: &[f32], output: &mut [f32]) {
-    q_matvec_pooled_min(pool, weight, input, output, crate::ops::MIN_THREADED_MADDS);
+    q_matvec_pooled_min(pool, weight, input, output, crate::legacy::ops::MIN_THREADED_MADDS);
 }
 
 pub(crate) fn q_matvec_pooled_min(pool: &Pool, weight: &QTensor, input: &[f32], output: &mut [f32], min_madds: usize) {
@@ -140,7 +140,7 @@ pub(crate) fn q_matvec_pooled_min(pool: &Pool, weight: &QTensor, input: &[f32], 
 
 /// [`q_matmul`] with the weight's rows divided among the pool's threads.
 pub(crate) fn q_matmul_pooled(pool: &Pool, weight: &QTensor, input: &[f32], count: usize, output: &mut [f32]) {
-    q_matmul_pooled_min(pool, weight, input, count, output, crate::ops::MIN_THREADED_MADDS);
+    q_matmul_pooled_min(pool, weight, input, count, output, crate::legacy::ops::MIN_THREADED_MADDS);
 }
 
 pub(crate) fn q_matmul_pooled_min(
@@ -178,7 +178,7 @@ pub(crate) fn q_matmul_pooled_min(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::MIN_THREADED_MADDS;
+    use crate::legacy::ops::MIN_THREADED_MADDS;
     use crate::Tensor;
 
     fn random(seed: u64, n: usize) -> Vec<f32> {

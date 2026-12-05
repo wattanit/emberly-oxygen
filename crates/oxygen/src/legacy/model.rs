@@ -1,12 +1,12 @@
 use std::path::Path;
 use std::time::Instant;
 
-use crate::fault::Fault;
-use crate::forward;
-use crate::kv_cache::KvCache;
-use crate::pool::Pool;
+use crate::legacy::fault::Fault;
+use crate::legacy::forward;
+use crate::legacy::kv_cache::KvCache;
+use crate::legacy::pool::Pool;
 use crate::safetensors::SafeTensors;
-use crate::weights::{QWeights, Weights};
+use crate::legacy::weights::{QWeights, Weights};
 use crate::{Config, Error};
 
 /// A loaded model (Spec §3, §5): its configuration and weights, read from the
@@ -168,7 +168,7 @@ impl Model {
     /// The bytes the weights occupy in memory: four per f32 value, and for int8 matrices one per
     /// value and four per scale; the norms and the biases are f32 in both (FR-59, FR-61).
     pub fn weight_bytes(&self) -> usize {
-        fn layer<M>(l: &crate::weights::LayerWeights<M>, matrix: impl Fn(&M) -> usize) -> usize {
+        fn layer<M>(l: &crate::legacy::weights::LayerWeights<M>, matrix: impl Fn(&M) -> usize) -> usize {
             [&l.q_proj, &l.k_proj, &l.v_proj, &l.o_proj, &l.gate_proj, &l.up_proj, &l.down_proj]
                 .into_iter()
                 .map(&matrix)
@@ -299,8 +299,8 @@ impl Session<'_> {
 
     /// A read-only view of the cache, for the tests of speculation.
     #[doc(hidden)]
-    pub fn cache_view(&self) -> crate::speculate::CacheView<'_> {
-        crate::speculate::CacheView::new(self)
+    pub fn cache_view(&self) -> crate::legacy::speculate::CacheView<'_> {
+        crate::legacy::speculate::CacheView::new(self)
     }
 
     /// How many positions the session's cache holds.

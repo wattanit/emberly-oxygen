@@ -9,18 +9,18 @@
 //! each head attends to most (Spec §14). They are computed only when trace is
 //! enabled and are never read back, so the result is the same at every level.
 
-use crate::fault::{self, Fault};
-use crate::kv_cache::KvCache;
+use crate::legacy::fault::{self, Fault};
+use crate::legacy::kv_cache::KvCache;
 use std::sync::Arc;
 
-use crate::pool::{Job, Pool};
-use crate::ops::{
+use crate::legacy::pool::{Job, Pool};
+use crate::legacy::ops::{
     add_assign, add_assign_pooled, add_bias, add_bias_rows_pooled, matmul_blocked_pooled, matmul_pooled, matvec_pooled, mul_assign, mul_assign_pooled, rms_norm,
     rms_norm_rows_pooled, rope, rope_rows_pooled_from, silu, silu_pooled, softmax,
 };
-use crate::qops::{q_matmul_pooled, q_matvec_pooled};
-use crate::quant::QTensor;
-use crate::weights::Weights;
+use crate::legacy::qops::{q_matmul_pooled, q_matvec_pooled};
+use crate::legacy::quant::QTensor;
+use crate::legacy::weights::Weights;
 use crate::{Capture, Config, Error, Logits};
 
 use tracing::Level;
@@ -606,9 +606,9 @@ fn norm(x: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::matvec;
+    use crate::legacy::ops::matvec;
     use crate::Session;
-    use crate::weights::LayerWeights;
+    use crate::legacy::weights::LayerWeights;
     use crate::{Model, Tensor};
 
     fn close(actual: &[f32], expected: &[f32], tolerance: f32) {
@@ -675,7 +675,7 @@ mod tests {
             context_length,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
-            family: crate::config::Family::Llama,
+            family: crate::legacy::config::Family::Llama,
             eos_token_id: 0,
         }
     }
@@ -1263,8 +1263,8 @@ mod tests {
 
     // --- the Qwen2 family's bias (FR-61) ---
 
-    use crate::model::ModelWeights;
-    use crate::weights::QkvBias;
+    use crate::legacy::model::ModelWeights;
+    use crate::legacy::weights::QkvBias;
 
     fn bias(len: usize, seed: usize) -> Tensor {
         Tensor::new(vec![len], (0..len).map(|j| ((j * 2 + seed) % 5) as f32 / 5.0 - 0.4).collect()).unwrap()
@@ -1278,7 +1278,7 @@ mod tests {
         for (i, layer) in weights.layers.iter_mut().enumerate() {
             layer.qkv_bias = Some(QkvBias { q: bias(4, 3 * i + 1), k: bias(2, 3 * i + 2), v: bias(2, 3 * i + 3) });
         }
-        model.config = Config { family: crate::config::Family::Qwen2, ..model.config.clone() };
+        model.config = Config { family: crate::legacy::config::Family::Qwen2, ..model.config.clone() };
         model
     }
 
@@ -1389,8 +1389,8 @@ mod tests {
     // (2 to 17), at thread counts 1, 3 and 12. If this fails, greedy identity cannot be exact.
     #[test]
     fn s13_the_unblocked_products_equal_matvec_bit_for_bit_at_smollm2_widths() {
-        use crate::ops::matmul_pooled;
-        use crate::qops::{q_matmul_pooled, q_matvec_pooled};
+        use crate::legacy::ops::matmul_pooled;
+        use crate::legacy::qops::{q_matmul_pooled, q_matvec_pooled};
         for (rows, cols) in [(576, 576), (1536, 576), (576, 1536), (960, 960), (2560, 960), (960, 2560), (2048, 2048), (8192, 2048)] {
             let weight = random_matrix(rows, cols, (rows * 31 + cols) as u64);
             let quantized = QTensor::quantize(&weight).unwrap();
@@ -1419,16 +1419,16 @@ mod tests {
 
     fn biased(model: &mut Model) {
         // Gives every layer of an f32 tiny model a bias, as the Qwen2 family has.
-        if let crate::model::ModelWeights::F32(w) = &mut model.weights {
+        if let crate::legacy::model::ModelWeights::F32(w) = &mut model.weights {
             for (i, layer) in w.layers.iter_mut().enumerate() {
-                layer.qkv_bias = Some(crate::weights::QkvBias {
+                layer.qkv_bias = Some(crate::legacy::weights::QkvBias {
                     q: norm(4, 5 + i),
                     k: norm(2, 6 + i),
                     v: norm(2, 7 + i),
                 });
             }
         }
-        model.config.family = crate::config::Family::Qwen2;
+        model.config.family = crate::legacy::config::Family::Qwen2;
     }
 
     /// A model whose widths are multiples of the int8 block (32), in either weight format.
@@ -1450,7 +1450,7 @@ mod tests {
             context_length,
             rope_theta: 10000.0,
             rms_norm_eps: 1e-5,
-            family: crate::config::Family::Llama,
+            family: crate::legacy::config::Family::Llama,
             eos_token_id: 0,
         };
         let layers: Vec<LayerWeights> = (0..2)
@@ -1469,7 +1469,7 @@ mod tests {
             .collect();
         let weights = Weights { embed_tokens: matrix(vocab, hidden, 1), layers, final_norm: norm(hidden, next()) };
         if !int8 {
-            return Model::from_model_weights(config, crate::model::ModelWeights::F32(weights), threads);
+            return Model::from_model_weights(config, crate::legacy::model::ModelWeights::F32(weights), threads);
         }
         let q = |t: &Tensor| QTensor::quantize(t).unwrap();
         let layers = weights
@@ -1489,7 +1489,7 @@ mod tests {
             })
             .collect();
         let qweights = Weights { embed_tokens: q(&weights.embed_tokens), layers, final_norm: weights.final_norm.clone() };
-        Model::from_model_weights(config, crate::model::ModelWeights::Int8(qweights), threads)
+        Model::from_model_weights(config, crate::legacy::model::ModelWeights::Int8(qweights), threads)
     }
 
     fn token_run(n: usize, vocab: usize) -> Vec<u32> {
