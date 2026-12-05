@@ -3,7 +3,7 @@
 Oct 27, 2026 · @Wattanit
 
 **Version:** 1.0\
-**Status:** draft\
+**Status:** approved\
 **Date:** 2026-12-05\
 **Owner:** Wattanit\
 **Companion documents:** Emberly Oxygen — Requirements 1.0 (upstream)

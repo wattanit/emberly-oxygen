@@ -2,7 +2,7 @@
 
 Oct 27, 2026 · @Wattanit
 
-**Version:** 1.1\
+**Version:** 1.0\
 **Status:** approved\
 **Date:** 2026-12-05\
 **Owner:** Wattanit\
@@ -134,7 +134,7 @@ The 0.x harness judged the engine against a 64-bit reference to a few parts per 
 
 ## 9. Measurement
 
-- **FR-8 — Fixed measurements.** For a fixed set of workloads, the benchmark harness measures prompt-processing speed, generation speed, time to first token, peak memory, and (new in 1.0) average package power, energy per generated token and the thermal state over the run. Revised in 1.0: the workloads are chat conversations. Revised in 1.1 (owner, 2026-12-05): the sustained run, one long conversation over a sustained period, which shows the heat that builds up over minutes, is done **once, before the 1.0.0 release**, not in every release. It takes long and puts the owner's machine under prolonged heavy load, so the pre-releases run the short workloads and their baseline comparison (FR-100) only. The sustained run stops early if the machine reaches the operating system's critical thermal state.
+- **FR-8 — Fixed measurements.** For a fixed set of workloads, the benchmark harness measures prompt-processing speed, generation speed, time to first token, peak memory, and (new in 1.0) average package power, energy per generated token and the thermal state over the run. Revised in 1.0: the workloads are chat conversations. The sustained run (owner, 2026-12-05), one long conversation over a sustained period, which shows the heat that builds up over minutes, is done **once, before the 1.0.0 release**, not in every release. It takes long and puts the owner's machine under prolonged heavy load, so the pre-releases run the short workloads and their baseline comparison (FR-100) only. The sustained run stops early if the machine reaches the operating system's critical thermal state.
 - **FR-9 — Cumulative record.** Each run appends to a cumulative record: release version, commit, machine, build profile, comfort settings, and results. A result is comparable only if it carries its conditions.
 - **FR-10 — Optimized builds only.** The harness refuses to record results from a non-optimized build.
 - **FR-100 — Baselines on the same machine.** The same workloads, on the same model in its closest available form, are run in at least two established local engines (initially llama.cpp and MLX, HC-2), on the same machine and under the same conditions. Their results are recorded beside the engine's, with each engine's version and settings. This is how the project knows whether it is doing better at its purpose (§1) than what already exists. Revised from 0.x, where speed parity with other engines was out of scope: in 1.0 they are the bar. The bar a release must clear is an open question (§12).
