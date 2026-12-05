@@ -20,6 +20,10 @@ pub enum Fault {
     RopeBase(f64),
     /// The router's last chosen expert is left out.
     SkipExpert,
+    /// The key and value of a token are stored one slot too far.
+    CachePosition,
+    /// The ring's capacity is read one too large by attention: right until the first wrap.
+    RingWrap,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -162,7 +166,7 @@ pub struct Layer<'a> {
     inv_freq: Buffer,
     k_cache: Buffer,
     v_cache: Buffer,
-    max_positions: usize,
+    capacity: usize,
     #[cfg(feature = "negative-controls")]
     pub fault: Option<Fault>,
 }
@@ -182,7 +186,7 @@ pub fn inv_freq(theta: f64, head_dim: usize, factors: Option<&[f32]>) -> Vec<f32
 }
 
 impl<'a> Layer<'a> {
-    pub fn new(gpu: &Gpu, kernels: &'a Kernels, weights: &'a Weights, index: usize, max_positions: usize) -> Result<Self, LayerError> {
+    pub fn new(gpu: &Gpu, kernels: &'a Kernels, weights: &'a Weights, index: usize, capacity: usize) -> Result<Self, LayerError> {
         let c = &weights.config;
         let kind = c.layer_kinds[index];
         let dims = Dims::new(c, kind);
@@ -222,7 +226,7 @@ impl<'a> Layer<'a> {
             }
         };
         let freq = inv_freq(theta, dims.head_dim, factors.as_deref());
-        let cache_bytes = max_positions * dims.kv_heads * dims.head_dim * 2;
+        let cache_bytes = capacity * dims.kv_heads * dims.head_dim * 2;
         Ok(Self {
             index,
             kind,
@@ -233,10 +237,15 @@ impl<'a> Layer<'a> {
             inv_freq: gpu.buffer_from(&freq)?,
             k_cache: gpu.buffer(cache_bytes)?,
             v_cache: gpu.buffer(cache_bytes)?,
-            max_positions,
+            capacity,
             #[cfg(feature = "negative-controls")]
             fault: None,
         })
+    }
+
+    /// Bytes of this layer's key and value cache.
+    pub fn cache_bytes(&self) -> usize {
+        self.k_cache.len() + self.v_cache.len()
     }
 
     /// The layer's RoPE frequencies are rebuilt with another base: a deliberate fault.
@@ -254,9 +263,10 @@ impl<'a> Layer<'a> {
     }
 
     /// Add this layer's kernels for the token at `position`, reading `input` and writing `output` (regions of
-    /// `arena`). The key and value of the token are stored in the layer's cache at `position`.
+    /// `arena`). The key and value of the token are stored in the layer's cache in slot `position % capacity`.
     pub fn encode(&self, cmds: &mut Commands, arena: &Arena, s: &Scratch, input: Region, output: Region, position: usize) {
-        assert!(position < self.max_positions, "position {position} is past the cache of {}", self.max_positions);
+        // a global layer keeps every position; a sliding layer's ring reuses slots, so any position is allowed
+        assert!(self.kind == LayerKind::Sliding || position < self.capacity, "position {position} is past the cache of {}", self.capacity);
         let (k, d) = (self.kernels, self.dims);
         let (w, a) = (self.weights.buffer(), arena.buffer());
         let at = |r: Region| Arg::At(a, r.offset);
@@ -280,7 +290,15 @@ impl<'a> Layer<'a> {
                 Grid { groups: heads * d.head_dim / 2 / 32, threads: 32 },
             );
         };
-        let cache_at = position * d.kv_heads * d.head_dim * 2;
+        #[cfg(feature = "negative-controls")]
+        let (write_position, read_capacity) = match self.fault {
+            Some(Fault::CachePosition) => (position + 1, self.capacity),
+            Some(Fault::RingWrap) => (position, self.capacity + 1),
+            _ => (position, self.capacity),
+        };
+        #[cfg(not(feature = "negative-controls"))]
+        let (write_position, read_capacity) = (position, self.capacity);
+        let cache_at = (write_position % self.capacity) * d.kv_heads * d.head_dim * 2;
 
         // attention
         norm(cmds, at(input), Some(self.off.attn_norm), at(s.n1), h, 1);
@@ -301,7 +319,7 @@ impl<'a> Layer<'a> {
         norm(cmds, at(v_src), None, Arg::At(&self.v_cache, cache_at), hd, d.kv_heads);
         cmds.dispatch(
             k.get("attention_decode_f16"),
-            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(position as u32), Arg::U32(d.window as u32)],
+            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(position as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32)],
             Grid::per_simd(d.heads),
         );
         matvec(cmds, self.off.attn_output, at(s.attn), at(s.o), h, qd);

@@ -346,7 +346,7 @@ fn run_attention(r: &mut Rig, heads: usize, kv: usize, hd: usize, positions: usi
     let buf = r.arena.buffer();
     r.run(
         "attention_decode_f16",
-        &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, out.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32)],
+        &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, out.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(positions as u32)],
         Grid::per_simd(heads),
     );
     (r.arena.read_f16(out), attention_ref(&qv, &kvv, &vvv, heads, kv, hd, pos, window))
@@ -387,10 +387,46 @@ fn s17_the_window_edge_is_exact_position_window_minus_one_is_in_and_window_is_ou
         r.arena.write_f16(kr, &k);
         r.arena.write_f16(vr, &v);
         let buf = r.arena.buffer();
-        r.run("attention_decode_f16", &[Arg::At(buf, qr.offset), Arg::At(buf, kr.offset), Arg::At(buf, vr.offset), Arg::At(buf, o.offset), Arg::U32(1), Arg::U32(1), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32)], Grid::per_simd(heads));
+        r.run("attention_decode_f16", &[Arg::At(buf, qr.offset), Arg::At(buf, kr.offset), Arg::At(buf, vr.offset), Arg::At(buf, o.offset), Arg::U32(1), Arg::U32(1), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(20)], Grid::per_simd(heads));
         let got = r.arena.read_f16(o)[0];
         assert_eq!(got > 50.0, sees, "position {pos}: output {got}");
         let _ = kv;
+    }
+}
+
+#[test]
+fn fr91_attention_reads_a_ring_of_slots_where_position_p_lives_in_slot_p_mod_capacity() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    // the same keys and values, laid out linearly and in a ring that has wrapped several times, give the same output
+    let (heads, kv, hd, window, capacity) = (4usize, 2usize, 64usize, 8usize, 12usize);
+    let positions = 50;
+    let mut rng = Rng(77);
+    let qv = to_f16_grid(&(0..heads * hd).map(|_| rng.sym(2.0)).collect::<Vec<_>>());
+    let kvv = to_f16_grid(&(0..positions * kv * hd).map(|_| rng.sym(2.0)).collect::<Vec<_>>());
+    let vvv = to_f16_grid(&(0..positions * kv * hd).map(|_| rng.sym(2.0)).collect::<Vec<_>>());
+    for pos in [capacity - 1, capacity, capacity + 5, 2 * capacity + 1, 3 * capacity, positions - 1] {
+        // the ring holds only the newest `capacity` positions
+        let mut rk = vec![0f32; capacity * kv * hd];
+        let mut rv = vec![0f32; capacity * kv * hd];
+        for p in (pos + 1).saturating_sub(capacity)..=pos {
+            let (src, dst) = (p * kv * hd, (p % capacity) * kv * hd);
+            rk[dst..dst + kv * hd].copy_from_slice(&kvv[src..src + kv * hd]);
+            rv[dst..dst + kv * hd].copy_from_slice(&vvv[src..src + kv * hd]);
+        }
+        r.arena.reset();
+        let (q, k, v, out) = (r.arena.f16(heads * hd).unwrap(), r.arena.f16(rk.len()).unwrap(), r.arena.f16(rv.len()).unwrap(), r.arena.f16(heads * hd).unwrap());
+        r.arena.write_f16(q, &qv);
+        r.arena.write_f16(k, &rk);
+        r.arena.write_f16(v, &rv);
+        let buf = r.arena.buffer();
+        r.run(
+            "attention_decode_f16",
+            &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, out.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(capacity as u32)],
+            Grid::per_simd(heads),
+        );
+        let want = attention_ref(&qv, &kvv, &vvv, heads, kv, hd, pos, window);
+        assert_f16_close(&r.arena.read_f16(out), &want, 1.0 / 1024.0, 2e-3, &format!("ring of {capacity}, position {pos}"));
     }
 }
 

@@ -8,6 +8,7 @@ mod error;
 mod legacy;
 pub mod gguf;
 pub mod gpu;
+pub mod kv;
 pub mod meter;
 pub mod model;
 mod rng;

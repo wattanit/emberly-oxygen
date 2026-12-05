@@ -18,6 +18,7 @@ pub const NAMES: &[&str] = &[
     "geglu_f16",
     "softcap_f32",
     "matvec_q4_0_f16",
+    "matvec_q4_0_f32",
     "router_f16",
     "experts_gate_up_f16",
     "experts_down_f16",

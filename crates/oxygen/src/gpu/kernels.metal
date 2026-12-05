@@ -122,6 +122,18 @@ kernel void matvec_q4_0_f16(device const uchar* w [[buffer(0)]], device const ha
     if (lane == 0) { y[row] = half(s); }
 }
 
+// y = W x with 32-bit output (the logits), W a Q4_0 matrix [rows, cols].
+kernel void matvec_q4_0_f32(device const uchar* w [[buffer(0)]], device const half* x [[buffer(1)]],
+                            device float* y [[buffer(2)]], constant uint& rows [[buffer(3)]],
+                            constant uint& cols [[buffer(4)]], uint group [[threadgroup_position_in_grid]],
+                            uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    uint row = group * SIMDS_PER_GROUP + sg;
+    if (row >= rows) { return; }
+    uint blocks = cols / Q4_BLOCK;
+    float s = simd_sum(q4_0_dot(w + ulong(row) * blocks * Q4_BYTES, x, blocks, lane));
+    if (lane == 0) { y[row] = s; }
+}
+
 // ---- router and experts ----------------------------------------------------------------------------------
 
 constant uint ROUTER_MAX_HIDDEN = 4096;
@@ -220,12 +232,13 @@ constant uint ATTN_MAX_PER_LANE = 16;   // head_dim up to 512
 
 // Decode attention for one query token: one SIMD group per query head, online softmax over the cached
 // positions, scale 1.0, causal by construction (the cache holds positions 0...position). `window` > 0 limits
-// the keys to the last `window` positions including this one. K and V are [position, kv_head, head_dim].
+// the keys to the last `window` positions including this one. K and V are [slot, kv_head, head_dim], position p living in slot p % capacity (a ring on sliding layers).
 kernel void attention_decode_f16(device const half* q [[buffer(0)]], device const half* kc [[buffer(1)]],
                                  device const half* vc [[buffer(2)]], device half* out [[buffer(3)]],
                                  constant uint& heads [[buffer(4)]], constant uint& kv_heads [[buffer(5)]],
                                  constant uint& head_dim [[buffer(6)]], constant uint& position [[buffer(7)]],
-                                 constant uint& window [[buffer(8)]], uint head [[threadgroup_position_in_grid]],
+                                 constant uint& window [[buffer(8)]], constant uint& capacity [[buffer(9)]],
+                                 uint head [[threadgroup_position_in_grid]],
                                  uint lane [[thread_index_in_simdgroup]]) {
     uint per_lane = head_dim / 32;
     uint kvh = head / (heads / kv_heads);
@@ -234,7 +247,7 @@ kernel void attention_decode_f16(device const half* q [[buffer(0)]], device cons
     uint start = (window > 0 && position + 1 > window) ? position + 1 - window : 0;
     float run_max = -INFINITY, run_sum = 0.0f;
     for (uint p = start; p <= position; p++) {
-        ulong at = (ulong(p) * kv_heads + kvh) * head_dim;
+        ulong at = (ulong(p % capacity) * kv_heads + kvh) * head_dim;
         float dot = 0.0f;
         for (uint m = 0; m < per_lane; m++) { dot += qv[m] * float(kc[at + lane + 32 * m]); }
         float score = simd_sum(dot);

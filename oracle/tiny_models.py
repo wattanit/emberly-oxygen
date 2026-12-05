@@ -15,7 +15,7 @@ Writes, per model, into the output directory:
   config.json            the library config (text only, as the loader reads `text_config`)
   model.safetensors      32-bit weights, library names (the oracle's input)
   model.gguf             the engine's input: real GGUF tensor names, fused experts, Q4_0 / Q6_K / F32
-  reference.safetensors  32-bit logits at every position, the scaled embedding (layer 0's input) and every layer's
+  reference.safetensors  32-bit logits at every position (and for prompt + continuation as `seq_logits`), the scaled embedding (layer 0's input) and every layer's
                          output, per prompt
   reference.json         prompts, greedy continuations (64 tokens), settings
 
@@ -296,6 +296,9 @@ def references(model: Gemma4ForCausalLM, prompt_ids: list[list[int]]):
         for _ in range(CONTINUATION):
             nxt = int(model(torch.tensor([seq]), use_cache=False).logits[0, -1].argmax())
             seq.append(nxt)
+        # logits for the whole sequence prompt + continuation (all but its last token fed): position n-1+t predicts
+        # continuation token t, so the continuation's margins and a teacher-forced run can be checked
+        tensors[f"p{k}.seq_logits"] = model(torch.tensor([seq[:-1]]), use_cache=False).logits[0].contiguous()
         meta.append({"prompt": ids, "continuation": seq[len(ids):]})
     return tensors, meta
 
