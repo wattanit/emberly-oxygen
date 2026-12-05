@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use emberly_oxygen::model::{Decoder, Layer};
 use emberly_oxygen::gpu::Gpu;
-use emberly_oxygen::quality::{self, conversations, Hooks, Inputs, Manifest, Options, Report, ReferenceSet};
+use emberly_oxygen::quality::{self, conversations, DivergenceBounds, Hooks, Inputs, Manifest, Options, Report, ReferenceSet};
 use emberly_oxygen::SpmTokenizer;
 use serde_json::Value;
 
@@ -71,6 +71,25 @@ fn s17_identical_logits_measure_zero_and_a_known_shift_measures_as_computed_by_h
     assert_eq!(s.median_logit_error, 1.0, "the median of 2 and 0");
     assert!((s.mean_kl - kl / 2.0).abs() < 1e-12);
     assert_eq!(m[1].reference_gap, 2.0, "the gap between the reference's two highest logits");
+}
+
+#[test]
+fn s17_a_logit_that_is_not_finite_is_an_infinite_error_never_a_zero() {
+    // found by the ring-wrap control of task 7.3: an engine that returns NaN after the ring wraps looked exact, because
+    // a running maximum skips NaN
+    let reference = vec![vec![0.0f32, 1.0, 2.0]; 2];
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let other = vec![vec![0.0f32, 1.0, 2.0], vec![0.0, bad, 2.0]];
+        let m = quality::position_measures(&[0, 1], &reference, &other);
+        assert_eq!(m[0].largest_error, 0.0);
+        assert!(m[1].largest_error.is_infinite() && m[1].kl.is_infinite() && !m[1].top_matches, "{bad}: {:?}", m[1]);
+        let s = quality::summarize(&m);
+        assert!(s.largest_logit_error.is_infinite() && s.mean_kl.is_infinite() && s.top_token_share == 0.5, "{s:?}");
+        assert_eq!(quality::first_position_beyond(&m, 1e6), Some(1));
+    }
+    // the same for a layer output
+    let e = quality::tensor_error(&[1.0, 2.0], &[1.0, f32::NAN]);
+    assert!(e.largest.is_infinite() && e.relative_to_max.is_infinite(), "{e:?}");
 }
 
 #[test]
@@ -252,7 +271,7 @@ fn s11_every_stored_conversation_renders_and_encodes_as_the_reference_does_and_a
 // ---- the whole harness on the tiny model --------------------------------------------------------------------------------
 
 fn options() -> Options {
-    Options { context: 160, margin: 8 }
+    Options { context: 160, margin: 8, bounds: None }
 }
 
 fn evaluate(same: &ReferenceSet, hooks: &Hooks) -> Option<Report> {
@@ -445,5 +464,88 @@ mod controls {
         let Some(faulty) = with_fault(Fault::RopeBase(1_000_000.0), None) else { return };
         assert_eq!(seen_by_category(&clean, &faulty).len(), 4, "{}", faulty.render());
         assert!(faulty.greedy.iter().any(|g| g.greedy.first_difference.is_some()), "the continuation differs for some prompt");
+    }
+}
+
+
+// ---- task 7.3: the first-divergence tool (FR-6) ----------------------------------------------------------------------------
+
+#[test]
+fn fr6_the_first_position_and_layer_beyond_a_bound_are_the_first_not_the_largest() {
+    let reference = vec![vec![0.0f32, 1.0]; 8];
+    let mut other = reference.clone();
+    other[3][0] += 4.0;
+    other[5][0] += 9.0;
+    let m = quality::position_measures(&(10..18).collect::<Vec<_>>(), &reference, &other);
+    assert_eq!(quality::first_position_beyond(&m, 3.5), Some(13), "positions are the stored ones, the first beyond the bound");
+    assert_eq!(quality::first_position_beyond(&m, 100.0), None);
+    let e = |r: f64| quality::TensorError { largest: r, median: r, relative_to_max: r };
+    let layers = [e(1e-3), e(2e-2), e(5e-1), e(3e-3)];
+    assert_eq!(quality::first_layer_beyond(&layers, 0.01), Some(1));
+    assert_eq!(quality::first_layer_beyond(&layers, 1.0), None);
+}
+
+#[test]
+fn fr6_a_correct_engine_has_no_layer_beyond_the_phase_4_bound_and_the_report_says_so() {
+    let _hw = hardware();
+    let Some(_) = gpu() else { return };
+    let inputs = Inputs { model_dir: &tiny(), same: &ReferenceSet::open(&tiny()).unwrap(), unquantized: None, manifest: None, conversations: None };
+    let options = Options { bounds: Some(DivergenceBounds { position: 3.5, layer: 0.01 }), ..options() };
+    let r = quality::evaluate(&inputs, &options, &Hooks::default()).unwrap();
+    assert!(r.divergence.iter().all(|d| d.first_layer_beyond.is_none()), "{:?}", r.divergence.iter().map(|d| d.first_layer_beyond).collect::<Vec<_>>());
+    let text = r.render();
+    assert!(text.contains("beyond the bounds you gave") && text.contains("3.5") && text.contains("0.01"), "{text}");
+    // without bounds the report does not mention them
+    assert!(clean_report().is_some_and(|r| !r.render().contains("beyond the bounds you gave")));
+}
+
+#[cfg(feature = "negative-controls")]
+mod locating {
+    use super::*;
+    use emberly_oxygen::model::Fault;
+
+    fn located(fault: Fault, layer: Option<usize>) -> Report {
+        let decoder_hook = move |d: &mut Decoder| d.inject(fault).unwrap();
+        let layer_hook = move |i: usize, l: &mut Layer, g: &Gpu| {
+            if Some(i) == layer {
+                l.inject(g, fault).unwrap();
+            }
+        };
+        let hooks = Hooks { decoder: Some(&decoder_hook), layer: Some(&layer_hook) };
+        let inputs = Inputs { model_dir: &tiny(), same: &ReferenceSet::open(&tiny()).unwrap(), unquantized: None, manifest: None, conversations: None };
+        let options = Options { bounds: Some(DivergenceBounds { position: 3.5, layer: 0.01 }), ..options() };
+        quality::evaluate(&inputs, &options, &hooks).unwrap()
+    }
+
+    #[test]
+    fn fr6_a_fault_put_in_a_chosen_layer_is_named_by_its_layer_for_every_prompt_that_shows_it() {
+        let _hw = hardware();
+        let Some(_) = gpu() else { return };
+        for (what, fault, layer) in [("a wrong RoPE base", Fault::RopeBase(1_000_000.0), 1usize), ("a skipped expert", Fault::SkipExpert, 4), ("a cache position off by one", Fault::CachePosition, 3)] {
+            let r = located(fault, Some(layer));
+            let named: Vec<Option<usize>> = r.divergence.iter().map(|d| d.first_layer_beyond).collect();
+            println!("{what} in layer {layer}: first layer beyond the bound per prompt {named:?}");
+            // the two shortest prompts (1 and 5 positions) leave too little for a RoPE fault to show in a layer
+            assert!(named.iter().filter(|l| **l == Some(layer)).count() >= 4, "{what}: {named:?}");
+            assert!(named.iter().all(|l| l.is_none() || *l == Some(layer)), "{what}: another layer named: {named:?}");
+        }
+    }
+
+    #[test]
+    fn fr6_a_ring_read_one_slot_too_wide_is_located_at_the_first_position_that_wraps_it() {
+        let _hw = hardware();
+        let Some(_) = gpu() else { return };
+        // the ring holds 16 + 8 = 24 positions: right until position 24, wrong from the first one that wraps
+        let r = located(Fault::RingWrap, None);
+        let firsts: Vec<Option<usize>> = r.divergence.iter().map(|d| d.first_position_beyond).collect();
+        println!("a ring capacity read one too large: first position beyond 3.5 per prompt {firsts:?}");
+        for (d, first) in r.divergence.iter().zip(&firsts) {
+            let long = d.position_measures.len() > 24;
+            match first {
+                Some(p) => assert!((24..=26).contains(p), "{}: position {p}", d.prompt),
+                None => assert!(!long || d.prompt == "repeated-run", "{}: a prompt past the wrap shows nothing", d.prompt),
+            }
+        }
+        assert!(firsts.iter().filter(|f| f.is_some()).count() >= 3, "{firsts:?}");
     }
 }

@@ -24,7 +24,7 @@ fn s17_to_s19_and_s11_the_real_model_against_both_real_references() {
     let longest = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap();
     let chat = root().join("crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json");
     let inputs = Inputs { model_dir: &model, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: Some((chat.as_path(), Some(Path::new(&model)))) };
-    let report = quality::evaluate(&inputs, &Options { context: longest, margin: 511 }, &Hooks::default()).unwrap();
+    let report = quality::evaluate(&inputs, &Options { context: longest, margin: 511, bounds: None }, &Hooks::default()).unwrap();
     let text = report.render();
     println!("{text}");
     assert!(report.problems.is_empty(), "the stored references have problems: {:?}", report.problems);

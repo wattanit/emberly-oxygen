@@ -10,7 +10,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 7.1
 
-- [ ] Run the engine's real configuration: load the pinned GGUF through the tensor table, wire every tensor by Phase 2's name map, check the memory budget and the cache size before allocating (FR-91, FR-92). Cites: FR-89, FR-91, FR-92, Spec §3.1, §4. Full text: the plan's task 7.1.
+- [x] Run the engine's real configuration: load the pinned GGUF through the tensor table, wire every tensor by Phase 2's name map, check the memory budget and the cache size before allocating (FR-91, FR-92). Cites: FR-89, FR-91, FR-92, Spec §3.1, §4. Full text: the plan's task 7.1.
 
 ## 7.2
 
@@ -18,24 +18,26 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 7.3
 
-- [ ] The first-divergence tool (FR-6): given a stored reference with intermediates, report the first position whose logits differ beyond a bound and, from the layer outputs, the first layer that differs. Cites: FR-6, Spec §11. Full text: the plan's task 7.3.
+- [x] The first-divergence tool (FR-6): given a stored reference with intermediates, report the first position whose logits differ beyond a bound and, from the layer outputs, the first layer that differs. Cites: FR-6, Spec §11. Full text: the plan's task 7.3.
 
 ## 7.4
 
-- [ ] First real forward on prompt A: logits at every position against the stored reference, then 64 greedy tokens against its continuation. Cites: S-17, S-18, FR-6, Spec §5. Full text: the plan's task 7.4.
+- [ ] **PENDING: needs prompt A's stored reference (the owner's go on reference runs).** First real forward on prompt A: logits at every position against the stored reference, then 64 greedy tokens against its continuation. Cites: S-17, S-18, FR-6, Spec §5. Full text: the plan's task 7.4.
 
 ## 7.5
 
-- [ ] Run every prompt the background references have finished so far, once, as a check on the first measures (reported only; the sweep is Phase 13). Cites: S-17, Spec §17. Full text: the plan's task 7.5.
+- [ ] **PENDING: needs prompt A's stored reference (the owner's go on reference runs).** Run every prompt the background references have finished so far, once, as a check on the first measures (reported only; the sweep is Phase 13). Cites: S-17, Spec §17. Full text: the plan's task 7.5.
 
 ## 7.6
 
-- [ ] The fast tier's real-model smoke: one short prompt, 16 greedy tokens, equal to the stored reference's, under the budget of about a minute warm. Cites: Spec §17. Full text: the plan's task 7.6.
+- [ ] **PENDING: needs prompt A's stored reference (the owner's go on reference runs).** The fast tier's real-model smoke: one short prompt, 16 greedy tokens, equal to the stored reference's, under the budget of about a minute warm. Cites: Spec §17. Full text: the plan's task 7.6.
 
 ## 7.7
 
 - [ ] Gate: fast tier. Cites: Spec §17. Full text: the plan's task 7.7.
 
 Exit check: Prompt A's logits and greedy continuation agree with the reference within the measures; the divergence tool names a fault in a test; the smoke is in the fast tier and passes; fast tier passes.
+
+Status: 7.1, 7.2, 7.3 and a reference-free sanity run are done (plan §5); 7.4 to 7.6 are pending the owner's go; Phase 10 waits for them.
 
 Notes: slow or real-model runs in this phase: this phase's own real-model gate: 2 to 5 minutes per check. Nothing is pushed, tagged or merged.

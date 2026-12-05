@@ -6,6 +6,7 @@ use std::fmt::Write;
 use super::conversations::ConversationResult;
 use super::measures::{Greedy, Measures, PositionMeasure, TensorError, LAYER_FACTOR, OUTLIER_FACTOR};
 use super::reference::FileRecord;
+use super::run::DivergenceBounds;
 
 /// FR-13 for one prompt.
 #[derive(Debug, Clone)]
@@ -60,6 +61,10 @@ pub struct DivergenceRow {
     pub layers: Option<Vec<TensorError>>,
     /// The first layer far above the typical layer's error ([`LAYER_FACTOR`] times), if any.
     pub first_layer: Option<usize>,
+    /// With bounds given: the first stored position whose largest error is more than the position bound.
+    pub first_position_beyond: Option<usize>,
+    /// With bounds given: the first layer whose relative error is more than the layer bound.
+    pub first_layer_beyond: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,11 +98,13 @@ pub struct Report {
     pub cost_of_4_bit: Option<Vec<S19Row>>,
     pub conversations: Option<ConversationResult>,
     pub divergence: Vec<DivergenceRow>,
+    /// The bounds the caller gave the divergence tool, if any.
+    pub bounds: Option<DivergenceBounds>,
 }
 
 impl Report {
     pub(crate) fn new(engine: String, same_weights: String, unquantized: Option<String>) -> Report {
-        Report { engine, same_weights, unquantized, files: Vec::new(), manifest_checked: false, problems: Vec::new(), prompt_tokens: Vec::new(), categories: Vec::new(), outliers: Vec::new(), greedy: Vec::new(), cost_of_4_bit: None, conversations: None, divergence: Vec::new() }
+        Report { engine, same_weights, unquantized, files: Vec::new(), manifest_checked: false, problems: Vec::new(), prompt_tokens: Vec::new(), categories: Vec::new(), outliers: Vec::new(), greedy: Vec::new(), cost_of_4_bit: None, conversations: None, divergence: Vec::new(), bounds: None }
     }
 
     /// The report as text, for standard output.
@@ -210,6 +217,18 @@ impl Report {
             if let Some(l) = &d.layers {
                 let cells: Vec<String> = l.iter().enumerate().map(|(i, e)| format!("L{i} {:.1e}", e.relative_to_max)).collect();
                 let _ = writeln!(w, "      layer error relative to the layer's largest value, from the reference's own input: {}", cells.join(", "));
+            }
+        }
+        if let Some(b) = self.bounds {
+            let _ = writeln!(w, "\nFR-6 the first divergence beyond the bounds you gave (a position error over {}, a layer error relative to its largest value over {}; the harness sets no bounds)", b.position, b.layer);
+            for d in &self.divergence {
+                let position = d.first_position_beyond.map_or("none".to_owned(), |p| format!("position {p}"));
+                let layer = match (&d.layers, d.first_layer_beyond) {
+                    (None, _) => "no layer outputs stored".to_owned(),
+                    (Some(_), Some(l)) => format!("layer {l}"),
+                    (Some(_), None) => "none".to_owned(),
+                };
+                let _ = writeln!(w, "  {} ({}): first position {position}; first layer {layer}", d.prompt, d.category);
             }
         }
         o

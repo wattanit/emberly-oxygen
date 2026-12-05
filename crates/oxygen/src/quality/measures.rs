@@ -47,6 +47,19 @@ pub fn position_measures(positions: &[usize], reference: &[Vec<f32>], other: &[V
         .zip(reference.iter().zip(other))
         .map(|(&position, (a, b))| {
             assert_eq!(a.len(), b.len(), "the same vocabulary");
+            // an engine logit that is not finite is the worst error there is: a running maximum would skip a NaN and
+            // make a broken engine look exact (found by the ring-wrap control of task 7.3)
+            if b.iter().any(|x| !x.is_finite()) {
+                let mut top = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for &x in a {
+                    if x > top.0 {
+                        top = (x, top.0);
+                    } else if x > top.1 {
+                        top.1 = x;
+                    }
+                }
+                return PositionMeasure { position, largest_error: f64::INFINITY, kl: f64::INFINITY, top_matches: false, reference_gap: (top.0 - top.1) as f64 };
+            }
             let largest_error = a.iter().zip(b).map(|(x, y)| (*x as f64 - *y as f64).abs()).fold(0.0, f64::max);
             let mut top = (f32::NEG_INFINITY, f32::NEG_INFINITY);
             for &x in a {
@@ -174,6 +187,9 @@ pub struct TensorError {
 
 pub fn tensor_error(reference: &[f32], other: &[f32]) -> TensorError {
     assert_eq!(reference.len(), other.len());
+    if other.iter().any(|x| !x.is_finite()) {
+        return TensorError { largest: f64::INFINITY, median: f64::INFINITY, relative_to_max: f64::INFINITY };
+    }
     let mut errs: Vec<f64> = reference.iter().zip(other).map(|(a, b)| (*a as f64 - *b as f64).abs()).collect();
     let largest = errs.iter().cloned().fold(0.0, f64::max);
     errs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -194,4 +210,15 @@ pub fn standout_layer(errors: &[TensorError], factor: f64) -> Option<usize> {
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let typical = median_sorted(&sorted[..sorted.len().div_ceil(2)]);
     errors.iter().position(|e| e.relative_to_max > factor * typical)
+}
+
+/// The first stored position (in order) whose largest logit error is more than `bound` (FR-6, task 7.3). The bound is
+/// the caller's: the harness sets none.
+pub fn first_position_beyond(m: &[PositionMeasure], bound: f64) -> Option<usize> {
+    m.iter().filter(|x| x.largest_error > bound).map(|x| x.position).min()
+}
+
+/// The first layer whose error relative to its largest value is more than `bound`.
+pub fn first_layer_beyond(errors: &[TensorError], bound: f64) -> Option<usize> {
+    errors.iter().position(|e| e.relative_to_max > bound)
 }

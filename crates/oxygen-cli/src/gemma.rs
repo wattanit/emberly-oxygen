@@ -58,6 +58,12 @@ struct QualityArgs {
     /// The directory of the tokenizer those conversations were made with; without it only their text is judged.
     #[arg(long, value_name = "DIR", requires = "conversations")]
     conversation_tokenizer: Option<PathBuf>,
+    /// Also report the first stored position whose largest logit error is more than this (FR-6); the harness sets no bound.
+    #[arg(long, value_name = "E", requires = "layer_bound")]
+    position_bound: Option<f64>,
+    /// Also report the first layer whose error, relative to its largest value, is more than this.
+    #[arg(long, value_name = "E", requires = "position_bound")]
+    layer_bound: Option<f64>,
     /// Positions the cache holds. Default: the longest stored prompt followed by its continuation.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
@@ -250,7 +256,7 @@ fn quality(a: QualityArgs) -> Result<(), String> {
         same.verify(None).map_err(|e| e.to_string())?.manifest().write(path).map_err(|e| e.to_string())?;
     }
     let longest = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap_or(1);
-    let options = Options { context: a.context.unwrap_or(longest), margin: a.margin };
+    let options = Options { context: a.context.unwrap_or(longest), margin: a.margin, bounds: a.position_bound.zip(a.layer_bound).map(|(position, layer)| emberly_oxygen::quality::DivergenceBounds { position, layer }) };
     let inputs = Inputs { model_dir: &a.model_dir, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: a.conversations.as_deref().map(|f| (f, a.conversation_tokenizer.as_deref())) };
     let report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
     print!("{}", report.render());

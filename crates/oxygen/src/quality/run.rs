@@ -17,6 +17,17 @@ pub struct Options {
     pub context: usize,
     /// The sliding layers' ring margin; the prompt pass takes chunks of `margin + 1` positions (Spec §3.2).
     pub margin: usize,
+    /// Bounds the caller gives the divergence tool (task 7.3); `None` leaves that part out of the report.
+    pub bounds: Option<DivergenceBounds>,
+}
+
+/// What counts as "beyond" for the divergence tool. The harness has no bounds of its own (Requirements §11).
+#[derive(Debug, Clone, Copy)]
+pub struct DivergenceBounds {
+    /// A position whose largest logit error is more than this.
+    pub position: f64,
+    /// A layer whose error, relative to its largest value, is more than this.
+    pub layer: f64,
 }
 
 type DecoderHook<'a> = &'a dyn Fn(&mut Decoder);

@@ -132,7 +132,7 @@ fn fr7_the_quality_harness_gives_the_same_measures_on_the_q6_k_model_as_on_the_q
     let Some(_) = gpu() else { return };
     let same = ReferenceSet::open(&dir()).unwrap();
     let inputs = Inputs { model_dir: &dir(), same: &same, unquantized: None, manifest: None, conversations: None };
-    let r = quality::evaluate(&inputs, &Options { context: CONTEXT, margin: MARGIN }, &Hooks::default()).unwrap();
+    let r = quality::evaluate(&inputs, &Options { context: CONTEXT, margin: MARGIN, bounds: None }, &Hooks::default()).unwrap();
     println!("{}", r.render());
     for c in &r.categories {
         let m = &c.measures;

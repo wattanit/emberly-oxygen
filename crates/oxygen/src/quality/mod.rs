@@ -18,10 +18,10 @@ mod run;
 
 use std::path::Path;
 
-pub use measures::{greedy_agreement, outlier_positions, perplexity, position_measures, standout_layer, summarize, tensor_error, Difference, Greedy, Measures, PositionMeasure, TensorError, LAYER_FACTOR, OUTLIER_FACTOR};
+pub use measures::{first_layer_beyond, first_position_beyond, greedy_agreement, outlier_positions, perplexity, position_measures, standout_layer, summarize, tensor_error, Difference, Greedy, Measures, PositionMeasure, TensorError, LAYER_FACTOR, OUTLIER_FACTOR};
 pub use reference::{Entry, FileRecord, Manifest, QualityError, ReferenceSet, Verification};
 pub use report::{CategoryRow, DivergenceRow, GreedyRow, OutlierRow, Report, S19Figures, S19Row, TokenCheck};
-pub use run::{run_engine, EngineRun, Hooks, Options};
+pub use run::{run_engine, DivergenceBounds, EngineRun, Hooks, Options};
 
 use crate::chat::Stops;
 use crate::SpmTokenizer;
@@ -68,6 +68,7 @@ pub fn evaluate(inputs: &Inputs, options: &Options, hooks: &Hooks) -> Result<Rep
 
     // FR-4: the stored files first, so that a changed reference is read before any figure that depends on it
     let verification = same.verify(inputs.manifest)?;
+    report.bounds = options.bounds;
     report.files = verification.files;
     report.manifest_checked = inputs.manifest.is_some();
     report.problems = verification.problems;
@@ -148,6 +149,8 @@ pub fn evaluate(inputs: &Inputs, options: &Options, hooks: &Hooks) -> Result<Rep
             position_measures: m.clone(),
             layers,
             first_layer,
+            first_position_beyond: options.bounds.and_then(|b| first_position_beyond(m, b.position)),
+            first_layer_beyond: options.bounds.and_then(|b| run.layers[k].as_ref().and_then(|l| first_layer_beyond(l, b.layer))),
         });
     }
 
