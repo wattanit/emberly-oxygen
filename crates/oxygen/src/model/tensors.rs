@@ -7,9 +7,8 @@ use crate::gguf::{GgmlType, TensorInfo};
 
 use super::config::{LayerKind, ModelError, TextConfig};
 
-/// The one tensor stored in a type outside Q4_0 and F32 (6-bit `Q6_K`): the tied embedding and output table.
-/// Accepted as published (FR-11) **pending the owner's decision** on kernels for it (plan §7, item 11); no
-/// other tensor may take this type.
+/// The one tensor stored in a type outside Q4_0 and F32 (6-bit `Q6_K`): the tied embedding and output table, supported as published (owner decision 11, plan §7).
+/// Accepted as published (FR-11); no other tensor may take this type.
 pub const PENDING_OWNER_Q6K: &str = "token_embd.weight";
 
 /// What `validate_tensors` found.

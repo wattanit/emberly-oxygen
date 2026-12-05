@@ -275,13 +275,13 @@ fn fr7_the_quality_command_prints_the_report_offline_with_no_verdict_and_exits_z
 // ---- pending for the real model (Phase 7) ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "pending Phase 7: the real model needs the Q6_K kernel (plan §7 item 11)"]
+#[ignore = "pending Phase 7: needs the real model running on the GPU and the owner's go for its references"]
 fn real_model_one_chat_turn_through_the_binary_is_greedy_and_equals_the_stored_references_reply() {
     unreachable!("written when the real model runs: plan task 9.7");
 }
 
 #[test]
-#[ignore = "pending Phase 7: the real model needs the Q6_K kernel (plan §7 item 11)"]
+#[ignore = "pending Phase 7: needs the real model running on the GPU and the owner's go for its references"]
 fn real_model_transcripts_of_a_greedy_and_a_sampled_chat_in_english_and_thai_are_saved_for_the_owner() {
     unreachable!("written when the real model runs: plan task 9.7");
 }

@@ -605,3 +605,118 @@ fn fr101_geglu_stays_accurate_for_large_negative_gates() {
     let want: Vec<f64> = gv.iter().zip(&uv).map(|(&g, &u)| gelu_tanh(g as f64) * u as f64).collect();
     assert_f16_close(&r.arena.read_f16(out), &want, 1.0 / 1024.0, 1e-4, "geglu on negative gates");
 }
+
+
+// ---- Q6_K: the tied embedding and output projection (plan task 7.2; owner's decision, plan §7 item 11) --------
+
+#[test]
+fn fr11_embedding_lookup_dequantizes_a_q6_k_row_and_scales_it_by_sqrt_hidden() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(21);
+    for hidden in [256usize, 512, 2816 / 256 * 256] {
+        for kind in [Blocks::Random, Blocks::Extremes, Blocks::ZeroScale, Blocks::SubnormalScale] {
+            let (bytes, w) = q6k_matrix(9, hidden, kind, &mut rng);
+            let table = r.gpu.buffer_from(&bytes).unwrap();
+            for token in [0usize, 4, 8] {
+                r.arena.reset();
+                let out = r.arena.f16(hidden).unwrap();
+                let scale = (hidden as f32).sqrt();
+                r.run("embed_q6_k", &[Arg::Buf(&table), Arg::U32(token as u32), Arg::At(r.arena.buffer(), out.offset), Arg::U32(hidden as u32), Arg::F32(scale)], Grid::elements(hidden));
+                let want: Vec<f64> = w[token * hidden..(token + 1) * hidden].iter().map(|x| x * scale as f64).collect();
+                assert_f16_close(&r.arena.read_f16(out), &want, 1.0 / 1024.0, 1e-7, &format!("{kind:?} hidden {hidden} token {token}"));
+            }
+        }
+    }
+}
+
+fn run_q6k_matvec(r: &mut Rig, bytes: &[u8], rows: usize, cols: usize, xv: &[f32]) -> Vec<f32> {
+    r.arena.reset();
+    let x = r.arena.f16(cols).unwrap();
+    let y = r.arena.f32(rows).unwrap();
+    r.arena.write_f16(x, xv);
+    let w = r.gpu.buffer_from(bytes).unwrap();
+    let buf = r.arena.buffer();
+    r.run("matvec_q6_k_f32", &[Arg::Buf(&w), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)], Grid::simd_rows(rows));
+    r.arena.read_f32(y)
+}
+
+#[test]
+fn fr11_the_q6_k_matvec_matches_an_exact_64_bit_dequantize_then_sum_on_awkward_blocks() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(22);
+    for (rows, cols) in [(1usize, 256usize), (7, 512), (64, 256), (130, 2816 / 256 * 256), (5, 768)] {
+        let xv = to_f16_grid(&(0..cols).map(|_| rng.sym(4.0)).collect::<Vec<_>>());
+        for kind in [Blocks::Random, Blocks::ZeroScale, Blocks::Extremes, Blocks::SubnormalScale] {
+            let (bytes, w) = q6k_matrix(rows, cols, kind, &mut rng);
+            let got = run_q6k_matvec(&mut r, &bytes, rows, cols, &xv);
+            let want = matvec(&w, rows, cols, &xv);
+            let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            // a 32-bit output: only the 32-bit sums' rounding remains
+            let got64: Vec<f32> = got.clone();
+            assert_f16_close(&got64, &want, 1e-5, scale * 1e-5 + 1e-12, &format!("{kind:?} {rows}x{cols}"));
+            if kind == Blocks::ZeroScale {
+                assert!(got.iter().all(|&g| g == 0.0), "a super-scale of 0 gives exactly 0");
+            }
+        }
+    }
+}
+
+#[test]
+fn s6_two_runs_of_the_q6_k_matvec_are_bit_identical() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(23);
+    let (rows, cols) = (96, 512);
+    let xv = to_f16_grid(&(0..cols).map(|_| rng.sym(3.0)).collect::<Vec<_>>());
+    let (bytes, _) = q6k_matrix(rows, cols, Blocks::Random, &mut rng);
+    let a = run_q6k_matvec(&mut r, &bytes, rows, cols, &xv);
+    let b = run_q6k_matvec(&mut r, &bytes, rows, cols, &xv);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+}
+
+#[test]
+fn fr89_the_q6_k_matvec_reads_a_matrix_at_a_byte_offset_inside_a_larger_buffer() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(24);
+    let (rows, cols) = (20, 256);
+    let xv = to_f16_grid(&(0..cols).map(|_| rng.sym(3.0)).collect::<Vec<_>>());
+    let (bytes, w) = q6k_matrix(rows, cols, Blocks::Random, &mut rng);
+    let offset = 16384; // a page: the weights of the real file sit at an offset in the one wrapped buffer
+    let mut padded = vec![0xA5u8; offset];
+    padded.extend_from_slice(&bytes);
+    padded.extend_from_slice(&[0x5A; 4096]);
+    r.arena.reset();
+    let x = r.arena.f16(cols).unwrap();
+    let y = r.arena.f32(rows).unwrap();
+    r.arena.write_f16(x, &xv);
+    let buffer = r.gpu.buffer_from(&padded).unwrap();
+    let buf = r.arena.buffer();
+    r.run("matvec_q6_k_f32", &[Arg::At(&buffer, offset), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)], Grid::simd_rows(rows));
+    let want = matvec(&w, rows, cols, &xv);
+    let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert_f16_close(&r.arena.read_f32(y), &want, 1e-5, scale * 1e-5, "offset");
+}
+
+// negative control: a reference that reads one sub-block scale off is not matched, so the comparisons above would
+// see a kernel that picked the wrong scale (the layout's easiest mistake: 16 scales, one per 16 weights)
+#[test]
+fn fr11_control_a_wrong_sub_block_scale_is_seen_by_the_exact_comparison() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(25);
+    let (rows, cols) = (16, 512);
+    let xv = to_f16_grid(&(0..cols).map(|_| rng.sym(4.0)).collect::<Vec<_>>());
+    let seed = rng.0;
+    let (bytes, _) = q6k_matrix(rows, cols, Blocks::Random, &mut Rng(seed));
+    let got = run_q6k_matvec(&mut r, &bytes, rows, cols, &xv);
+    for fault in [1usize, 2, 8] {
+        let (_, wrong) = q6k_matrix_with(rows, cols, Blocks::Random, &mut Rng(seed), fault);
+        let want = matvec(&wrong, rows, cols, &xv);
+        let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let worst = got.iter().zip(&want).map(|(g, w)| (*g as f64 - w).abs()).fold(0.0, f64::max);
+        assert!(worst > 100.0 * (scale * 1e-5), "scale index shifted by {fault}: the largest difference {worst} is hidden by the tolerance {}", scale * 1e-5);
+    }
+}

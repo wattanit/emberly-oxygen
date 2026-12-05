@@ -29,7 +29,7 @@ pub struct DecoderOptions {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecoderError {
-    #[error("the tied output projection `token_embd.weight` is {kind:?}, not Q4_0; the Q6_K kernel it would need waits for the owner's decision (plan §7 item 11)")]
+    #[error("the tied output projection `token_embd.weight` is {kind:?}; the kernels read Q4_0 and Q6_K")]
     UnsupportedProjection { kind: GgmlType },
     #[error("tensor `{0}` is not in the weights")]
     MissingTensor(String),
@@ -73,6 +73,9 @@ pub struct Decoder<'a> {
     normed: Region,
     logits: Region,
     embed_offset: usize,
+    /// The kernels for the tied table's type: the embedding lookup and the logits product.
+    gather: &'static str,
+    project: &'static str,
     norm_offset: usize,
     context: usize,
     margin: usize,
@@ -83,9 +86,13 @@ impl<'a> Decoder<'a> {
     pub fn new(gpu: &'a Gpu, kernels: &'a Kernels, weights: &'a Weights, options: DecoderOptions) -> Result<Self, DecoderError> {
         let c = &weights.config;
         let embed = weights.tensor("token_embd.weight").ok_or_else(|| DecoderError::MissingTensor("token_embd.weight".into()))?;
-        if embed.info.kind != GgmlType::Q4_0 {
-            return Err(DecoderError::UnsupportedProjection { kind: embed.info.kind });
-        }
+        // the tied table is Q4_0 (the tiny-q40 model) or Q6_K (the pinned file and tiny-q6k): the gather and the logits
+        // product each have a kernel per type
+        let (gather, project) = match embed.info.kind {
+            GgmlType::Q4_0 => ("embed_q4_0", "matvec_q4_0_f32"),
+            GgmlType::Q6K => ("embed_q6_k", "matvec_q6_k_f32"),
+            kind => return Err(DecoderError::UnsupportedProjection { kind }),
+        };
         let norm = weights.tensor("output_norm.weight").ok_or_else(|| DecoderError::MissingTensor("output_norm.weight".into()))?;
         let plan = KvPlan::new(c, options.context, options.margin);
         if let Some(budget) = options.budget {
@@ -110,7 +117,7 @@ impl<'a> Decoder<'a> {
         let hidden = [arena.f16(h)?, arena.f16(h)?];
         let normed = arena.f16(h)?;
         let logits = arena.f32(c.vocab as usize)?;
-        Ok(Self { gpu, kernels, weights, layers, arena, scratch, hidden, normed, logits, embed_offset: embed.offset, norm_offset: norm.offset, context: options.context, margin: options.margin, position: 0 })
+        Ok(Self { gpu, kernels, weights, layers, arena, scratch, hidden, normed, logits, embed_offset: embed.offset, gather, project, norm_offset: norm.offset, context: options.context, margin: options.margin, position: 0 })
     }
 
     /// Feed one token at the next position; the 32-bit, soft-capped logits for the token after it. A failed step
@@ -129,7 +136,7 @@ impl<'a> Decoder<'a> {
         let fail = |source| StepError::Gpu { position, source };
         let mut cmds = self.gpu.commands().map_err(fail)?;
         cmds.dispatch(
-            k.get("embed_q4_0"),
+            k.get(self.gather),
             &[Arg::At(w, self.embed_offset), Arg::U32(token), Arg::At(a, self.hidden[0].offset), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
             Grid::elements(h),
         );
@@ -145,7 +152,7 @@ impl<'a> Decoder<'a> {
             Grid::per_simd(1),
         );
         cmds.dispatch(
-            k.get("matvec_q4_0_f32"),
+            k.get(self.project),
             &[Arg::At(w, self.embed_offset), Arg::At(a, self.normed.offset), Arg::At(a, self.logits.offset), Arg::U32(vocab as u32), Arg::U32(h as u32)],
             Grid::simd_rows(vocab),
         );
@@ -200,7 +207,7 @@ impl<'a> Decoder<'a> {
             let mut cmds = self.gpu.commands().map_err(fail)?;
             for (i, &token) in part.iter().enumerate() {
                 cmds.dispatch(
-                    k.get("embed_q4_0"),
+                    k.get(self.gather),
                     &[Arg::At(w, self.embed_offset), Arg::U32(token), Arg::At(a, hidden[0].offset + i * h * 2), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
                     Grid::elements(h),
                 );
@@ -225,7 +232,7 @@ impl<'a> Decoder<'a> {
                     Grid::per_simd(1),
                 );
                 cmds.dispatch(
-                    k.get("matvec_q4_0_f32"),
+                    k.get(self.project),
                     &[Arg::At(w, self.embed_offset), Arg::At(a, normed.offset + j * h * 2), Arg::At(a, out.offset + j * vocab * 4), Arg::U32(vocab as u32), Arg::U32(h as u32)],
                     Grid::simd_rows(vocab),
                 );

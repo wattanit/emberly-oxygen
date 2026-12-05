@@ -37,6 +37,21 @@ inline float gelu_tanh(float x) {
     return x / (1.0f + precise::exp(-2.0f * u));
 }
 
+// Q6_K (ggml): a block holds 256 weights in 210 bytes: ql[128] low nibbles, qh[64] high bit pairs, sc[16] signed
+// sub-block scales (one per 16 weights) and a 16-bit super-scale d at byte 208. Half h (weights 128h..128h+127)
+// holds four quarters t of 32 weights; weight l of quarter t is nibble t/2 of ql[64h + 32(t%2) + l] with bits
+// 2t..2t+1 of qh[32h + l] above it, minus 32, times d * sc[8h + l/16 + 2t]. Only the tied embedding uses Q6_K.
+constant uint Q6_BLOCK = 256;
+constant uint Q6_BYTES = 210;
+
+// The weight at index i of a block, without the super-scale: sc * (q - 32).
+inline float q6_k_unit(device const uchar* blk, uint i) {
+    uint h = i >> 7, t = (i >> 5) & 3, l = i & 31;
+    uchar lo = blk[h * 64 + (t & 1) * 32 + l];
+    int q = int(t < 2 ? (lo & 15) : (lo >> 4)) | (int((blk[128 + h * 32 + l] >> (2 * t)) & 3) << 4);
+    return float(int(as_type<char>(blk[192 + h * 8 + (l >> 4) + 2 * t]))) * float(q - 32);
+}
+
 // ---- small kernels ----------------------------------------------------------------------------------------
 
 // Embedding lookup from a Q4_0 table [vocab, hidden], times a scale (sqrt(hidden)): one thread per element.
@@ -51,6 +66,17 @@ kernel void embed_q4_0(device const uchar* table [[buffer(0)]], constant uint& t
     uchar q = blk[2 + (j % 16)];
     int v = (j < 16 ? int(q & 15) : int(q >> 4)) - 8;
     out[i] = half(float(v) * d * scale);
+}
+
+// The same lookup from a Q6_K table [vocab, hidden] (hidden a multiple of 256).
+kernel void embed_q6_k(device const uchar* table [[buffer(0)]], constant uint& token [[buffer(1)]],
+                       device half* out [[buffer(2)]], constant uint& hidden [[buffer(3)]],
+                       constant float& scale [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    if (i >= hidden) { return; }
+    uint blocks = hidden / Q6_BLOCK;
+    device const uchar* blk = table + (ulong(token) * blocks + i / Q6_BLOCK) * Q6_BYTES;
+    float d = float(*(device const half*)(blk + 208));
+    out[i] = half(q6_k_unit(blk, i % Q6_BLOCK) * d * scale);
 }
 
 // RMSNorm over rows of n values, one SIMD group per row: x * (mean(x^2) + eps)^-0.5, times the weight if any.
@@ -149,6 +175,32 @@ kernel void matvec_q4_0_f32(device const uchar* w [[buffer(0)]], device const ha
     uint blocks = cols / Q4_BLOCK;
     float s = simd_sum(q4_0_dot(w + ulong(row) * blocks * Q4_BYTES, x, blocks, lane));
     if (lane == 0) { y[row] = s; }
+}
+
+// y = W x with 32-bit output (the tied logits), W a Q6_K matrix [rows, cols] (cols a multiple of 256), one SIMD
+// group per row. Lane l takes weight l of each of the block's eight quarters, so every lane works whatever the
+// number of blocks; a lane's sum runs block by block, quarter by quarter, then `simd_sum`.
+kernel void matvec_q6_k_f32(device const uchar* w [[buffer(0)]], device const half* x [[buffer(1)]],
+                            device float* y [[buffer(2)]], constant uint& rows [[buffer(3)]],
+                            constant uint& cols [[buffer(4)]], uint group [[threadgroup_position_in_grid]],
+                            uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    uint row = group * SIMDS_PER_GROUP + sg;
+    if (row >= rows) { return; }
+    uint blocks = cols / Q6_BLOCK;
+    device const uchar* base = w + ulong(row) * blocks * Q6_BYTES;
+    float sum = 0.0f;
+    for (uint b = 0; b < blocks; b++) {
+        device const uchar* blk = base + b * Q6_BYTES;
+        float d = float(*(device const half*)(blk + 208));
+        float acc = 0.0f;
+        for (uint k = 0; k < 8; k++) {
+            uint i = (k >> 2) * 128 + (k & 3) * 32 + lane;
+            acc += q6_k_unit(blk, i) * float(x[b * Q6_BLOCK + i]);
+        }
+        sum += d * acc;
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) { y[row] = sum; }
 }
 
 // Y[n, rows] = X[n, cols] W^T, W a Q4_0 matrix [rows, cols]. A threadgroup of 64 threads computes an 8 x 8 tile

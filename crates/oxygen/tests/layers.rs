@@ -137,32 +137,35 @@ mod controls {
 }
 
 #[test]
-fn fr101_the_embedding_kernel_matches_the_oracles_scaled_embedding_for_every_prompt_token() {
+fn fr101_the_embedding_kernels_match_the_oracles_scaled_embedding_for_every_prompt_token_on_both_tiny_models() {
     use emberly_oxygen::gpu::{Arg, Grid};
     let _hw = hardware();
     let Some(gpu) = gpu() else { return };
-    let weights = Weights::load(&model_dir("tiny-q40"), &gpu).unwrap();
-    let kernels = Kernels::new(&gpu).unwrap();
-    let reference = Reference::open("tiny-q40");
-    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(model_dir("tiny-q40").join("reference.json")).unwrap()).unwrap();
-    let h = weights.config.hidden as usize;
-    let table = weights.tensor("token_embd.weight").unwrap().offset;
-    let mut arena = Arena::new(&gpu, 1 << 20).unwrap();
-    let out = arena.f16(h).unwrap();
-    let mut worst = 0.0f64;
-    for k in 0..reference.prompts {
-        let (n, want) = reference.rows(k, "embed");
-        let tokens = meta["prompts"][k]["prompt"].as_array().unwrap();
-        assert_eq!(tokens.len(), n);
-        let mut got = Vec::new();
-        for t in tokens {
-            let mut c = gpu.commands().unwrap();
-            c.dispatch(kernels.get("embed_q4_0"), &[Arg::At(weights.buffer(), table), Arg::U32(t.as_u64().unwrap() as u32), Arg::At(arena.buffer(), out.offset), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())], Grid::elements(h));
-            c.finish().unwrap();
-            got.extend(arena.read_f16(out));
+    for (name, kernel) in [("tiny-q40", "embed_q4_0"), ("tiny-q6k", "embed_q6_k")] {
+        let weights = Weights::load(&model_dir(name), &gpu).unwrap();
+        let kernels = Kernels::new(&gpu).unwrap();
+        let reference = Reference::open(name);
+        let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(model_dir(name).join("reference.json")).unwrap()).unwrap();
+        let h = weights.config.hidden as usize;
+        let table = weights.tensor("token_embd.weight").unwrap().offset;
+        let mut arena = Arena::new(&gpu, 1 << 20).unwrap();
+        let out = arena.f16(h).unwrap();
+        let mut worst = 0.0f64;
+        for k in 0..reference.prompts {
+            let (n, want) = reference.rows(k, "embed");
+            let tokens = meta["prompts"][k]["prompt"].as_array().unwrap();
+            assert_eq!(tokens.len(), n);
+            let mut got = Vec::new();
+            for t in tokens {
+                let mut c = gpu.commands().unwrap();
+                c.dispatch(kernels.get(kernel), &[Arg::At(weights.buffer(), table), Arg::U32(t.as_u64().unwrap() as u32), Arg::At(arena.buffer(), out.offset), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())], Grid::elements(h));
+                c.finish().unwrap();
+                got.extend(arena.read_f16(out));
+            }
+            worst = worst.max(tensor_error(&want, &got).relative_to_max);
         }
-        worst = worst.max(tensor_error(&want, &got).relative_to_max);
+        println!("embedding, worst relative-to-max error {worst:.3e}");
+        assert!(worst < 1.0 / 1024.0, "{worst}");
+
     }
-    println!("embedding, worst relative-to-max error {worst:.3e}");
-    assert!(worst < 1.0 / 1024.0, "{worst}");
 }

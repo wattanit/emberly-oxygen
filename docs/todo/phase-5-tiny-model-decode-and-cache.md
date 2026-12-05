@@ -38,4 +38,4 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 Exit check: Tiny logits and continuations match; the ring wraps correctly; two runs are bit-identical; controls fail; fast tier passes.
 
-Notes: tiny-q6k's whole model waits for the Q6_K kernel (owner, plan §7 item 11): the decoder refuses it by name. Slow or real-model runs in this phase: none. Nothing is pushed, tagged or merged.
+Notes: tiny-q6k's whole model was run later, with the Q6_K kernels of task 7.2 (owner decision 11, plan §7); it was refused by name until then. Slow or real-model runs in this phase: none. Nothing is pushed, tagged or merged.

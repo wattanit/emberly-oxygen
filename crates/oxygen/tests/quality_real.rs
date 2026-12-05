@@ -1,5 +1,5 @@
 //! The quality harness on the real model: the slow tier (Spec §17; plan task 11.4, 11.1). `#[ignore]`d: it needs the
-//! Q6_K kernel and the real model running (Phase 7, plan §7 item 11), the oracle's finished references under
+//! real model running on the GPU (Phase 7), the oracle's finished references under
 //! `references/` (same-weights/ and unquantized/, each with reference.json and reference.safetensors, and a
 //! manifest.json recorded when they were finished) and about 20 to 45 minutes. It runs once, in Phase 13, with
 //! `scripts/slow-tests.sh` or `cargo test --release --test quality_real -- --ignored --nocapture`. It prints the report

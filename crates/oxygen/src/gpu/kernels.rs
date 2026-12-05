@@ -26,6 +26,8 @@ pub const NAMES: &[&str] = &[
     "attention_prompt_f16",
     "rope_span_f16",
     "matmul_q4_0_f16",
+    "embed_q6_k",
+    "matvec_q6_k_f32",
 ];
 
 pub struct Kernels {

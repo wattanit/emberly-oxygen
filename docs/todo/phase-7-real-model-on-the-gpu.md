@@ -14,7 +14,7 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 7.2
 
-- [ ] If Phase 2's inventory found types other than Q4_0, F32, F16, add the kernels the owner approved for them here, tests first against an exact reference; otherwise this task is empty and is marked so. Cites: Spec §3.1, §5.1. Full text: the plan's task 7.2.
+- [x] **Done on the tiny models (owner decision 11, option (a), 2026-12-05); the real file's first read is 7.1/7.4.** `embed_q6_k` and `matvec_q6_k_f32`, tests first against an exact reference with a wrong-scale control; `tiny-q6k` end to end; no Q6_K matrix-matrix kernel (nothing calls one: see plan §5). Original: If Phase 2's inventory found types other than Q4_0, F32, F16, add the kernels the owner approved for them here, tests first against an exact reference; otherwise this task is empty and is marked so. Cites: Spec §3.1, §5.1. Full text: the plan's task 7.2.
 
 ## 7.3
 

@@ -67,6 +67,26 @@ fn fr16_greedy_generation_from_a_prompt_equals_the_references_continuation_on_ev
 }
 
 #[test]
+fn fr11_the_engine_runs_the_q6_k_model_and_its_greedy_generation_equals_the_references_continuation() {
+    let _hw = hardware();
+    let Some(_) = gpu() else { return };
+    let q6k = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny/tiny-q6k");
+    let engine = Engine::start(&q6k, EngineOptions { context: 160, margin: 8, kv_budget: None }).unwrap();
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(q6k.join("reference.json")).unwrap()).unwrap();
+    let ids = |v: &Value| v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect::<Vec<_>>();
+    for (k, p) in meta["prompts"].as_array().unwrap().iter().enumerate() {
+        let (prompt, continuation) = (ids(&p["prompt"]), ids(&p["continuation"]));
+        let mut tokens = Vec::new();
+        engine.run(request(&prompt, continuation.len()), &mut |t| {
+            tokens.push(t);
+            true
+        })
+        .unwrap();
+        assert_eq!(tokens, continuation, "prompt {k}");
+    }
+}
+
+#[test]
 fn fr34_a_reply_ends_at_a_stop_id_without_it_at_the_length_limit_and_a_zero_limit_generates_nothing() {
     let _hw = hardware();
     let Some(w) = world() else { return };
@@ -368,13 +388,13 @@ fn fr99_a_real_generation_carries_its_statistics() {
 // ---- pending for the real model (Phase 7) -------------------------------------------------------------------------
 
 #[test]
-#[ignore = "pending Phase 7: the real model needs the Q6_K kernel (plan §7 item 11)"]
+#[ignore = "pending Phase 7: needs the real model running on the GPU and the owner's go for its references"]
 fn real_model_one_greedy_chat_turn_equals_the_stored_references_reply() {
     unreachable!("written when the real model runs: plan task 9.7");
 }
 
 #[test]
-#[ignore = "pending Phase 7: the real model needs the Q6_K kernel (plan §7 item 11)"]
+#[ignore = "pending Phase 7: needs the real model running on the GPU and the owner's go for its references"]
 fn real_model_greedy_and_sampled_chat_transcripts_in_english_and_thai_are_saved_for_the_owner() {
     unreachable!("written when the real model runs: plan task 9.7");
 }

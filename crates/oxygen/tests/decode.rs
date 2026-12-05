@@ -1,8 +1,8 @@
 //! The whole tiny model, one position at a time (plan tasks 5.2 to 5.6; S-17, S-18, S-6, FR-91, FR-92, FR-101,
 //! Spec §2, §3.2, §14, §17): logits at every position against the 32-bit reference, greedy continuations, the
 //! sliding ring wrapping repeatedly, the cache budget, run-to-run identity and the negative controls. The tied
-//! output projection of `tiny-q6k` waits for the Q6_K kernel (the owner's decision, plan §7 item 11), so the whole
-//! model is `tiny-q40`.
+//! output projection of `tiny-q6k` is Q6_K and is tested in tests/q6k_model.rs with the same measures; this file runs
+//! `tiny-q40`.
 
 use std::path::PathBuf;
 
@@ -242,18 +242,6 @@ fn s6_the_same_input_in_two_processes_gives_bit_identical_logits() {
     let text = String::from_utf8_lossy(&out.stdout);
     let child = text.lines().find_map(|l| l.split_once("LOGITS-HASH ").map(|(_, h)| h)).unwrap_or_else(|| panic!("the child printed no hash: {text}"));
     assert_eq!(child.trim(), format!("{own:016x}"));
-}
-
-#[test]
-fn fr101_the_tied_output_projection_of_the_q6_k_model_is_refused_by_name_until_its_kernel_exists() {
-    let _hw = hardware();
-    let Some(gpu) = gpu() else { return };
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny/tiny-q6k");
-    let weights = Weights::load(&dir, &gpu).unwrap();
-    let kernels = Kernels::new(&gpu).unwrap();
-    let Err(e) = Decoder::new(&gpu, &kernels, &weights, DecoderOptions { context: 32, margin: 8, budget: None }) else { panic!("accepted") };
-    let msg = e.to_string();
-    assert!(msg.contains("token_embd.weight") && msg.contains("Q6_K") && msg.contains("owner"), "{msg}");
 }
 
 #[cfg(feature = "negative-controls")]
