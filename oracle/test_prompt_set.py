@@ -71,6 +71,15 @@ class WithTokenizer(unittest.TestCase):
         for e in build_gemma_prompts.entries(self.tok):
             self.assertEqual(stored[e["id"]], e, e["id"])
 
+    def test_fr3_the_long_prompt_is_frozen_by_its_hash_and_the_builder_reads_no_repository_documents(self):
+        n = build_gemma_prompts.check_long(self.tok, json.loads(prompt_set.PROMPTS.read_text()))
+        self.assertEqual(n, 32_700)
+        changed = [dict(p, text=p["text"] + " ") if p["id"] == "long-32k-gemma" else p for p in json.loads(prompt_set.PROMPTS.read_text())]
+        with self.assertRaises(AssertionError):
+            build_gemma_prompts.check_long(self.tok, changed)
+        source = Path(build_gemma_prompts.__file__).read_text()
+        self.assertNotIn("docs/", source.replace("docs/ ", ""), "the builder must not name repository documents as inputs")
+
     def test_fr13_every_conversation_renders_and_thinking_changes_only_the_system_turn(self):
         for c in prompt_set.conversations_for(GEMMA):
             off = self.tok.apply_chat_template(c["messages"], tokenize=False, add_generation_prompt=True)

@@ -4,10 +4,14 @@ edits. Deterministic; running it again changes nothing. Run: uv run python build
  - utf8-split-*-gemma: Gemma's vocabulary (262,144 entries) has whole tokens for the 0.x set's emoji and CJK
    text, so no token splits a character; these use characters it lacks, which fall back to `<0xNN>` byte tokens.
  - long-go-gemma: the 0.x Go prompt is 476 Gemma tokens, outside the 480 to 544 rule; one more function is added.
- - long-32k-gemma: the context-length prompt of FR-3: the project's own Requirements, Specification and Plan
-   (English prose and Markdown tables), cut at a character boundary so that it is 32,000 to 32,700 tokens.
+ - long-32k-gemma: the context-length prompt of FR-3, 32,700 tokens. It was cut once from the project's own
+   Requirements, Specification and Plan texts (English prose and Markdown tables) as they stood in the working
+   tree before commit 4e35e53. **The stored text in prompts.json is now the only source**: the builder never reads
+   the repository's documents again (they change as work proceeds, and a changed prompt would invalidate every
+   stored reference). The builder only checks the stored text against `LONG_32K_SHA256` and its token count.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -20,11 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = Path(__file__).parent / "prompts.json"
 GEMMA = "gemma-4-26b-a4b-it"
 TARGET = (32_000, 32_700)
-SOURCES = [
-    "docs/emberly-oxygen-requirements.md",
-    "docs/emberly-oxygen-technical-specification.md",
-    "docs/emberly-oxygen-implementation-plan-1.0.0-alpha.1.md",
-]
+# SHA-256 of the UTF-8 text of `long-32k-gemma`. Changing the prompt is a decision: it invalidates the references.
+LONG_32K_SHA256 = "cd56932d218e8bcefe33bef25ddd88ab70b9119437f4c0f14cbd34af0d60b94d"
 EXTRA_GO = '''
 // Len reports how many entries are cached.
 func (c *Cache) Len() int {
@@ -40,17 +41,6 @@ def entries(tok) -> list[dict]:
     go = next(p for p in prompts if p["id"] == "long-go")["text"]
     n = len(tok(go + EXTRA_GO)["input_ids"])
     assert LONG_TOKENS[0] <= n <= LONG_TOKENS[1], n
-    docs = "\n\n".join((ROOT / s).read_text() for s in SOURCES)
-    lo, hi = 0, len(docs)
-    while hi - lo > 1:  # the largest cut that fits the upper bound
-        mid = (lo + hi) // 2
-        if len(tok(docs[:mid])["input_ids"]) <= TARGET[1]:
-            lo = mid
-        else:
-            hi = mid
-    long32k = docs[:lo]
-    n32 = len(tok(long32k)["input_ids"])
-    assert TARGET[0] <= n32 <= TARGET[1], n32
     tag = {"models": [GEMMA]}
     return [
         {"id": "utf8-split-emoji-gemma", "category": "utf8-split", **tag, "replaces": "utf8-split-emoji",
@@ -58,8 +48,17 @@ def entries(tok) -> list[dict]:
         {"id": "utf8-split-cjk-gemma", "category": "utf8-split", **tag, "replaces": "utf8-split-cjk",
          "text": "稀な漢字「龘」「𠮷」「𪚥」「𰻞」は、語彙に無いときトークナイザによってバイトごとに分割される。"},
         {"id": "long-go-gemma", "category": "long", **tag, "replaces": "long-go", "text": go + EXTRA_GO},
-        {"id": "long-32k-gemma", "category": "xlong", **tag, "text": long32k},
     ]
+
+
+def check_long(tok, prompts: list[dict]) -> int:
+    """Check the stored context-length prompt against its pinned hash and the token range; returns its length."""
+    text = next(p for p in prompts if p["id"] == "long-32k-gemma")["text"]
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    assert digest == LONG_32K_SHA256, f"long-32k-gemma changed: {digest}"
+    n = len(tok(text)["input_ids"])
+    assert TARGET[0] <= n <= TARGET[1], n
+    return n
 
 
 def main():
@@ -70,7 +69,7 @@ def main():
     if new:
         prompts += new
         PROMPTS.write_text(json.dumps(prompts, ensure_ascii=False, indent=2) + "\n")
-    print("added", [e["id"] for e in new])
+    print("added", [e["id"] for e in new], "| long-32k-gemma tokens:", check_long(tok, json.loads(PROMPTS.read_text())))
 
 
 if __name__ == "__main__":
