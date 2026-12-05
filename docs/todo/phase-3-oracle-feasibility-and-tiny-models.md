@@ -1,0 +1,49 @@
+# Phase 3 — The oracle: feasibility, tiny models, prompt set, background references: To-do
+
+Working checklist for Phase 3 of the [implementation plan](../emberly-oxygen-implementation-plan-1.0.0-alpha.1.md) (M1, step 3). Tick items as they land; one phase is one commit, tests first.
+
+Proves: The reference library's Gemma 4 layers run layer by layer in 32-bit and equal its whole-model result on a tiny model, the real model runs end to end on one prompt through that path, the run time of the full references is measured and priced (Spec §19 item 3), and the full references are running in the background.
+
+Satisfies: FR-101, FR-3, FR-4, FR-6, S-5, HC-3, Spec §11, §19 (item 3).
+
+Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, presets and the governor, kernel tuning, any benchmark before Phase 13, a sustained workload, other models.
+
+## 3.1
+
+- [ ] Oracle environment: Python 3.12 (as `oracle/.python-version`), the `transformers` release that contains Gemma 4's text model and a matching `torch`, `gguf` for reading and writing GGUF, all pinned in `uv.lock`; no new dependency of the engine (HC-1, HC-3). Cites: HC-3, FR-4, Spec §11. Full text: the plan's task 3.1.
+
+## 3.2
+
+- [ ] Tiny Gemma-4-shaped models: random weights drawn on the Q4_0 grid so that the GGUF represents them exactly; a few layers of each kind (for example 5 sliding plus 1 global), 4 experts with top-2, head sizes and inner sizes that are multiples of 32 and keep the real ratios, a small vocabulary and tokenizer. Cites: FR-101, S-17, Spec §11, §17. Full text: the plan's task 3.2.
+
+## 3.3
+
+- [ ] Layer-by-layer runner (`oracle/reference_layers.py`): one layer's weights at a time through the library's own decoder-layer module with its rotary and mask inputs, hidden states stored between layers, prompt attention in query chunks. Cites: FR-101, Spec §11, §19. Full text: the plan's task 3.3.
+
+## 3.4
+
+- [ ] Continuations: choose, by measurement on a tiny model, between a dequantized 32-bit weight cache on disk (about 100 GB for the real model, read once per step for all prompts together) and dequantizing every layer at every step, for the 64-token greedy continuations. Cites: FR-101, FR-4, Spec §11. Full text: the plan's task 3.4.
+
+## 3.5
+
+- [ ] Real same-weights run on one 40-token prompt and an 8-token continuation, timed per layer (dequantize, load, compute), peak memory, logits finite, top token sane, layer norms in a plausible range. Cites: FR-101, FR-6, Spec §19. Full text: the plan's task 3.5.
+
+## 3.6
+
+- [ ] The same for the unquantized path (owner-approved download, decision 2): load one layer's bf16 weights, then the one prompt end to end, timed. Cites: FR-101, Spec §11, §19. Full text: the plan's task 3.6.
+
+## 3.7
+
+- [ ] Finalize the prompt set and conversations (`prompts.json`, `conversations.json`): the 0.x categories kept, Thai and split-UTF-8 prompts checked against Gemma's vocabulary, one long prompt near 32,768 tokens built, conversations with and without a system message, several turns, Thai, thinking on, and a user text that spells a marker. Cites: FR-3, FR-13, S-5, S-11, Spec §11. Full text: the plan's task 3.7.
+
+## 3.8
+
+- [ ] Price the full references from the measured per-layer times (prefill tokens in total, continuation steps, the long prompt's chunked attention, disk reads), write the table in §5, resolve Spec §19 item 3, and give the owner the figure before starting (decision 3). Cites: FR-101, FR-4, FR-6, Spec §11, §19. Full text: the plan's task 3.8.
+
+## 3.9
+
+- [ ] Gate: fast tier, including the oracle's own Python tests (layer-by-layer equals whole-model on the tiny models). Cites: Spec §17. Full text: the plan's task 3.9.
+
+Exit check: The tiny references and the layer-by-layer equality hold; prompt A's real reference is stored; the price of the full references is in §5 and Spec §19 item 3 is answered; both references are running (or the owner has chosen otherwise); fast tier passes.
+
+Notes: slow or real-model runs in this phase: see §4: one-prompt real runs 15 to 40 minutes each; full references 4 to 10 hours, unattended. Nothing is pushed, tagged or merged.

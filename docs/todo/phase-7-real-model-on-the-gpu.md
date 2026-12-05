@@ -1,0 +1,41 @@
+# Phase 7 — The real model on the GPU (a real-model gate): To-do
+
+Working checklist for Phase 7 of the [implementation plan](../emberly-oxygen-implementation-plan-1.0.0-alpha.1.md) (M1, step 7). Tick items as they land; one phase is one commit, tests first.
+
+Proves: The 26B model runs on Metal and agrees with the stored same-weights reference of prompt A (and with every prompt the background run has finished), and the first diverging position and layer can be named when it does not.
+
+Satisfies: FR-89, FR-91, FR-92, FR-6, S-17, S-18, Spec §3.1, §3.2, §4, §5, §17.
+
+Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, presets and the governor, kernel tuning, any benchmark before Phase 13, a sustained workload, other models.
+
+## 7.1
+
+- [ ] Run the engine's real configuration: load the pinned GGUF through the tensor table, wire every tensor by Phase 2's name map, check the memory budget and the cache size before allocating (FR-91, FR-92). Cites: FR-89, FR-91, FR-92, Spec §3.1, §4. Full text: the plan's task 7.1.
+
+## 7.2
+
+- [ ] If Phase 2's inventory found types other than Q4_0, F32, F16, add the kernels the owner approved for them here, tests first against an exact reference; otherwise this task is empty and is marked so. Cites: Spec §3.1, §5.1. Full text: the plan's task 7.2.
+
+## 7.3
+
+- [ ] The first-divergence tool (FR-6): given a stored reference with intermediates, report the first position whose logits differ beyond a bound and, from the layer outputs, the first layer that differs. Cites: FR-6, Spec §11. Full text: the plan's task 7.3.
+
+## 7.4
+
+- [ ] First real forward on prompt A: logits at every position against the stored reference, then 64 greedy tokens against its continuation. Cites: S-17, S-18, FR-6, Spec §5. Full text: the plan's task 7.4.
+
+## 7.5
+
+- [ ] Run every prompt the background references have finished so far, once, as a check on the first measures (reported only; the sweep is Phase 13). Cites: S-17, Spec §17. Full text: the plan's task 7.5.
+
+## 7.6
+
+- [ ] The fast tier's real-model smoke: one short prompt, 16 greedy tokens, equal to the stored reference's, under the budget of about a minute warm. Cites: Spec §17. Full text: the plan's task 7.6.
+
+## 7.7
+
+- [ ] Gate: fast tier. Cites: Spec §17. Full text: the plan's task 7.7.
+
+Exit check: Prompt A's logits and greedy continuation agree with the reference within the measures; the divergence tool names a fault in a test; the smoke is in the fast tier and passes; fast tier passes.
+
+Notes: slow or real-model runs in this phase: this phase's own real-model gate: 2 to 5 minutes per check. Nothing is pushed, tagged or merged.
