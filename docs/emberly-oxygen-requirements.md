@@ -3,7 +3,7 @@
 Oct 27, 2026 · @Wattanit
 
 **Version:** 1.0\
-**Status:** draft\
+**Status:** approved\
 **Date:** 2026-12-05\
 **Owner:** Wattanit\
 **Companion documents:** Emberly Oxygen — Technical Specification 0.18 (downstream; it is rewritten against this version as Specification 1.0, and until then it describes the frozen 0.x engine, not this document)
