@@ -142,6 +142,21 @@ def qwen_extras(added_tokens: list) -> list:
     return list(dict.fromkeys(cases))
 
 
+# Gemma 4: the added tokens (turn, channel, think, bos, ...) spelled in text, with and without neighbours, and the
+# spacing the SentencePiece-style normaliser turns into the space marker (every space is one, runs included).
+GEMMA_SPACING = ["a b", "a  b", "a   b", " a", "  a", "a ", "a  ", " ", "  ", "   ", "\n a", "a\n b", "▁", "▁a", "a▁b", "▁▁", "a\u00a0b"]
+
+
+def gemma_extras(added_tokens: list) -> list:
+    cases = list(GEMMA_SPACING) + ["<0x41>", "<0xE9>", "<0x0A>", "<0xGG>", "<0x1>", "<0x100>"]
+    for token in added_tokens:
+        t = token["content"]
+        cases += [t, "x" + t + "y", " " + t, t + "\n", t + t, t + " ", "<" + t[1:-1] + ">" if len(t) > 2 else t]
+    cases += ["<|turn>user\nhi<turn|>\n<|turn>model\n", "<bos>hello", "hello<eos>", "<start_of_turn>user\n"]
+    cases += [chr(cp) for cp in range(32, 127)]
+    return list(dict.fromkeys(cases))
+
+
 def random_string(rng: random.Random) -> str:
     n = rng.randint(1, 24)
     # Each string draws from a few pools so that interesting neighbours are common.
@@ -159,7 +174,8 @@ def random_ids(rng: random.Random, vocab: int, byte_ids: list[int], thai_ids: li
 def unmapped_ids(model_dir: Path, tokenizer: Tokenizer, oracle_decoder) -> dict:
     """The model's vocabulary (its logits) can be larger than the tokenizer's: what the reference does
     with an ID that has no token, and whether its own greedy runs ever pick one (Spec §6, §19)."""
-    model_vocab = json.loads((model_dir / "config.json").read_text())["vocab_size"]
+    cfg = json.loads((model_dir / "config.json").read_text())
+    model_vocab = cfg.get("text_config", cfg)["vocab_size"]
     known = tokenizer.get_vocab_size(with_added_tokens=True)
     # IDs are not contiguous in general: an ID is known when the tokenizer can name it.
     unknown = [i for i in range(model_vocab) if tokenizer.id_to_token(i) is None]
@@ -203,6 +219,8 @@ def main(argv: list) -> int:
 
     rng = random.Random(SEED)
     texts = list(dict.fromkeys(EDGE_CASES + prompts + [random_string(rng) for _ in range(RANDOM_STRINGS)]))
+    if model_id.startswith("gemma"):
+        texts = list(dict.fromkeys(texts + gemma_extras(json.loads(path.read_text())["added_tokens"])))
     is_qwen = model_id.startswith("qwen")
     if is_qwen:
         added = [t["content"] for t in json.loads(path.read_text())["added_tokens"]]
@@ -223,6 +241,11 @@ def main(argv: list) -> int:
     # Sorted, because the vocabulary dict's order varies between runs.
     byte_ids = sorted(i for p, i in tokenizer.get_vocab().items() if len(p) == 1 and ord(p) < 0x144)
     thai_ids = sorted(i for p, i in tokenizer.get_vocab().items() if p.startswith("\u00e0\u00b8") or p.startswith("\u00e0\u00b9"))
+    is_gemma = model_id.startswith("gemma")
+    if is_gemma:
+        # SentencePiece-style vocabulary: the bytes are the 256 `<0xNN>` tokens, Thai is plain Thai text.
+        byte_ids = sorted(i for p, i in tokenizer.get_vocab().items() if len(p) == 6 and p.startswith("<0x") and p.endswith(">"))
+        thai_ids = sorted(i for p, i in tokenizer.get_vocab().items() if any("\u0e00" <= ch <= "\u0e7f" for ch in p))
     sequences = []
     for _ in range(RANDOM_SEQUENCES):
         ids = random_ids(rng, vocab, byte_ids, thai_ids)
@@ -235,6 +258,10 @@ def main(argv: list) -> int:
         print(f"note: transformers and tokenizers decode {differ} strings differently")
 
     document = {"seed": SEED, "cases": cases, "single_tokens": single_tokens, "sequences": sequences}
+    if is_gemma:
+        document["report"] = {"byte_tokens": len(byte_ids), "thai_token_ids": len(thai_ids), "vocab": vocab,
+                              "added_tokens": len(json.loads(path.read_text())["added_tokens"])}
+        print(json.dumps(document["report"]))
     if is_qwen:
         # What the reference normalizer does is in each case's ids (the normalizer runs before the
         # pre-tokenizer; the pieces above are of the raw text and so are of the pre-normalization text).

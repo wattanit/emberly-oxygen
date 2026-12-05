@@ -87,7 +87,9 @@ pub fn validate_tensors(c: &TextConfig, tensors: &[TensorInfo]) -> Result<Tensor
         if t.dims != w.dims {
             return Err(ModelError::TensorShape { name: w.name.clone(), found: t.dims.clone(), expected: w.dims.clone() });
         }
-        if t.kind != w.kind {
+        // the tied table may also be plain Q4_0 (Q4_0 is a type every other weight already has)
+        let embedding_q40 = w.name == PENDING_OWNER_Q6K && t.kind == GgmlType::Q4_0;
+        if t.kind != w.kind && !embedding_q40 {
             return Err(ModelError::TensorType { name: w.name.clone(), found: t.kind.name(), expected: w.kind.name() });
         }
         seen.insert(w.name.as_str());

@@ -45,6 +45,13 @@ MODELS = {
         "revision": "31b70e2e869a7173562077fd711b654946d38674",
         "oracle_files": ["tokenizer_config.json"],
     },
+    "gemma-4-26b-a4b-it": {
+        "repo": "google/gemma-4-26B-A4B-it",
+        # The pinned JSONs (model-pin.toml at the repository root is the authority, with sizes and SHA-256; the
+        # GGUF and the unquantized weights are not listed here). Pinned 1.0.0-alpha.1, Phase 2.
+        "revision": "4d7ae4984b7db7de8f8457170b3f1a419ee76d52",
+        "files": ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "chat_template.jinja"],
+    },
 }
 FILES = ["config.json", "model.safetensors", "tokenizer.json"]
 
@@ -61,6 +68,8 @@ def files_of(model_id: str) -> list[str]:
     """The files of a pinned model: the three the engine reads, then the oracle-only ones."""
     if model_id not in MODELS:
         raise ValueError(f"unknown model {model_id!r}; the table has {', '.join(sorted(MODELS))}")
+    if "files" in MODELS[model_id]:
+        return list(MODELS[model_id]["files"])
     return FILES + MODELS[model_id].get("oracle_files", [])
 
 

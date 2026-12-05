@@ -12,7 +12,7 @@ pub mod meter;
 pub mod model;
 mod rng;
 mod sampling;
-mod safetensors;
+pub mod safetensors;
 #[cfg(test)]
 mod test_log;
 mod tokenizer;

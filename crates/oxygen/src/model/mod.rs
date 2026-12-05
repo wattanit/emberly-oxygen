@@ -6,5 +6,5 @@ mod tensors;
 mod weights;
 
 pub use config::{validate_metadata, LayerKind, ModelError, TextConfig};
-pub use weights::{LoadError, LoadTimes, TensorRef, Weights, CONFIG_FILE, GGUF_FILE};
+pub use weights::{LoadError, LoadTimes, TensorRef, Weights, CONFIG_FILE};
 pub use tensors::{validate_tensors, TensorSummary, PENDING_OWNER_Q6K};

@@ -24,6 +24,7 @@ import torch
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+import prompt_set
 from download import MODELS, ROOT
 from reference_common import check_float64_pure_ops, float64_pure_ops, machine, top2_gaps
 
@@ -106,7 +107,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     tok = AutoTokenizer.from_pretrained(model_dir)
-    conversations = json.loads((Path(__file__).parent / "conversations.json").read_text())
+    conversations = prompt_set.conversations_for(MODEL_ID_)
 
     records = []
     check_default_system(tok, constants["system"])

@@ -14,7 +14,6 @@ use super::config::{validate_metadata, ModelError, TextConfig};
 use super::tensors::{validate_tensors, TensorSummary};
 
 /// The pinned file names inside the model directory (`model-pin.toml`).
-pub const GGUF_FILE: &str = "gemma-4-26B_q4_0-it.gguf";
 pub const CONFIG_FILE: &str = "config.json";
 
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +57,20 @@ pub struct Weights {
     _file: MappedFile,
 }
 
+/// The model directory's one `.gguf` file (the pinned file has its own name; the tiny test models call theirs
+/// `model.gguf`). Zero or several is an error, so that the engine never guesses which file is the model.
+fn find_gguf(dir: &Path) -> Result<std::path::PathBuf, std::io::Error> {
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "gguf"))
+        .collect();
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no .gguf file in the model directory")),
+        n => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{n} .gguf files in the model directory; expected one"))),
+    }
+}
+
 impl Weights {
     /// Load the model directory: check the configuration and the GGUF against each other (FR-12), map the
     /// file and wrap it for the GPU. Reads the directory only: no tensor data is touched.
@@ -69,7 +82,7 @@ impl Weights {
         let t0 = Instant::now();
         let config_path = dir.join(CONFIG_FILE);
         let config = TextConfig::from_json(&std::fs::read_to_string(&config_path).map_err(io(&config_path))?)?;
-        let gguf_path = dir.join(GGUF_FILE);
+        let gguf_path = find_gguf(dir).map_err(io(dir))?;
         let file = MappedFile::open(&gguf_path).map_err(io(&gguf_path))?;
         let gguf = Gguf::parse(file.bytes()).map_err(|source| LoadError::Gguf { path: gguf_path.display().to_string(), source })?;
         let map_and_parse = t0.elapsed();

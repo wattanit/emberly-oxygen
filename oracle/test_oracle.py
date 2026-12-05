@@ -256,8 +256,10 @@ class PromptSets(unittest.TestCase):
         self.assertEqual(digest, EXPECTED_FIRST_TWELVE_SHA256)
 
     def test_spec10_a_tagged_prompt_replaces_the_one_it_names_for_its_model_only(self):
-        tagged = [p for p in self.all if "models" in p]
+        tagged = [p for p in self.all if QWEN in p.get("models", [])]
         self.assertTrue(tagged)
+        # the Gemma 4 prompts (1.0.0-alpha.1) are tagged for their own model only; test_prompt_set.py covers them
+        self.assertTrue(all(p["models"] == ["gemma-4-26b-a4b-it"] for p in self.all if "models" in p and QWEN not in p["models"]))
         for p in tagged:
             self.assertEqual(p["models"], [QWEN])
             self.assertIn(p["replaces"], [q["id"] for q in self.all[:12]])

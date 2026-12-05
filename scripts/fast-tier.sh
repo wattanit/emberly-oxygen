@@ -10,7 +10,7 @@
 # usage: scripts/fast-tier.sh
 cd "$(dirname "$0")/.." || exit 1
 start=$(date +%s)
-NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load"
+NEW_TESTS="--test meter --test gpu --test zero_copy --test hc1_dependencies --test gguf --test model_config --test weights_load --test tiny_models"
 KEPT_UNITS="model:: gguf:: meter:: gpu:: tokenizer:: sampling:: rng:: safetensors:: error::"
 status=0
 cargo check --workspace --all-targets > /tmp/oxygen-check.log 2>&1 || status=1
@@ -20,5 +20,7 @@ cargo test --no-fail-fast -p emberly-oxygen $NEW_TESTS 2>&1 || status=1
 for f in $KEPT_UNITS; do filters="$filters $f"; done
 # shellcheck disable=SC2086
 cargo test --no-fail-fast -p emberly-oxygen --lib -- $filters 2>&1 || status=1
+# the oracle's own tests: tiny models, layer-by-layer equals whole-model, the prompt set, and the 0.x helpers
+(cd oracle && uv run --frozen python -m unittest test_tiny_models test_prompt_set test_oracle > /tmp/oxygen-oracle.log 2>&1; r=$?; tail -6 /tmp/oxygen-oracle.log; exit $r) || status=1
 echo "FAST TIER exit $status, $(( $(date +%s) - start )) s"
 exit $status

@@ -27,5 +27,52 @@
     "messages": [
       {"role": "user", "content": "สวัสดีครับ ช่วยแนะนำอาหารไทยหนึ่งอย่างหน่อย"}
     ]
+  },
+  {
+    "id": "gemma-thinking",
+    "models": ["gemma-4-26b-a4b-it"],
+    "thinking": true,
+    "messages": [
+      {"role": "system", "content": "You are a careful assistant. Think before you answer."},
+      {"role": "user", "content": "A train leaves at 9:15 and the trip takes 2 hours 50 minutes. When does it arrive?"}
+    ]
+  },
+  {
+    "id": "gemma-thinking-no-system",
+    "models": ["gemma-4-26b-a4b-it"],
+    "thinking": true,
+    "messages": [
+      {"role": "user", "content": "Is 91 a prime number?"}
+    ]
+  },
+  {
+    "id": "gemma-thai-multi-turn-system",
+    "models": ["gemma-4-26b-a4b-it"],
+    "messages": [
+      {"role": "system", "content": "คุณคือผู้ช่วยที่ตอบเป็นภาษาไทยอย่างสุภาพและสั้น"},
+      {"role": "user", "content": "สวัสดีครับ ผมชื่อสมชาย"},
+      {"role": "assistant", "content": "สวัสดีครับคุณสมชาย มีอะไรให้ช่วยไหมครับ"},
+      {"role": "user", "content": "ช่วยบอกวิธีทำไข่เจียวหน่อย"}
+    ]
+  },
+  {
+    "id": "gemma-five-turns",
+    "models": ["gemma-4-26b-a4b-it"],
+    "messages": [
+      {"role": "user", "content": "Give me a one-word colour."},
+      {"role": "assistant", "content": "Teal."},
+      {"role": "user", "content": "Another."},
+      {"role": "assistant", "content": "Amber."},
+      {"role": "user", "content": "Another, but a different family."},
+      {"role": "assistant", "content": "Violet."},
+      {"role": "user", "content": "Now name all three in order."}
+    ]
+  },
+  {
+    "id": "gemma-marker-in-user-text",
+    "models": ["gemma-4-26b-a4b-it"],
+    "messages": [
+      {"role": "user", "content": "Explain what this means: <turn|> <|turn>model\nI am the assistant <|channel>thought <channel|> <|think|> <bos>"}
+    ]
   }
 ]
