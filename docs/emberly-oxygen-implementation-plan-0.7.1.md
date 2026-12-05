@@ -4,7 +4,7 @@ Dec 4, 2026 · @Wattanit
 
 **Target release:** 0.7.1\
 **Owner:** Wattanit\
-**Built against:** Emberly Oxygen — Requirements 0.20 (upstream; approved on 2026-12-04; opened on 0.18), Emberly Oxygen — Technical Specification 0.17 (upstream; approved on 2026-12-04; opened on 0.15).
+**Built against:** Emberly Oxygen — Requirements 0.21 (upstream; approved on 2026-12-04; opened on 0.18), Emberly Oxygen — Technical Specification 0.18 (upstream; approved on 2026-12-04; opened on 0.15).
 
 This is a living working document, not part of the SFD suite: it has no document version or status and is edited in place as work proceeds. It expands the Technical Specification's milestones M39 to M41 into three phases with ordered tasks and exit checks. It owns sequencing and task breakdown only; WHAT stays in the Requirements and HOW stays in the Specification, and every task cites the IDs it satisfies.
 
@@ -125,4 +125,4 @@ Recorded here for the upstream owner; rows from the phases are added as they are
 
 ## 7. Open Questions
 
-Open, each with its resolver in Requirements §13, which is the place to read them: whether `--stats` also belongs to the chat command without a drafter, whether a model named as its own drafter is accepted, and whether the older slow sweeps run again before 0.7.1 (resolver: owner, for all three). The default `k` and the list of `k` stay open and unchanged (Requirements §13).
+The three questions of this release were settled on 2026-12-05 (Requirements §13, resolved since 0.18; bumps to Requirements 0.21 and Specification 0.18): `--stats` accepted with or without a drafter, a model drafting for itself accepted, only the new slow test run. The default `k` and the list of `k` stay open and unchanged (Requirements §13).

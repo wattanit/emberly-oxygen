@@ -2,11 +2,11 @@
 
 Oct 27, 2026 · @Wattanit
 
-**Version:** 0.17\
+**Version:** 0.18\
 **Status:** approved\
 **Date:** 2026-12-04\
 **Owner:** Wattanit\
-**Upstream:** Emberly Oxygen — Requirements 0.20
+**Upstream:** Emberly Oxygen — Requirements 0.21
 
 This document owns HOW Emberly Oxygen is built: layout, data models, subsystems, dependencies, testing strategy and milestones. It defers WHAT and WHY to the Requirements, whose IDs it cites for every choice that satisfies one.
 
@@ -274,7 +274,7 @@ emberly-oxygen chat --model <dir> [--system <text>] [--max-new-tokens <n>] [--te
 - **Defaults (FR-37).** `--max-new-tokens` defaults to 256 (initial; tune with use) and every sampling option to the loaded model's family default (§8, FR-64): SmolLM2's 0.2 and 0.9 with the others neutral, Qwen2.5's 0.7, 0.8, 20 and 1.1. When `--temperature 0` is given, the controls the user did not set are taken as neutral, so top-p is taken as 1 and, for Qwen2.5, top-k as 0 and the penalty as 1, so asking for greedy chat is not answered with a warning about a control the user never set; a control the user did set is still reported ignored (§8); an option the user gives replaces that control's family default (FR-30, FR-64). The `generate` command is unchanged and keeps neutral defaults for every model, since FR-64 concerns chat. When the settings sample and no `--seed` is given, the seed comes from the system clock and `seed: <n>` is written once to standard error before the first prompt marker (FR-28). `--system` replaces the default system message.
 - `-v` levels and `--log-file` behave as for the generate command (FR-23, FR-24); a step event's `next` and probability fields (§14) are logged per turn.
 - **Speculation in chat (FR-84, FR-77, FR-81).** `--draft-model <dir>` and `--draft-length <k>` are the generate command's options with the same validation, in the same order: `--draft-length` with no `--draft-model` is a usage error with exit code 2 naming both options; a `k` below 1 or above 16 is exit code 1 naming `--draft-length` and the value, by the command before any model loads and again by the library; a `k` that is not a whole number is a usage error with exit code 2; `--draft-length` defaults to 4 (the generate command's default, FR-77, initial; tune with use). With `--draft-model` the command runs `check_pair` on the two directories before either model's weights are read, so a pair that fails (a Qwen2.5 target with a SmolLM2 drafter fails on the vocabulary size) exits with code 1 and the message of §8, with no model loaded, nothing on standard output and no seed line; then it loads the target and the drafter with the same `--weights` and `--threads`, reads the tokenizer from the target's directory (the files are equal, `check_pair`), reports the seed once as above, and builds the `Chat` with `Chat::with_drafter` (§8). The rest of the command is the loop above: the replies, the newline after each and the rejected turns are as without a drafter, and a turn rejected for the drafter's context prints the error of §8, which names the draft model's limit, to standard error and the chat continues (FR-87). Without `--draft-model` the command takes the path of 0.7.0 and loads one model (FR-79).
-- **Statistics in chat (FR-81, FR-21).** `--stats` makes the command write, to standard error, the load time once before the first prompt marker (both loads when there is a drafter, timed by the command, as for generate), and after each successful turn, after the newline that follows the reply, the statistics line of the generate command for that turn (the whole rendered conversation as the prompt token count, the reply's token count, time to first token and generation tokens per second, §8, with the weight format named) and, with a drafter, the speculation line of the generate command (drafter location, `k`, the rounds, the proposals made and accepted, the acceptance rate and the tokens per target pass, for that turn); statistics are per turn and not summed over the conversation, because a turn's prompt grows with the history and a total would hide it. The command writes them as two blocks on standard error: `---------- stats ----------` with the load time and the weight format, once, and `---------- turn stats ----------` after each reply, with the weight format, the three counts and the throughput and, with a drafter, the `speculation:` line. In a pipe the prompt marker `> ` has no newline, so a block or an error line follows a marker on the same line, which standard output does not show (FR-20). A rejected turn prints its error only. The lines never go to standard output (FR-20, FR-38). Whether `--stats` is also accepted without `--draft-model` is Requirements §13's question; this draft accepts it, as the first of two options there.
+- **Statistics in chat (FR-81, FR-21).** `--stats` makes the command write, to standard error, the load time once before the first prompt marker (both loads when there is a drafter, timed by the command, as for generate), and after each successful turn, after the newline that follows the reply, the statistics line of the generate command for that turn (the whole rendered conversation as the prompt token count, the reply's token count, time to first token and generation tokens per second, §8, with the weight format named) and, with a drafter, the speculation line of the generate command (drafter location, `k`, the rounds, the proposals made and accepted, the acceptance rate and the tokens per target pass, for that turn); statistics are per turn and not summed over the conversation, because a turn's prompt grows with the history and a total would hide it. The command writes them as two blocks on standard error: `---------- stats ----------` with the load time and the weight format, once, and `---------- turn stats ----------` after each reply, with the weight format, the three counts and the throughput and, with a drafter, the `speculation:` line. In a pipe the prompt marker `> ` has no newline, so a block or an error line follows a marker on the same line, which standard output does not show (FR-20). A rejected turn prints its error only. The lines never go to standard output (FR-20, FR-38). `--stats` is accepted without `--draft-model` too (Requirements §13, resolved since 0.18).
 
 ## 10. Reference oracle
 
@@ -497,7 +497,7 @@ Acceptance policy: an engine dependency must be general plumbing under HC-1; any
 
 ## 19. Open Items
 
-Open at 0.16 (release 0.7.1): none beyond Requirements §13's three new questions (`--stats` in chat without a drafter, a model drafting for itself, and whether the older slow sweeps run again), which are the owner's.
+Open at 0.18 (release 0.7.1): none beyond Requirements §13's, which are the owner's; the three questions opened in 0.19 were answered (resolved since 0.18).
 
 Open at 0.15 (release 0.7.0), beyond Requirements §13's:
 
@@ -575,6 +575,10 @@ Carried from 0.12 (release 0.6.0):
 ### Resolved since 0.10
 
 - **The scope of release 0.5.0.** int8 alone, quantized at load, all matrices including the tied embedding table, the f32 mode kept as the default and unchanged (Requirements §13). Decided by the owner on 2026-12-01.
+
+### Feedback absorbed in 0.18
+
+Change summary: this version is written against Requirements 0.21 and changes no design. It states in §9 and §19 that the owner's answers to the three questions of release 0.7.1 (Requirements §13, resolved since 0.18) are the ones the build took: `--stats` in chat with or without a drafter, a model drafting for itself accepted, and only the new slow test run.
 
 ### Feedback absorbed in 0.17
 
