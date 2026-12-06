@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand};
-use emberly_oxygen::chat::{Session, SessionOptions, Stops};
+use emberly_oxygen::chat::{ChatControls, GenerationDefaults, Session, SessionOptions, Stops};
 use emberly_oxygen::engine::{Engine, EngineError, EngineOptions, Request};
 use emberly_oxygen::{Generator, Sampling, SpmTokenizer};
 
@@ -122,18 +122,20 @@ struct Common {
     /// generation_config.json.
     #[arg(long, value_name = "DIR")]
     model_dir: PathBuf,
-    /// Temperature; 0 is greedy. Above 0 the run is sampled, and a seed it took from the clock is printed.
-    #[arg(long, value_name = "T", default_value_t = 0.0, allow_negative_numbers = true)]
-    temperature: f32,
-    /// Sample only among the K highest-scoring tokens; 0 is off.
-    #[arg(long, value_name = "K", default_value_t = 0)]
-    top_k: usize,
-    /// Sample only among the smallest set of tokens whose probabilities add up to at least P; 0 < P <= 1.
-    #[arg(long, value_name = "P", default_value_t = 1.0, allow_negative_numbers = true)]
-    top_p: f32,
-    /// Penalise the tokens already in the context; R > 0, 1 is off.
-    #[arg(long, value_name = "R", default_value_t = 1.0, allow_negative_numbers = true)]
-    repetition_penalty: f32,
+    /// Temperature; 0 is greedy. Above 0 the run is sampled, and a seed it took from the clock is printed. Default:
+    /// greedy for `generate`, the model's published value for `chat`.
+    #[arg(long, value_name = "T", allow_negative_numbers = true)]
+    temperature: Option<f32>,
+    /// Sample only among the K highest-scoring tokens; 0 is off. Default: off for `generate`, published for `chat`.
+    #[arg(long, value_name = "K")]
+    top_k: Option<usize>,
+    /// Sample only among the smallest set of tokens whose probabilities add up to at least P; 0 < P <= 1. Default: 1
+    /// for `generate`, published for `chat`.
+    #[arg(long, value_name = "P", allow_negative_numbers = true)]
+    top_p: Option<f32>,
+    /// Penalise the tokens already in the context; R > 0, 1 is off (the default).
+    #[arg(long, value_name = "R", allow_negative_numbers = true)]
+    repetition_penalty: Option<f32>,
     /// Seed of the random number generator; the same seed and settings replay the text.
     #[arg(long, value_name = "N")]
     seed: Option<u64>,
@@ -183,8 +185,21 @@ pub fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
+/// The user's controls, as the library's chat defaults take them.
+fn controls(c: &Common) -> ChatControls {
+    ChatControls { temperature: c.temperature, top_k: c.top_k, top_p: c.top_p, repetition_penalty: c.repetition_penalty, seed: c.seed }
+}
+
+/// `generate`'s settings: greedy unless the user asks otherwise (FR-16).
 fn sampling(c: &Common) -> Result<Sampling, String> {
-    let s = Sampling { temperature: c.temperature, top_k: c.top_k, top_p: c.top_p, repetition_penalty: c.repetition_penalty, seed: c.seed };
+    let neutral = Sampling::default();
+    let s = Sampling {
+        temperature: c.temperature.unwrap_or(neutral.temperature),
+        top_k: c.top_k.unwrap_or(neutral.top_k),
+        top_p: c.top_p.unwrap_or(neutral.top_p),
+        repetition_penalty: c.repetition_penalty.unwrap_or(neutral.repetition_penalty),
+        seed: c.seed,
+    };
     s.validate().map_err(|e| e.to_string())?;
     Ok(s)
 }
@@ -258,8 +273,11 @@ fn write_flush(out: &mut impl Write, text: &str) -> bool {
 
 fn chat(a: ChatArgs) -> Result<(), String> {
     init_logging(a.common.verbose, a.common.log_file.as_deref())?;
-    let sampling = sampling(&a.common)?;
+    sampling(&a.common)?; // a value out of range is an error before the model is touched
     let (engine, tokenizer, stops) = start(&a.common)?;
+    // FR-37: each control the user gave, else the model's published default
+    let sampling = GenerationDefaults::load(&a.common.model_dir).map_err(|e| e.to_string())?.chat_sampling(&controls(&a.common));
+    sampling.validate().map_err(|e| e.to_string())?;
     let context = engine.info().context;
     let options = SessionOptions { context, max_new_tokens: a.max_new_tokens, sampling, thinking: false };
     let mut session = Session::new(a.system.as_deref(), options).map_err(|e| e.to_string())?;

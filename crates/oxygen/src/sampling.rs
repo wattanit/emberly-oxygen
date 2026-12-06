@@ -1,6 +1,5 @@
 //! Sampling settings and the sampler (Spec §8, FR-26 to FR-30).
 
-use crate::legacy::fault::Fault;
 use crate::rng::Rng;
 use crate::Error;
 
@@ -84,43 +83,6 @@ impl Generator {
         let distribution = distribution(logits, context, sampling)?;
         let (token, _) = pick(&distribution, self.rng.next_f64());
         Ok(token as u32)
-    }
-}
-
-/// What one draw chose, with what the debug log reports about it (Spec §14).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Choice {
-    pub token: u32,
-    /// The chosen token's probability in the adjusted distribution.
-    pub probability: f64,
-    /// How many tokens the controls left with a non-zero probability.
-    pub kept: usize,
-}
-
-/// Draws one token per step from the adjusted distribution (FR-26, FR-28).
-/// Borrows the generator, so a chat can keep one generator across its turns
-/// (FR-37), and owns the context the repetition penalty counts: the prompt,
-/// then every token it has chosen.
-pub(crate) struct Sampler<'r> {
-    sampling: Sampling,
-    rng: &'r mut Rng,
-    context: Vec<u32>,
-}
-
-impl<'r> Sampler<'r> {
-    /// `sampling` must already be valid (`Sampling::validate`).
-    pub(crate) fn new(sampling: &Sampling, rng: &'r mut Rng, prompt: &[u32]) -> Self {
-        Sampler { sampling: *sampling, rng, context: prompt.to_vec() }
-    }
-
-    /// Draws the next token from the logits of the step just taken. Exactly one
-    /// number is drawn, whatever the log level (S-8). The token joins the context.
-    pub(crate) fn choose(&mut self, logits: &[f32]) -> Choice {
-        let distribution = distribution(logits, &self.context, &self.sampling).expect("settings were validated");
-        let draw = self.rng.next_f64();
-        let (token, kept) = pick(&distribution, draw);
-        self.context.push(token as u32);
-        Choice { token: token as u32, probability: distribution[token], kept }
     }
 }
 
@@ -214,22 +176,6 @@ pub(crate) fn apply_top_p(logits: &mut [f32], p: f32) {
 /// the harness can compare it with the oracle's stored distribution (FR-31,
 /// S-9) without drawing.
 pub fn distribution(logits: &[f32], context: &[u32], sampling: &Sampling) -> Result<Vec<f64>, Error> {
-    distribution_inner(logits, context, sampling, None)
-}
-
-/// [`distribution`] with a deliberate fault, for the negative controls (Spec
-/// §17): S-9 must fail on it. Only exists with the `negative-controls` feature.
-#[cfg(feature = "negative-controls")]
-pub fn distribution_with_fault(
-    logits: &[f32],
-    context: &[u32],
-    sampling: &Sampling,
-    fault: crate::Fault,
-) -> Result<Vec<f64>, Error> {
-    distribution_inner(logits, context, sampling, Some(fault))
-}
-
-fn distribution_inner(logits: &[f32], context: &[u32], sampling: &Sampling, fault: Option<Fault>) -> Result<Vec<f64>, Error> {
     sampling.validate()?;
     if sampling.temperature == 0.0 {
         let mut best = 0;
@@ -244,23 +190,13 @@ fn distribution_inner(logits: &[f32], context: &[u32], sampling: &Sampling, faul
     }
     let mut scores = logits.to_vec();
     if sampling.repetition_penalty != 1.0 {
-        // The inverted penalty is the reciprocal: it multiplies where the
-        // correct one divides and divides where it multiplies.
-        let inverted = fault.is_some_and(Fault::flips_penalty_sign);
-        let penalty = if inverted { 1.0 / sampling.repetition_penalty } else { sampling.repetition_penalty };
-        apply_repetition_penalty(&mut scores, context, penalty);
-    }
-    let top_p_first = fault.is_some_and(Fault::swaps_sampling_order);
-    if top_p_first {
-        apply_top_p(&mut scores, sampling.top_p);
+        apply_repetition_penalty(&mut scores, context, sampling.repetition_penalty);
     }
     if sampling.temperature != 1.0 {
         apply_temperature(&mut scores, sampling.temperature);
     }
     apply_top_k(&mut scores, sampling.top_k);
-    if !top_p_first {
-        apply_top_p(&mut scores, sampling.top_p);
-    }
+    apply_top_p(&mut scores, sampling.top_p);
     Ok(softmax_f64(&scores))
 }
 
@@ -487,11 +423,10 @@ mod tests {
 
     /// Draws `n` tokens with a fixed seed from one fixed logit vector and counts them.
     fn counts(logits: &[f32], sampling: &Sampling, seed: u64, n: u64) -> Vec<u64> {
-        let mut rng = Rng::new(seed);
-        let mut sampler = Sampler::new(sampling, &mut rng, &[]);
+        let mut generator = Generator::new(seed);
         let mut counts = vec![0u64; logits.len()];
         for _ in 0..n {
-            counts[sampler.choose(logits).token as usize] += 1;
+            counts[generator.choose(logits, &[], sampling).unwrap() as usize] += 1;
         }
         counts
     }

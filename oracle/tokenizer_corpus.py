@@ -8,7 +8,7 @@ including combining marks, contractions, every kind of white space, digits,
 other-script numerals, emoji sequences and punctuation.
 
 It also stores what the oracle's decoder (transformers' AutoTokenizer, the one
-generate.py uses) returns: the decoded text of every case's IDs, of every single
+the 0.x oracle used) returns: the decoded text of every case's IDs, of every single
 token ID, and of seeded random ID sequences, which split characters across tokens
 and produce invalid UTF-8.
 

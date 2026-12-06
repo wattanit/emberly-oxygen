@@ -4,40 +4,32 @@ An LLM inference engine, written from scratch in Rust, for running one model fam
 
 ## Status
 
-**Between directions.** The 0.x line was a learning project: an engine built one technique at a time and checked against a float64 reference to a few parts per million. It is finished and frozen at tag `v0.7.1`. The 1.0 line is the new direction. Its foundation documents are being written, and nothing of it is built yet.
+**1.0.0-alpha.1 (in development): the in-house Metal inference engine for Gemma 4 26B A4B on Apple Silicon.** The 0.x line was a learning project, a CPU engine built one technique at a time and checked against a 64-bit reference; it is finished and frozen at tag `v0.7.1`, and its code is gone from this tree. The 1.0 line is the new direction.
 
-### 1.0 (in planning)
-
-- **Target machine:** a fanless Apple Silicon laptop with 16–24 GB of memory (MacBook Air class). Development starts on a larger Mac and shrinks to the target later.
-- **Model family:** one, chosen from Gemma 4 and Qwen 3.5 or later, in the tens of billions of parameters.
-- **First workload:** interactive chat. Other workloads come later, one at a time.
-- **What it optimizes:** energy per token and steady temperature first, speed second. The comfort limits (speed, power, heat) are settings the user can tune.
+- **Target machine:** a fanless Apple Silicon laptop with 16 to 24 GB of memory (MacBook Air class). Development is on a larger Mac.
+- **Model:** Gemma 4 26B A4B, the official quantization-aware 4-bit GGUF (Q4_0 matrices, Q6_K tied embedding), pinned in `model-pin.toml`. One model for now; other families come later.
+- **What exists:** the model on the GPU through the engine's own Metal kernels (decode, batched prompt pass, ring and global key/value cache), the tokenizer and chat template, sampling, the `generate` and `chat` commands, the quality harness (`quality`) against stored references from a 32-bit oracle, and the benchmark harness (`bench`).
+- **What it optimizes:** energy per token and steady temperature first, speed second. Speed work is planned for alpha.3.
 - **Versions:** pre-releases are `1.0.0-alpha.N` until 1.0.0.
 
-The foundation documents (Requirements, Technical Specification, per-release plans) will live in `docs/`. They are the source of truth, per the [SFD standard](https://github.com/wattanit/software-foundation-documents-standard).
-
-### 0.x (frozen at v0.7.1)
-
-What 0.x built and kept for 1.0: a safetensors loader, byte-level BPE tokenizers (SmolLM2 and Qwen2.5), a sampler (temperature, top-k, top-p, repetition penalty, seeded), chat templates, a threaded CPU forward pass with 8-bit weights, and greedy and sampled speculative decoding. Each release's note records what it changed, what was measured, and what did not help.
-
-The 0.x code is still the code in this tree until 1.0 work replaces it. It runs SmolLM2 (135M, 360M, 1.7B) and Qwen2.5-0.5B on the CPU. For its setup, oracle, tests, command-line tool and benchmarks, see the [0.7.1 README](docs/archive/0.x/README-0.7.1.md). Quick start:
+The foundation documents (Requirements, Technical Specification, the per-release plan and its to-dos) are in `docs/`; they are the source of truth, per the [SFD standard](https://github.com/wattanit/software-foundation-documents-standard). Requirement IDs cited in the code refer to them. The 0.x documents and their README are in [docs/archive/0.x](docs/archive/0.x/README.md).
 
 ```sh
 cargo build --release
-target/release/emberly-oxygen chat --model models/smollm2-135m-instruct
+target/release/emberly-oxygen chat --model-dir models/gemma-4-26b-a4b-it
 ```
 
-All 0.x documents (requirements, specification, plans, per-phase to-dos, release notes, roadmap) are in [docs/archive/0.x](docs/archive/0.x/README.md). Requirement and specification IDs cited in 0.x code and tests (for example `FR-31` or `S-12`) refer to those archived documents.
+Tests: `scripts/fast-tier.sh` (the gate, about 4 minutes), `scripts/slow-tests.sh` (the real-model comparisons, detached, about 40 minutes), `scripts/quality.sh tiny|real` (the quality report). The model files and the stored references are not in git (`models/`, `~/emberly-oxygen-references`); `oracle/` regenerates them (`oracle/download.py`, `oracle/reference_session.py`).
 
 ## Repository layout
 
 ```
 crates/oxygen/       the engine library (package emberly-oxygen)
 crates/oxygen-cli/   the command-line tool (binary emberly-oxygen)
-oracle/              0.x Python reference oracle
-scripts/             0.x fast and slow test tiers
-results/             0.x benchmark record
-docs/                1.0 foundation documents (to come); docs/archive/0.x holds the 0.x ones
+oracle/              the Python reference oracle: tiny models, 32-bit references, prompt set, tokenizer corpus
+scripts/             the fast and slow test tiers, the quality command, the pin check
+results/             the benchmark record (the 0.x rows stay; negative results are kept)
+docs/                the 1.0 foundation documents and plan; docs/archive/0.x holds the 0.x ones
 fixtures/, models/   git-ignored local data
 ```
 

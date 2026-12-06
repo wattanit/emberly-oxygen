@@ -143,7 +143,7 @@ fn fr6_the_divergence_tools_layer_runner_runs_every_kind_of_real_layer_and_gives
         let mut arena = Arena::new(&gpu, 8 << 20).unwrap();
         let scratch = Scratch::new(&mut arena, &weights.config).unwrap();
         let (input, output) = (arena.f16(h).unwrap(), arena.f16(h).unwrap());
-        let mut layer = Layer::new(&gpu, &kernels, &weights, index, 4).unwrap();
+        let layer = Layer::new(&gpu, &kernels, &weights, index, 4).unwrap();
         for p in 0..3 {
             arena.write_f16(input, &(0..h).map(|_| next()).collect::<Vec<_>>());
             let mut cmds = gpu.commands().unwrap();
@@ -211,7 +211,7 @@ fn real_prompt_a_logits_and_greedy_continuation_agree_with_the_stored_reference(
         let mut arena = Arena::new(&gpu, 8 << 20).unwrap();
         let scratch = Scratch::new(&mut arena, &weights.config).unwrap();
         let (a, b) = (arena.f16(h).unwrap(), arena.f16(h).unwrap());
-        let mut layer = Layer::new(&gpu, &kernels, &weights, index, n).unwrap();
+        let layer = Layer::new(&gpu, &kernels, &weights, index, n).unwrap();
         let mut per_position = Vec::new();
         for p in 0..n {
             arena.write_f16(a, &input[p * h..(p + 1) * h]);

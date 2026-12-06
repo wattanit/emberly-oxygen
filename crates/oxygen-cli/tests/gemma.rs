@@ -1,5 +1,5 @@
 //! The `generate` and `chat` commands on a tiny Gemma-shaped model, through the built binary (plan tasks 9.4 to 9.6;
-//! FR-17, FR-19 to FR-24, FR-28, FR-30, FR-36, FR-38, S-8, Spec §8.1, §14): standard output carries text only,
+//! FR-17, FR-19 to FR-24, FR-28, FR-30, FR-36 to FR-38, S-8, Spec §8.1, §14): standard output carries text only,
 //! logging and statistics change nothing, a value out of range or a missing model is an error naming it, a rejected
 //! turn prints its error and the chat goes on. The real-model smoke and transcripts wait for Phase 7 (ignored
 //! placeholders at the end).
@@ -298,6 +298,34 @@ fn fr28_a_sampled_chat_prints_its_seed_once_before_the_first_reply_and_a_seed_gi
     assert_eq!(b.stdout, a.stdout);
 }
 
+// FR-37: with no sampling option a chat samples with the model's published defaults (temperature 1.0, top-k 64, top-p
+// 0.95), takes a seed and prints it once; spelling the defaults out with that seed gives the same replies.
+#[test]
+fn fr37_a_chat_with_no_sampling_option_samples_with_the_published_defaults() {
+    let _g = one_at_a_time();
+    let a = chat(&["--context", "160"], "hello world\nmore\n");
+    assert_eq!(a.code, 0, "{}", a.stderr);
+    assert_eq!(a.stderr.lines().filter(|l| l.starts_with("seed: ")).count(), 1, "sampled by default, one seed line: {}", a.stderr);
+    let seed = a.stderr.lines().find_map(|l| l.strip_prefix("seed: ")).unwrap().trim().to_owned();
+    let spelled = chat(&["--temperature", "1", "--top-k", "64", "--top-p", "0.95", "--seed", &seed, "--context", "160"], "hello world\nmore\n");
+    assert_eq!(spelled.stdout, a.stdout, "the defaults are the file's: spelling them out changes nothing");
+    assert_eq!(spelled.stderr, "", "a seed given is not printed");
+    let published = Sampling { temperature: 1.0, top_k: 64, top_p: 0.95, seed: Some(seed.parse().unwrap()), ..Sampling::default() };
+    assert_eq!(String::from_utf8(a.stdout).unwrap(), library_chat_with(&["hello world", "more"], 12, None, published));
+    let other = chat(&["--top-p", "0.3", "--seed", &seed, "--context", "160"], "hello world\nmore\n");
+    assert_eq!(other.stderr, "", "an option replaces only its own default and the seed given is not printed");
+}
+
+// FR-37, Spec §9: `--temperature 0` alone is greedy, with no seed and nothing on standard error.
+#[test]
+fn fr37_temperature_zero_alone_is_a_greedy_chat_with_no_seed_and_no_warning() {
+    let _g = one_at_a_time();
+    let r = chat(&["--temperature", "0", "--context", "160"], "hello world\n");
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stderr, "");
+    assert_eq!(String::from_utf8(r.stdout).unwrap(), library_chat(&["hello world"], 12));
+}
+
 #[test]
 fn fr21_chat_stats_follow_each_reply_on_standard_error() {
     let _g = one_at_a_time();
@@ -310,7 +338,8 @@ fn fr21_chat_stats_follow_each_reply_on_standard_error() {
 #[test]
 fn fr38_a_system_message_is_part_of_the_conversation() {
     let _g = one_at_a_time();
-    let sampled = Sampling { temperature: 8.0, seed: Some(4), ..Sampling::default() };
+    // a chat's top-k and top-p are the published defaults (FR-37) when not given
+    let sampled = Sampling { temperature: 8.0, top_k: 64, top_p: 0.95, seed: Some(4), ..Sampling::default() };
     let args = ["--temperature", "8", "--seed", "4", "--context", "160"];
     let with = chat(&[&args[..], &["--system", "Be brief."]].concat(), "hello world\n");
     assert_eq!(with.code, 0, "{}", with.stderr);

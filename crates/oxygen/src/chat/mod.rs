@@ -142,6 +142,52 @@ pub fn render_ids(tokenizer: &SpmTokenizer, messages: &[Message], options: Rende
     tokenizer.encode(&text)
 }
 
+/// The sampling controls a chat samples with unless the user overrides them (FR-37): the model's published
+/// `generation_config.json`, not built in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GenerationDefaults {
+    pub temperature: f32,
+    pub top_k: usize,
+    pub top_p: f32,
+}
+
+/// The controls the user gave on the command line; `None` is a control not given.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ChatControls {
+    pub temperature: Option<f32>,
+    pub top_k: Option<usize>,
+    pub top_p: Option<f32>,
+    pub repetition_penalty: Option<f32>,
+    pub seed: Option<u64>,
+}
+
+impl GenerationDefaults {
+    /// Reads `temperature`, `top_k` and `top_p` from `generation_config.json`; a missing one is an error naming the key.
+    pub fn load(dir: &Path) -> Result<GenerationDefaults, Error> {
+        let path = dir.join("generation_config.json");
+        let text = std::fs::read_to_string(&path).map_err(|source| Error::Io { path: path.clone(), source })?;
+        let json: Value = serde_json::from_str(&text).map_err(|e| Error::Malformed { path: path.clone(), reason: e.to_string() })?;
+        let number = |key: &str| json[key].as_f64().ok_or_else(|| Error::Malformed { path: path.clone(), reason: format!("{key} is missing") });
+        Ok(GenerationDefaults { temperature: number("temperature")? as f32, top_k: number("top_k")? as usize, top_p: number("top_p")? as f32 })
+    }
+
+    /// The settings a chat samples with: each control the user gave, else the published default. When the temperature
+    /// is 0 the controls the user did not set are neutral, so greedy chat asked for with `--temperature 0` alone is
+    /// not answered with a warning about a control never set; one the user did set is still reported ignored by the
+    /// library. The repetition penalty has no published default (off).
+    pub fn chat_sampling(&self, user: &ChatControls) -> crate::Sampling {
+        let temperature = user.temperature.unwrap_or(self.temperature);
+        let greedy = temperature == 0.0;
+        crate::Sampling {
+            temperature,
+            top_k: user.top_k.unwrap_or(if greedy { 0 } else { self.top_k }),
+            top_p: user.top_p.unwrap_or(if greedy { 1.0 } else { self.top_p }),
+            repetition_penalty: user.repetition_penalty.unwrap_or(1.0),
+            seed: user.seed,
+        }
+    }
+}
+
 /// The IDs that end a reply, read from the pinned files and not built in (Spec §6).
 #[derive(Debug, Clone)]
 pub struct Stops {

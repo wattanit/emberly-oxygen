@@ -139,15 +139,13 @@ fn fr99_the_gpus_energy_shows_in_the_meter() {
     assert!(busy > idle * 3.0 + 1.0, "idle {idle} W, busy {busy} W");
 }
 
-/// Spec §15: `unsafe` is confined to `gpu/`, `meter/` and the memory mapping. The 0.x code (`legacy/`, deleted
-/// in Phase 10) and its safetensors reader map files too and are the extra category until then.
+/// Spec §15: `unsafe` is confined to `gpu/`, `meter/` and the memory mapping (the safetensors and GGUF readers map files).
 fn unsafe_outside_allowed(files: &[(String, String)]) -> Vec<String> {
     files
         .iter()
         .filter(|(path, text)| {
             let allowed = path.starts_with("gpu/")
                 || path.starts_with("meter/")
-                || path.starts_with("legacy/")
                 || path == "safetensors.rs"
                 || path.starts_with("weights/")
                 || path.starts_with("gguf/mmap");

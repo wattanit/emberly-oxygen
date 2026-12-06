@@ -222,7 +222,7 @@ fn widen_bf16(bits: u16) -> f32 {
     f32::from_bits(u32::from(bits) << 16)
 }
 
-/// Helpers shared with the weight-binding tests.
+/// Helpers for the reader's tests.
 #[cfg(test)]
 pub(crate) mod test_util {
     use std::path::PathBuf;
@@ -240,29 +240,6 @@ pub(crate) mod test_util {
         let path = dir.join("model.safetensors");
         std::fs::write(&path, bytes).unwrap();
         path
-    }
-
-    /// A safetensors image holding the given F32 tensors.
-    pub fn f32_image(tensors: &[(String, Vec<usize>)]) -> Vec<u8> {
-        let mut header = String::from("{");
-        let mut data = Vec::new();
-        for (i, (name, shape)) in tensors.iter().enumerate() {
-            let bytes = shape.iter().product::<usize>() * 4;
-            let start = data.len();
-            data.resize(start + bytes, 0u8);
-            if i > 0 {
-                header.push(',');
-            }
-            header.push_str(&format!(
-                r#""{name}":{{"dtype":"F32","shape":{shape:?},"data_offsets":[{start},{}]}}"#,
-                start + bytes
-            ));
-        }
-        header.push('}');
-        let mut out = (header.len() as u64).to_le_bytes().to_vec();
-        out.extend_from_slice(header.as_bytes());
-        out.extend_from_slice(&data);
-        out
     }
 }
 
