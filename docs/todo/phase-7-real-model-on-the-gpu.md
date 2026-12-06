@@ -30,14 +30,14 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 7.6
 
-- [ ] **PENDING: needs prompt A's stored reference (the owner's go on reference runs).** The fast tier's real-model smoke: one short prompt, 16 greedy tokens, equal to the stored reference's, under the budget of about a minute warm. Cites: Spec §17. Full text: the plan's task 7.6.
+- [x] **Done 2026-12-06** (`smoke_one_short_prompt_16_greedy_tokens_equal_the_stored_same_weights_reference`, 1.2 s warm; plan §5). The fast tier's real-model smoke: one short prompt, 16 greedy tokens, equal to the stored reference's, under the budget of about a minute warm. Cites: Spec §17. Full text: the plan's task 7.6.
 
 ## 7.7
 
-- [ ] Gate: fast tier. Cites: Spec §17. Full text: the plan's task 7.7.
+- [x] **Done 2026-12-06** (gate 182 s, exit 0). Gate: fast tier. Cites: Spec §17. Full text: the plan's task 7.7.
 
 Exit check: Prompt A's logits and greedy continuation agree with the reference within the measures; the divergence tool names a fault in a test; the smoke is in the fast tier and passes; fast tier passes.
 
-Status: 7.1, 7.2, 7.3, a reference-free sanity run and 7.4 (prompt A) are done (plan §5); 7.5 and 7.6 are pending the full references, on the owner's go; Phase 10 waits for them.
+Status: all of Phase 7 is done (7.1 to 7.7; plan §5); Phase 10 may start.
 
 Notes: slow or real-model runs in this phase: this phase's own real-model gate: 2 to 5 minutes per check. Nothing is pushed, tagged or merged.

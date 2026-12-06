@@ -227,3 +227,43 @@ fn real_prompt_a_logits_and_greedy_continuation_agree_with_the_stored_reference(
         println!("layer {index}, positions with the largest error (position, error, that position's largest value): {:?}", &per_position[..4]);
     }
 }
+
+/// The fast tier's real-model smoke (plan task 7.6, Spec §17): one short prompt of the real set, 16 greedy tokens from
+/// the engine, equal to the first 16 of the stored same-weights reference's continuation. It reads only the prompt's
+/// tokens and the continuation from `reference.json` (not the 4 GB of tensors), so it costs the model's load, a
+/// prompt pass and 15 steps: under a minute when the file is warm. The slow comparison (logits, every prompt) is the
+/// ignored test above and the quality harness.
+#[test]
+fn smoke_one_short_prompt_16_greedy_tokens_equal_the_stored_same_weights_reference() {
+    let _hw = hardware();
+    let Some(gpu) = gpu() else { return };
+    let path = references().join("same-weights/reference.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}; the real references are made by oracle/reference_session.py (plan task 3.8)", path.display()));
+    let meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entry = meta["prompts"].as_array().unwrap().iter().find(|p| p["id"] == "english-short").expect("english-short is in the reference");
+    let ids = |v: &serde_json::Value| -> Vec<u32> { v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect() };
+    let (prompt, stored) = (ids(&entry["prompt"]), ids(&entry["continuation"]));
+    assert!(stored.len() >= 16 && prompt.len() < 64, "a short prompt with a continuation of at least 16 tokens");
+    let stored = &stored[..16];
+
+    let started = Instant::now();
+    let kernels = Kernels::new(&gpu).unwrap();
+    let weights = Weights::load(&dir(), &gpu).unwrap();
+    let mut decoder = Decoder::new(&gpu, &kernels, &weights, DecoderOptions { context: prompt.len() + 16, margin: 511, budget: None }).unwrap();
+    let mut logits = decoder.prefill(&prompt, 512, Logits::Last).unwrap().pop().unwrap();
+    let mut engine = Vec::new();
+    for t in 0..16 {
+        let token = emberly_oxygen::greedy(&logits);
+        engine.push(token);
+        if t < 15 {
+            logits = decoder.step(token).unwrap();
+        }
+    }
+    println!("smoke: {} prompt tokens, 16 greedy tokens in {:.1} s; engine {engine:?}", prompt.len(), started.elapsed().as_secs_f64());
+    assert_eq!(engine, stored, "the engine's 16 greedy tokens equal the stored reference's");
+
+    // the control: the same comparison does see one different token
+    let mut wrong = stored.to_vec();
+    wrong[9] ^= 1;
+    assert_ne!(engine, wrong, "a continuation with one token changed is told apart");
+}
