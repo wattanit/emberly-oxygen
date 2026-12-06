@@ -10,15 +10,15 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 13.1
 
-- [ ] Fast tier on the final tree and a clean `git status`. Cites: Spec §17. Full text: the plan's task 13.1.
+- [x] Fast tier on the final tree and a clean `git status`. Cites: Spec §17. Full text: the plan's task 13.1.
 
 ## 13.2
 
-- [ ] The slow real-model sweep, once, detached and polled in this turn at growing intervals: the whole prompt set against both references (S-17 to S-19), the stored conversations (S-11), two runs of the same prompts for bit-identical logits (S-6) and a seeded chat twice (FR-28). Cites: S-6, S-11, S-17 to S-19, FR-28, Spec §17. Full text: the plan's task 13.2.
+- [x] The slow real-model sweep, once, detached and polled in this turn at growing intervals: the whole prompt set against both references (S-17 to S-19), the stored conversations (S-11), two runs of the same prompts for bit-identical logits (S-6) and a seeded chat twice (FR-28). Cites: S-6, S-11, S-17 to S-19, FR-28, Spec §17. Full text: the plan's task 13.2.
 
 ## 13.3
 
-- [ ] A failure is investigated with the divergence report (FR-6); a test is not weakened. Cites: HC-4, Req §11, S-5. Full text: the plan's task 13.3.
+- [x] A failure is investigated with the divergence report (FR-6); a test is not weakened. Cites: HC-4, Req §11, S-5. Full text: the plan's task 13.3.
 
 ## 13.4
 
