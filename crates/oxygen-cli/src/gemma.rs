@@ -205,6 +205,10 @@ struct ChatArgs {
     /// A system message that opens the conversation.
     #[arg(long, value_name = "TEXT")]
     system: Option<String>,
+    /// Let the model reason before it answers (FR-96): the reasoning goes to standard error, the reply to standard
+    /// output. Costs many more tokens per reply, so it is off by default.
+    #[arg(long)]
+    thinking: bool,
 }
 
 pub fn run(cli: Cli) -> Result<(), String> {
@@ -312,7 +316,7 @@ fn chat(a: ChatArgs) -> Result<(), String> {
     let sampling = GenerationDefaults::load(&a.common.model_dir).map_err(|e| e.to_string())?.chat_sampling(&controls(&a.common));
     sampling.validate().map_err(|e| e.to_string())?;
     let context = engine.info().context;
-    let options = SessionOptions { context, max_new_tokens: a.max_new_tokens, sampling, thinking: false };
+    let options = SessionOptions { context, max_new_tokens: a.max_new_tokens, sampling, thinking: a.thinking };
     let mut session = Session::new(a.system.as_deref(), options).map_err(|e| e.to_string())?;
     if a.common.seed.is_none() {
         if let Some(seed) = session.seed() {
@@ -320,6 +324,7 @@ fn chat(a: ChatArgs) -> Result<(), String> {
         }
     }
     let mut out = io::stdout().lock();
+    let mut err = io::stderr().lock();
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|e| format!("reading standard input: {e}"))?;
         if line == "/exit" {
@@ -328,8 +333,10 @@ fn chat(a: ChatArgs) -> Result<(), String> {
         if line.is_empty() {
             continue;
         }
-        match session.turn(&engine, &tokenizer, &stops, &line, &mut |piece| {
+        match session.turn_with_reasoning(&engine, &tokenizer, &stops, &line, &mut |piece| {
             write_flush(&mut out, piece);
+        }, &mut |piece| {
+            write_flush(&mut err, piece);
         }) {
             Ok(result) => {
                 write_flush(&mut out, "\n");
