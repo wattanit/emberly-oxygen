@@ -1,15 +1,14 @@
 #!/bin/sh
-# The slow tier (owner's directive of 2026-12-04): the real-pair sweeps marked
-# #[ignore = "slow: real pair"] (S-14 over 12 prompts x k 1/4/8 x f32/int8 x thread counts, the 1.7B
-# subset, the NoRollback control on the real pair; about 28 minutes; and, from 0.7.1, the chat sweep S-16
-# over the 360M's stored conversations; about 3 minutes), plus the two measurement tests
-# that were already ignored, then the two whole-model sweeps of earlier phases that the fast tier leaves
-# out (tests/int8_deviation.rs and tests/qwen_threads.rs). Never part of a phase gate.
+# The slow tier (Spec §17): the real-model comparisons marked #[ignore], never part of a phase gate. Today that is the
+# harness on the whole prompt set against both stored references (tests/quality_real.rs, which prints the report;
+# about 40 minutes for the 32.7k prompt) and prompt A against its stored reference (tests/real_model.rs, seconds).
+# They need models/gemma-4-26b-a4b-it and the references in $OXYGEN_REFERENCES (default ~/emberly-oxygen-references,
+# made by oracle/reference_session.py). `scripts/quality.sh real` prints the same report without the test harness.
 #
 # usage: scripts/slow-tests.sh [log-file]     (default /tmp/oxygen-slow-tests.log)
-# It starts the run detached and returns at once; follow the log with `tail -f <log-file>` and read
-# the last `test result:` lines for the summary.
+# It starts the run detached and returns at once; follow the log with `tail -f <log-file>` and read the last
+# `test result:` lines for the summary.
 log=${1:-/tmp/oxygen-slow-tests.log}
 cd "$(dirname "$0")/.." || exit 1
-nohup perl -MPOSIX -e 'setsid; exec @ARGV' sh -c 'cargo test --release -- --ignored --test-threads=1; cargo test --release --test int8_deviation --test qwen_threads -- --test-threads=1' > "$log" 2>&1 &
+nohup perl -MPOSIX -e 'setsid; exec @ARGV' sh -c 'OXYGEN_REQUIRE_METAL=1 cargo test --release -p emberly-oxygen --test quality_real --test real_model -- --ignored --test-threads=1 --nocapture' > "$log" 2>&1 &
 echo "slow tier started (pid $!), log: $log"

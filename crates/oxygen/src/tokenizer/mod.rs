@@ -6,6 +6,7 @@ mod components;
 mod nfc;
 mod nfc_tables;
 mod pretokenize;
+pub mod spm;
 mod stream;
 mod unicode_classes;
 

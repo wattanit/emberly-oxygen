@@ -1,0 +1,336 @@
+//! The engine thread (Spec §2, §14; A-2, FR-98): one thread owns the GPU, the weights, the key/value cache and the
+//! queue of requests. Requests and tokens pass over channels; the thread blocks while it has nothing to do, so an
+//! idle engine uses no CPU. Each request is computed from an empty cache: reuse across turns is M2 (FR-93).
+//!
+//! A request ends at a stop ID (not delivered), at its token limit, when the consumer cancels or goes away (checked
+//! at every token), or on an error, which is reported and leaves the engine ready for the next request.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::gpu::kernels::Kernels;
+use crate::gpu::Gpu;
+use crate::meter::{memory_footprint, thermal_state, Energy, Meter};
+use crate::model::{Decoder, DecoderOptions, Logits, Weights};
+use crate::stats::RunStats;
+use crate::{Generator, Sampling};
+
+/// The files a model directory must hold, named in the error when one is missing (FR-12, Spec §8.1).
+pub const EXPECTED_FILES: &str = "a .gguf weights file, config.json, tokenizer.json, tokenizer_config.json and generation_config.json";
+
+/// The most positions the default context holds, so that the cache of a long-context model stays modest (FR-92).
+pub const DEFAULT_CONTEXT_CAP: usize = 8192;
+
+#[derive(Debug, Clone, Copy)]
+pub struct EngineOptions {
+    /// Positions the cache holds: the prompt plus the new tokens of one request (FR-92). 0 asks for the default: the
+    /// model's own context length, at most [`DEFAULT_CONTEXT_CAP`].
+    pub context: usize,
+    /// Extra slots of the sliding layers' ring beyond the window (Spec §3.2).
+    pub margin: usize,
+    /// Refuse a context whose cache needs more bytes than this, naming both figures (FR-91).
+    pub kv_budget: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineInfo {
+    pub context: usize,
+    pub vocab: usize,
+    /// Time to load the weights and set up the cache.
+    pub load_time: Duration,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("model directory {dir}: {reason} (expected {EXPECTED_FILES})")]
+    Files { dir: String, reason: String },
+    #[error("invalid context {value}: {reason}")]
+    Context { value: usize, reason: String },
+    #[error("{0}")]
+    Load(String),
+    #[error("{0}")]
+    Request(String),
+    #[error("the engine thread has stopped")]
+    Stopped,
+}
+
+pub struct Request {
+    pub prompt: Vec<u32>,
+    pub max_new_tokens: usize,
+    pub sampling: Sampling,
+    /// The draws' generator; needed when `sampling.temperature` is above 0 (FR-28), handed back in the [`Finish`].
+    pub generator: Option<Generator>,
+    /// IDs that end the reply and are not part of it.
+    pub stops: Vec<u32>,
+    /// Set to stop at the next token boundary.
+    pub cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Stop,
+    Length,
+    Cancelled,
+}
+
+#[derive(Debug)]
+pub struct Finish {
+    pub reason: StopReason,
+    pub prompt_tokens: usize,
+    pub generated_tokens: usize,
+    pub time_to_first_token: Duration,
+    pub decode_time: Duration,
+    pub generator: Option<Generator>,
+    pub energy: Result<Energy, String>,
+    pub thermal_start: crate::meter::ThermalState,
+    pub thermal_end: crate::meter::ThermalState,
+    pub memory_bytes: Option<u64>,
+}
+
+impl Finish {
+    pub fn run_stats(&self) -> RunStats {
+        RunStats {
+            prompt_tokens: self.prompt_tokens,
+            generated_tokens: self.generated_tokens,
+            time_to_first_token: self.time_to_first_token,
+            decode_time: self.decode_time,
+            energy: self.energy.clone(),
+            thermal_start: self.thermal_start,
+            thermal_end: self.thermal_end,
+            memory_bytes: self.memory_bytes,
+        }
+    }
+}
+
+pub enum Event {
+    Token(u32),
+    Finished(Finish),
+    Failed(String),
+}
+
+enum Message {
+    Generate(Request, Sender<Event>),
+    Shutdown,
+}
+
+pub struct Engine {
+    tx: Sender<Message>,
+    thread: Option<JoinHandle<()>>,
+    info: EngineInfo,
+    computed: Arc<AtomicUsize>,
+}
+
+impl Engine {
+    /// Loads the model on the engine thread and returns when it is ready, or with the reason it could not be.
+    pub fn start(dir: &Path, options: EngineOptions) -> Result<Engine, EngineError> {
+        check_files(dir)?;
+        let (tx, rx) = channel();
+        let (ready_tx, ready_rx) = channel();
+        let computed = Arc::new(AtomicUsize::new(0));
+        let (dir, count) = (dir.to_path_buf(), computed.clone());
+        let thread = std::thread::Builder::new()
+            .name("oxygen-engine".into())
+            .spawn(move || serve(dir, options, rx, ready_tx, count))
+            .map_err(|e| EngineError::Load(e.to_string()))?;
+        let info = ready_rx.recv().map_err(|_| EngineError::Stopped)??;
+        Ok(Engine { tx, thread: Some(thread), info, computed })
+    }
+
+    pub fn info(&self) -> &EngineInfo {
+        &self.info
+    }
+
+    /// Requests that began computing (a refused request does not count).
+    pub fn computed_requests(&self) -> usize {
+        self.computed.load(Ordering::SeqCst)
+    }
+
+    /// Queues a request; the events arrive on the receiver, ending with `Finished` or `Failed`. Dropping the receiver
+    /// cancels the request at its next token.
+    pub fn submit(&self, request: Request) -> Result<Receiver<Event>, EngineError> {
+        let (tx, rx) = channel();
+        self.tx.send(Message::Generate(request, tx)).map_err(|_| EngineError::Stopped)?;
+        Ok(rx)
+    }
+
+    /// Runs a request and calls `on_token` for each token as it arrives; returning false cancels the request.
+    pub fn run(&self, request: Request, on_token: &mut dyn FnMut(u32) -> bool) -> Result<Finish, EngineError> {
+        let cancel = request.cancel.clone();
+        let rx = self.submit(request)?;
+        let mut cancelled = false;
+        loop {
+            match rx.recv().map_err(|_| EngineError::Stopped)? {
+                Event::Token(t) => {
+                    // after a cancel the engine may already have sent one more token: it is not delivered
+                    if !cancelled && !on_token(t) {
+                        cancelled = true;
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                }
+                Event::Finished(f) => return Ok(f),
+                Event::Failed(m) => return Err(EngineError::Request(m)),
+            }
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Message::Shutdown);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn check_files(dir: &Path) -> Result<(), EngineError> {
+    let missing = |reason: String| EngineError::Files { dir: dir.display().to_string(), reason };
+    if !dir.is_dir() {
+        return Err(missing("is not a directory".into()));
+    }
+    for name in ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json"] {
+        if !dir.join(name).is_file() {
+            return Err(missing(format!("{name} is missing")));
+        }
+    }
+    let has_gguf = std::fs::read_dir(dir).map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "gguf"))).unwrap_or(false);
+    if !has_gguf {
+        return Err(missing("no .gguf weights file".into()));
+    }
+    Ok(())
+}
+
+fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sender<Result<EngineInfo, EngineError>>, computed: Arc<AtomicUsize>) {
+    let started = Instant::now();
+    let load = || -> Result<(Gpu, Kernels, Weights), EngineError> {
+        let gpu = Gpu::new().map_err(|e| EngineError::Load(e.to_string()))?;
+        let kernels = Kernels::new(&gpu).map_err(|e| EngineError::Load(e.to_string()))?;
+        let weights = Weights::load(&dir, &gpu).map_err(|e| EngineError::Load(e.to_string()))?;
+        Ok((gpu, kernels, weights))
+    };
+    let (gpu, kernels, weights) = match load() {
+        Ok(x) => x,
+        Err(e) => return drop(ready.send(Err(e))),
+    };
+    let model_context = weights.config.context_length as usize;
+    let options = EngineOptions { context: if options.context == 0 { model_context.min(DEFAULT_CONTEXT_CAP) } else { options.context }, ..options };
+    if options.context > model_context {
+        let reason = format!("must be from 1 to the model's {model_context}");
+        return drop(ready.send(Err(EngineError::Context { value: options.context, reason })));
+    }
+    let margin = options.margin.max(1);
+    let mut decoder = match Decoder::new(&gpu, &kernels, &weights, DecoderOptions { context: options.context, margin, budget: options.kv_budget }) {
+        Ok(d) => d,
+        Err(e) => return drop(ready.send(Err(EngineError::Load(e.to_string())))),
+    };
+    let info = EngineInfo { context: options.context, vocab: weights.config.vocab as usize, load_time: started.elapsed() };
+    tracing::info!(target: "oxygen::engine", load_ms = info.load_time.as_millis() as u64, context = info.context, vocab = info.vocab, "model loaded");
+    let _ = ready.send(Ok(info));
+    let mut meter = Meter::system();
+    let chunk = 512.min(margin + 1);
+    // blocks here while idle: no polling
+    while let Ok(message) = rx.recv() {
+        match message {
+            Message::Shutdown => break,
+            Message::Generate(request, events) => {
+                let outcome = generate(&mut decoder, &mut meter, chunk, options.context, request, &events, &computed);
+                match outcome {
+                    Ok(finish) => {
+                        tracing::info!(target: "oxygen::engine", prompt = finish.prompt_tokens, generated = finish.generated_tokens, first_token_ms = finish.time_to_first_token.as_millis() as u64, "request finished");
+                        let _ = events.send(Event::Finished(finish));
+                    }
+                    Err(message) => {
+                        tracing::warn!(target: "oxygen::engine", "request failed: {message}");
+                        let _ = events.send(Event::Failed(message));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn generate(
+    decoder: &mut Decoder<'_>,
+    meter: &mut Meter,
+    chunk: usize,
+    context: usize,
+    mut request: Request,
+    events: &Sender<Event>,
+    computed: &AtomicUsize,
+) -> Result<Finish, String> {
+    // everything that can be refused is refused before anything is computed (FR-18)
+    if request.prompt.is_empty() {
+        return Err("the prompt is empty".into());
+    }
+    if request.prompt.len() + request.max_new_tokens > context {
+        return Err(format!("a prompt of {} tokens plus {} new tokens does not fit the context of {context}", request.prompt.len(), request.max_new_tokens));
+    }
+    request.sampling.validate().map_err(|e| e.to_string())?;
+    let sampled = request.sampling.temperature > 0.0;
+    if sampled && request.generator.is_none() {
+        return Err("a sampled request needs a seed (a generator)".into());
+    }
+    if let Some(&bad) = request.prompt.iter().find(|&&t| t as usize >= decoder_vocab(decoder)) {
+        return Err(format!("token {bad} is outside the vocabulary of {}", decoder_vocab(decoder)));
+    }
+    computed.fetch_add(1, Ordering::SeqCst);
+    let started = Instant::now();
+    let thermal_start = thermal_state();
+    meter.start();
+    decoder.reset();
+    let step_failed = |e: crate::model::StepError| e.to_string();
+    let mut logits = decoder.prefill(&request.prompt, chunk, Logits::Last).map_err(step_failed)?.pop().ok_or("the prompt pass returned no logits")?;
+    let mut generator = request.generator.take();
+    let mut history = request.prompt.clone();
+    let (mut generated, mut first_at) = (0usize, None);
+    let mut reason = StopReason::Length;
+    while generated < request.max_new_tokens {
+        let token = match generator.as_mut() {
+            Some(g) => g.choose(&logits, &history, &request.sampling).map_err(|e| e.to_string())?,
+            None => crate::greedy(&logits),
+        };
+        first_at.get_or_insert_with(Instant::now);
+        if request.stops.contains(&token) {
+            reason = StopReason::Stop;
+            break;
+        }
+        tracing::debug!(target: "oxygen::engine", step = generated, token, "token chosen");
+        if events.send(Event::Token(token)).is_err() {
+            reason = StopReason::Cancelled; // the consumer went away
+            generated += 1;
+            break;
+        }
+        generated += 1;
+        history.push(token);
+        if request.cancel.load(Ordering::SeqCst) {
+            reason = StopReason::Cancelled;
+            break;
+        }
+        if generated < request.max_new_tokens {
+            logits = decoder.step(token).map_err(step_failed)?;
+        }
+    }
+    let end = Instant::now();
+    let energy = meter.stop().map_err(|e| e.to_string());
+    let first = first_at.unwrap_or(end);
+    Ok(Finish {
+        reason,
+        prompt_tokens: request.prompt.len(),
+        generated_tokens: generated,
+        time_to_first_token: first.duration_since(started),
+        decode_time: end.duration_since(first),
+        generator,
+        energy,
+        thermal_start,
+        thermal_end: thermal_state(),
+        memory_bytes: memory_footprint(),
+    })
+}
+
+fn decoder_vocab(decoder: &Decoder<'_>) -> usize {
+    decoder.vocab()
+}

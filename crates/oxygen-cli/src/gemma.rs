@@ -1,0 +1,440 @@
+//! The `generate` and `chat` commands on a Gemma 4 model directory (Spec §8.1, §9; FR-17 to FR-24, FR-28, FR-30,
+//! FR-36, FR-38). Standard output carries the text and nothing else; logs, statistics and the seed go to standard
+//! error, so that no option changes what the model says (S-8).
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand};
+use emberly_oxygen::chat::{ChatControls, GenerationDefaults, Session, SessionOptions, Stops};
+use emberly_oxygen::engine::{Engine, EngineError, EngineOptions, Request};
+use emberly_oxygen::{Generator, Sampling, SpmTokenizer};
+
+use crate::cli::{clock_seed, init_logging, read_stdin};
+
+/// The sliding layers' ring margin, which is also the longest chunk of the prompt pass minus one (Spec §3.2).
+const MARGIN: usize = 511;
+
+#[derive(Parser)]
+#[command(name = "emberly-oxygen", version)]
+pub struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Generate a continuation of a prompt and stream it to standard output: greedy by default, sampled with
+    /// --temperature above 0.
+    Generate(GenerateArgs),
+    /// Chat in the terminal: one message per line, each reply streamed to standard output. Ends at end of input or a
+    /// line that is exactly /exit.
+    Chat(ChatArgs),
+    /// Judge the engine against the stored references and print the quality report (offline, no verdict: the
+    /// thresholds are the owner's).
+    Quality(QualityArgs),
+    /// Hold a stored quality report against the alpha.1 marks (Requirements §11) without running anything: prints the
+    /// scorecard and exits 1 when a mark is not met.
+    Score(ScoreArgs),
+    /// Set the output of `powermetrics` beside the engine's own power figures for the same runs, as written by
+    /// `sudo scripts/powermetrics-check.sh` (offline; needs no rights).
+    PowerCheck(PowerCheckArgs),
+    /// Run the benchmark workloads on our engine and on the llama.cpp and MLX baselines and print the rows; nothing is
+    /// recorded unless --record is given. Needs a release build and the repository as the working directory.
+    Bench(BenchArgs),
+}
+
+#[derive(Args)]
+struct BenchArgs {
+    /// Model directory: the pinned GGUF with its tokenizer files. Ours loads it, llama.cpp is given the same GGUF, and
+    /// the tokenizer sizes the workloads.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// The MLX 4-bit conversion's directory; needed for the mlx engine.
+    #[arg(long, value_name = "DIR")]
+    mlx_dir: Option<PathBuf>,
+    /// The engines to run, one after the other: oxygen, llama.cpp, mlx. Default: all three.
+    #[arg(long = "engine", value_name = "NAME", value_parser = ["oxygen", "llama.cpp", "mlx"])]
+    engines: Vec<String>,
+    /// short-chat, long-prompt or all.
+    #[arg(long, value_name = "NAME", default_value = "all", value_parser = ["short-chat", "long-prompt", "all"])]
+    workload: String,
+    /// Recorded passes through a workload; the median is over these (S-7).
+    #[arg(long, value_name = "N", default_value_t = 3)]
+    runs: usize,
+    /// Passes thrown away before the recorded ones.
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    warmup: usize,
+    /// Seconds the machine is watched idle before each workload's recorded runs.
+    #[arg(long, value_name = "S", default_value_t = 5)]
+    idle_seconds: u64,
+    /// Positions every engine's cache holds.
+    #[arg(long, value_name = "N", default_value_t = 8192)]
+    context: usize,
+    /// The long prompt's length in tokens. Default: the context less the reply and a margin.
+    #[arg(long, value_name = "N")]
+    long_tokens: Option<usize>,
+    /// Print the rows and append nothing (the default).
+    #[arg(long, conflicts_with = "record")]
+    dry_run: bool,
+    /// Append the rows to results/benchmarks.jsonl.
+    #[arg(long)]
+    record: bool,
+    /// Where the servers' logs go.
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct PowerCheckArgs {
+    /// The output of `powermetrics --samplers cpu_power,gpu_power -i 1000`.
+    #[arg(long, value_name = "FILE")]
+    powermetrics: PathBuf,
+    /// The engine's file: a `window:` line (start and end, seconds since the epoch) and the `stats:` lines of each run.
+    #[arg(long, value_name = "FILE")]
+    engine_stats: PathBuf,
+}
+
+#[derive(Args)]
+struct ScoreArgs {
+    /// A report printed by `quality`.
+    report: PathBuf,
+    /// The notes `scripts/sweep.sh` left (S-6 per prompt, FR-28); without them those two are listed as not run.
+    #[arg(long, value_name = "FILE")]
+    sweep_notes: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct QualityArgs {
+    /// Hold the figures against these marks and end the report with the scorecard; exits 1 when one is not met.
+    /// alpha1 is the owner's table of 2026-12-07, made for the real model.
+    #[arg(long, value_name = "NAME", value_parser = ["alpha1"])]
+    marks: Option<String>,
+    /// Model directory the engine loads.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// The same-weights reference: a directory with reference.json and reference.safetensors.
+    #[arg(long, value_name = "DIR")]
+    reference: PathBuf,
+    /// The unquantized reference, for S-19; without it that section says it was not run.
+    #[arg(long, value_name = "DIR")]
+    unquantized: Option<PathBuf>,
+    /// The manifest recorded when the references were finished; the files are compared with it.
+    #[arg(long, value_name = "FILE")]
+    manifest: Option<PathBuf>,
+    /// Write the manifest of the same-weights reference's files to FILE (a size and hash per file) and go on.
+    #[arg(long, value_name = "FILE")]
+    record_manifest: Option<PathBuf>,
+    /// The stored conversations (S-11), as made by oracle/chat_template_reference.py.
+    #[arg(long, value_name = "FILE")]
+    conversations: Option<PathBuf>,
+    /// The directory of the tokenizer those conversations were made with; without it only their text is judged.
+    #[arg(long, value_name = "DIR", requires = "conversations")]
+    conversation_tokenizer: Option<PathBuf>,
+    /// Also report the first stored position whose largest logit error is more than this (FR-6); the harness sets no bound.
+    #[arg(long, value_name = "E", requires = "layer_bound")]
+    position_bound: Option<f64>,
+    /// Also report the first layer whose error, relative to its largest value, is more than this.
+    #[arg(long, value_name = "E", requires = "position_bound")]
+    layer_bound: Option<f64>,
+    /// Positions the cache holds. Default: the longest stored prompt followed by its continuation.
+    #[arg(long, value_name = "N")]
+    context: Option<usize>,
+    /// The sliding layers' ring margin; the prompt pass takes chunks of one more positions.
+    #[arg(long, value_name = "N", default_value_t = MARGIN)]
+    margin: usize,
+}
+
+#[derive(Args)]
+struct Common {
+    /// Model directory: a .gguf weights file with config.json, tokenizer.json, tokenizer_config.json and
+    /// generation_config.json.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// Temperature; 0 is greedy. Above 0 the run is sampled, and a seed it took from the clock is printed. Default:
+    /// greedy for `generate`, the model's published value for `chat`.
+    #[arg(long, value_name = "T", allow_negative_numbers = true)]
+    temperature: Option<f32>,
+    /// Sample only among the K highest-scoring tokens; 0 is off. Default: off for `generate`, published for `chat`.
+    #[arg(long, value_name = "K")]
+    top_k: Option<usize>,
+    /// Sample only among the smallest set of tokens whose probabilities add up to at least P; 0 < P <= 1. Default: 1
+    /// for `generate`, published for `chat`.
+    #[arg(long, value_name = "P", allow_negative_numbers = true)]
+    top_p: Option<f32>,
+    /// Penalise the tokens already in the context; R > 0, 1 is off (the default).
+    #[arg(long, value_name = "R", allow_negative_numbers = true)]
+    repetition_penalty: Option<f32>,
+    /// Seed of the random number generator; the same seed and settings replay the text.
+    #[arg(long, value_name = "N")]
+    seed: Option<u64>,
+    /// Positions the cache holds: the prompt plus the new tokens. Default: the model's, at most 8192.
+    #[arg(long, value_name = "N")]
+    context: Option<usize>,
+    /// Print run statistics to standard error after each reply.
+    #[arg(long)]
+    stats: bool,
+    /// Log more, to standard error: -v run summary, -vv each step, -vvv each layer.
+    #[arg(short, long, action = ArgAction::Count)]
+    verbose: u8,
+    /// Write the log to this file instead of standard error.
+    #[arg(long, value_name = "PATH")]
+    log_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct GenerateArgs {
+    #[command(flatten)]
+    common: Common,
+    /// The most tokens to generate; generation also stops at an end-of-turn token, which is not printed.
+    #[arg(long, value_name = "N")]
+    max_new_tokens: usize,
+    /// The prompt, tokenized after <bos>. When omitted, all of standard input is read as given.
+    prompt: Option<String>,
+}
+
+#[derive(Args)]
+struct ChatArgs {
+    #[command(flatten)]
+    common: Common,
+    /// The most tokens of one reply.
+    #[arg(long, value_name = "N", default_value_t = 512)]
+    max_new_tokens: usize,
+    /// A system message that opens the conversation.
+    #[arg(long, value_name = "TEXT")]
+    system: Option<String>,
+}
+
+pub fn run(cli: Cli) -> Result<(), String> {
+    match cli.command {
+        Command::Generate(a) => generate(a),
+        Command::Chat(a) => chat(a),
+        Command::Quality(a) => quality(a),
+        Command::Score(a) => score(a),
+        Command::PowerCheck(a) => power_check(a),
+        Command::Bench(a) => bench(a),
+    }
+}
+
+/// The user's controls, as the library's chat defaults take them.
+fn controls(c: &Common) -> ChatControls {
+    ChatControls { temperature: c.temperature, top_k: c.top_k, top_p: c.top_p, repetition_penalty: c.repetition_penalty, seed: c.seed }
+}
+
+/// `generate`'s settings: greedy unless the user asks otherwise (FR-16).
+fn sampling(c: &Common) -> Result<Sampling, String> {
+    let neutral = Sampling::default();
+    let s = Sampling {
+        temperature: c.temperature.unwrap_or(neutral.temperature),
+        top_k: c.top_k.unwrap_or(neutral.top_k),
+        top_p: c.top_p.unwrap_or(neutral.top_p),
+        repetition_penalty: c.repetition_penalty.unwrap_or(neutral.repetition_penalty),
+        seed: c.seed,
+    };
+    s.validate().map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
+fn context(c: &Common) -> Result<usize, String> {
+    match c.context {
+        Some(0) => Err("invalid --context 0: must be at least 1".into()),
+        Some(n) => Ok(n),
+        None => Ok(0),
+    }
+}
+
+fn start(c: &Common) -> Result<(Engine, SpmTokenizer, Stops), String> {
+    let context = context(c)?;
+    let engine = Engine::start(&c.model_dir, EngineOptions { context, margin: MARGIN, kv_budget: None }).map_err(|e| match e {
+        EngineError::Context { value, reason } => format!("invalid --context {value}: {reason}"),
+        other => other.to_string(),
+    })?;
+    let tokenizer = SpmTokenizer::load(&c.model_dir).map_err(|e| e.to_string())?;
+    let stops = Stops::load(&c.model_dir, &tokenizer).map_err(|e| e.to_string())?;
+    Ok((engine, tokenizer, stops))
+}
+
+fn generate(a: GenerateArgs) -> Result<(), String> {
+    init_logging(a.common.verbose, a.common.log_file.as_deref())?;
+    let sampling = sampling(&a.common)?;
+    let prompt = match a.prompt {
+        Some(p) => p,
+        None => read_stdin()?,
+    };
+    let (engine, tokenizer, stops) = start(&a.common)?;
+    let mut ids = vec![stops.bos];
+    ids.extend(tokenizer.encode(&prompt).map_err(|e| e.to_string())?);
+    let generator = (sampling.temperature > 0.0).then(|| {
+        let seed = sampling.seed.unwrap_or_else(|| {
+            let seed = clock_seed();
+            eprintln!("seed: {seed}");
+            seed
+        });
+        Generator::new(seed)
+    });
+    let request = Request { prompt: ids, max_new_tokens: a.max_new_tokens, sampling, generator, stops: stops.stop_ids(), cancel: Default::default() };
+    let mut stream = tokenizer.stream_decoder();
+    let mut out = io::stdout().lock();
+    let mut failure = None;
+    let finish = engine.run(request, &mut |token| match stream.push(token) {
+        Ok(piece) => write_flush(&mut out, &piece),
+        Err(e) => {
+            failure = Some(e.to_string());
+            false
+        }
+    });
+    let finish = finish.map_err(|e| e.to_string())?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    let tail = stream.finish();
+    if !tail.is_empty() {
+        write_flush(&mut out, &tail);
+    }
+    if a.common.stats {
+        eprint!("{}", finish.run_stats().report());
+    }
+    Ok(())
+}
+
+/// Writes text to standard output at once, so that a reply streams; false when the reader has gone.
+fn write_flush(out: &mut impl Write, text: &str) -> bool {
+    text.is_empty() || (out.write_all(text.as_bytes()).is_ok() && out.flush().is_ok())
+}
+
+fn chat(a: ChatArgs) -> Result<(), String> {
+    init_logging(a.common.verbose, a.common.log_file.as_deref())?;
+    sampling(&a.common)?; // a value out of range is an error before the model is touched
+    let (engine, tokenizer, stops) = start(&a.common)?;
+    // FR-37: each control the user gave, else the model's published default
+    let sampling = GenerationDefaults::load(&a.common.model_dir).map_err(|e| e.to_string())?.chat_sampling(&controls(&a.common));
+    sampling.validate().map_err(|e| e.to_string())?;
+    let context = engine.info().context;
+    let options = SessionOptions { context, max_new_tokens: a.max_new_tokens, sampling, thinking: false };
+    let mut session = Session::new(a.system.as_deref(), options).map_err(|e| e.to_string())?;
+    if a.common.seed.is_none() {
+        if let Some(seed) = session.seed() {
+            eprintln!("seed: {seed}");
+        }
+    }
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line.map_err(|e| format!("reading standard input: {e}"))?;
+        if line == "/exit" {
+            break;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        match session.turn(&engine, &tokenizer, &stops, &line, &mut |piece| {
+            write_flush(&mut out, piece);
+        }) {
+            Ok(result) => {
+                write_flush(&mut out, "\n");
+                if a.common.stats {
+                    eprint!("{}", result.stats.report());
+                }
+            }
+            Err(e) => eprintln!("error: {e}"),
+        }
+    }
+    Ok(())
+}
+
+fn quality(a: QualityArgs) -> Result<(), String> {
+    use emberly_oxygen::quality::{evaluate, Hooks, Inputs, Manifest, Options, ReferenceSet};
+    let same = ReferenceSet::open(&a.reference).map_err(|e| e.to_string())?;
+    let unquantized = a.unquantized.as_deref().map(ReferenceSet::open).transpose().map_err(|e| e.to_string())?;
+    let manifest = a.manifest.as_deref().map(Manifest::read).transpose().map_err(|e| e.to_string())?;
+    if let Some(path) = &a.record_manifest {
+        same.verify(None).map_err(|e| e.to_string())?.manifest().write(path).map_err(|e| e.to_string())?;
+    }
+    let longest = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap_or(1);
+    let options = Options { context: a.context.unwrap_or(longest), margin: a.margin, bounds: a.position_bound.zip(a.layer_bound).map(|(position, layer)| emberly_oxygen::quality::DivergenceBounds { position, layer }) };
+    let inputs = Inputs { model_dir: &a.model_dir, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: a.conversations.as_deref().map(|f| (f, a.conversation_tokenizer.as_deref())) };
+    let mut report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
+    if a.marks.is_some() {
+        report.apply_marks(&emberly_oxygen::quality::Marks::alpha1());
+    }
+    print!("{}", report.render());
+    match &report.scorecard {
+        Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),
+        _ => Ok(()),
+    }
+}
+
+fn power_check(a: PowerCheckArgs) -> Result<(), String> {
+    use emberly_oxygen::meter::powercheck::{compare, parse_engine_stats, parse_powermetrics, render};
+    let read = |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let samples = parse_powermetrics(&read(&a.powermetrics)?).map_err(|e| format!("{}: {e}", a.powermetrics.display()))?;
+    let runs = parse_engine_stats(&read(&a.engine_stats)?).map_err(|e| format!("{}: {e}", a.engine_stats.display()))?;
+    print!("{}", render(&compare(&samples, &runs)));
+    Ok(())
+}
+
+fn score(a: ScoreArgs) -> Result<(), String> {
+    use emberly_oxygen::quality::{Marks, Observed};
+    let read = |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let report = read(&a.report)?;
+    let notes = a.sweep_notes.as_ref().map(read).transpose()?;
+    let card = Observed::from_text(&report, notes.as_deref()).map_err(|e| format!("{}: {e}", a.report.display()))?.score(&Marks::alpha1());
+    print!("{}", card.render());
+    if card.passed() { Ok(()) } else { Err("the alpha.1 marks are not met (see the scorecard above)".into()) }
+}
+
+fn bench(a: BenchArgs) -> Result<(), String> {
+    use emberly_oxygen::bench::{drivers, row, run, workload};
+    row::refuse_debug_build(cfg!(debug_assertions))?;
+    if a.runs == 0 {
+        return Err("invalid --runs 0: at least one recorded run".into());
+    }
+    let engines: Vec<String> = if a.engines.is_empty() { vec!["oxygen".into(), "llama.cpp".into(), "mlx".into()] } else { a.engines.clone() };
+    if engines.iter().any(|e| e == "mlx") && a.mlx_dir.is_none() {
+        return Err("the mlx engine needs --mlx-dir".into());
+    }
+    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    let log_dir = a.log_dir.clone().unwrap_or_else(std::env::temp_dir);
+    // the workloads, sized once with our tokenizer and template and sent unchanged to every engine
+    let tokenizer = SpmTokenizer::load(&a.model_dir).map_err(|e| e.to_string())?;
+    let count = |m: &[emberly_oxygen::bench::openai::Msg]| drivers::count_tokens(&tokenizer, m).unwrap_or(0);
+    let mut workloads = vec![];
+    if a.workload != "long-prompt" {
+        workloads.push(workload::build("short-chat", &workload::SHORT_TARGETS, workload::SHORT_MAX_NEW, &count)?);
+    }
+    if a.workload != "short-chat" {
+        let target = a.long_tokens.unwrap_or_else(|| a.context.saturating_sub(workload::LONG_MAX_NEW + 128));
+        if target + workload::LONG_MAX_NEW > a.context {
+            return Err(format!("the long prompt of {target} tokens plus {} new tokens does not fit the context of {}", workload::LONG_MAX_NEW, a.context));
+        }
+        workloads.push(workload::build("long-prompt", &[target], workload::LONG_MAX_NEW, &count)?);
+    }
+    let plan = run::Plan { warmup: a.warmup, runs: a.runs, idle: std::time::Duration::from_secs(a.idle_seconds) };
+    let conditions = row::conditions(&root, a.warmup, a.runs);
+    let mut meter = emberly_oxygen::meter::Meter::system();
+    let mut rows = vec![];
+    for name in &engines {
+        eprintln!("bench: starting {name}");
+        let log = log_dir.join(format!("oxygen-bench-{}.log", name.replace('.', "_")));
+        // one engine at a time: the previous one is gone (its memory returned, its process stopped) before the next starts
+        let mut driver: Box<dyn drivers::Driver> = match name.as_str() {
+            "oxygen" => Box::new(drivers::Ours::start(&a.model_dir, a.context, MARGIN)?),
+            "llama.cpp" => {
+                let gguf = std::fs::read_dir(&a.model_dir)
+                    .map_err(|e| format!("{}: {e}", a.model_dir.display()))?
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|x| x == "gguf"))
+                    .ok_or_else(|| format!("{}: no .gguf file", a.model_dir.display()))?;
+                Box::new(drivers::llama_cpp(&gguf, a.context, &log)?)
+            }
+            _ => Box::new(drivers::mlx(a.mlx_dir.as_deref().ok_or("the mlx engine needs --mlx-dir")?, &log)?),
+        };
+        for w in &workloads {
+            eprintln!("bench: {name}: {} ({} warm-up, {} recorded)", w.id, plan.warmup, plan.runs);
+            rows.extend(run::run_workload(driver.as_mut(), &mut meter, w, plan, &conditions)?);
+        }
+    }
+    let path = root.join("results/benchmarks.jsonl");
+    print!("{}", run::write_rows(&rows, &path, !a.record)?);
+    Ok(())
+}

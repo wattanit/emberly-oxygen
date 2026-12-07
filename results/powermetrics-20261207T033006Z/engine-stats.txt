@@ -1,0 +1,18 @@
+window: 1796614232 1796614259
+stats: 17 prompt tokens, 400 generated tokens
+stats: time to first token 0.442 s, generation 15.5 tokens/s
+stats: package power 9.39 W, energy 0.615 J per generated token; GPU power 6.48 W, GPU energy 0.425 J per generated token; system power 18.61 W
+stats: thermal state nominal at start, nominal at end; memory 0.71 GiB
+stats: binding limit: none
+window: 1796614259 1796614285
+stats: 17 prompt tokens, 400 generated tokens
+stats: time to first token 0.462 s, generation 15.4 tokens/s
+stats: package power 9.33 W, energy 0.615 J per generated token; GPU power 6.74 W, GPU energy 0.444 J per generated token; system power 27.27 W
+stats: thermal state nominal at start, nominal at end; memory 0.72 GiB
+stats: binding limit: none
+window: 1796614285 1796614312
+stats: 17 prompt tokens, 400 generated tokens
+stats: time to first token 0.453 s, generation 15.5 tokens/s
+stats: package power 10.67 W, energy 0.700 J per generated token; GPU power 7.02 W, GPU energy 0.461 J per generated token; system power 28.38 W
+stats: thermal state nominal at start, nominal at end; memory 0.72 GiB
+stats: binding limit: none

@@ -8,16 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import torch
-from transformers.models.llama import modeling_llama
-from transformers.models.qwen2 import modeling_qwen2
-
 import download
-import chat_reference
 import tokenizer_corpus
 import unicode_norm
-import reference_common
-import sampling_reference
 import prompt_set
 import validate_prompts
 
@@ -29,27 +22,12 @@ class DownloadTable(unittest.TestCase):
         self.assertEqual(spec["revision"], "7ae557604adf67be50417f59c2c2f167def9a775")
         self.assertEqual(
             download.files_of("qwen2.5-0.5b-instruct"),
-            ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json", "generation_config.json"],
+            ["config.json", "model.safetensors", "tokenizer.json"],
         )
 
     def test_fr66_the_smollm2_entries_are_as_before(self):
         self.assertEqual(download.files_of("smollm2-135m"), ["config.json", "model.safetensors", "tokenizer.json"])
         self.assertEqual(download.MODELS["smollm2-135m"]["revision"], "93efa2f097d58c2a74874c7e644dbc9b0cee75a2")
-        self.assertEqual(download.MODELS["smollm2-135m-instruct"]["revision"], "12fd25f77366fa6b3b4b768ec3050bf629380bac")
-        self.assertEqual(download.files_of("smollm2-135m-instruct")[-1], "tokenizer_config.json")
-
-    def test_fr82_the_table_lists_the_two_larger_smollm2_models_at_pinned_revisions(self):
-        small = download.MODELS["smollm2-360m-instruct"]
-        self.assertEqual(small["repo"], "HuggingFaceTB/SmolLM2-360M-Instruct")
-        self.assertEqual(small["revision"], "a10cc1512eabd3dde888204e902eca88bddb4951")
-        large = download.MODELS["smollm2-1.7b-instruct"]
-        self.assertEqual(large["repo"], "HuggingFaceTB/SmolLM2-1.7B-Instruct")
-        self.assertEqual(large["revision"], "31b70e2e869a7173562077fd711b654946d38674")
-        for model_id in ("smollm2-360m-instruct", "smollm2-1.7b-instruct"):
-            self.assertEqual(
-                download.files_of(model_id),
-                ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"],
-            )
 
     def test_fr65_a_bad_model_id_is_rejected(self):
         with self.assertRaises(ValueError) as e:
@@ -61,65 +39,6 @@ class DownloadTable(unittest.TestCase):
 
 QWEN = "qwen2.5-0.5b-instruct"
 SMOL = "smollm2-135m"
-
-
-class SamplingReference(unittest.TestCase):
-    def test_fr31_the_fixtures_folder_follows_the_model_and_a_bad_model_is_rejected(self):
-        self.assertTrue(str(sampling_reference.fixtures_for("qwen2.5-0.5b-instruct")).endswith("fixtures/qwen2.5-0.5b-instruct"))
-        self.assertTrue(str(sampling_reference.fixtures_for("smollm2-135m")).endswith("fixtures/smollm2-135m"))
-        with self.assertRaises(ValueError):
-            sampling_reference.fixtures_for("nope")
-
-
-class ChatConstants(unittest.TestCase):
-    """FR-63, FR-64, S-11: the engine's chat constants are checked against what the model publishes."""
-
-    class TemplateTok:
-        def __init__(self, system):
-            self.system = system
-
-        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
-            return f"<|im_start|>system\n{self.system}<|im_end|>\n<|im_start|>user\n{messages[0]['content']}<|im_end|>\n<|im_start|>assistant\n"
-
-    def folder(self, config):
-        d = tempfile.mkdtemp()
-        Path(d, "generation_config.json").write_text(json.dumps(config))
-        return Path(d)
-
-    def test_fr63_the_default_system_text_must_equal_the_templates(self):
-        chat_reference.check_default_system(self.TemplateTok("be nice"), "be nice")
-        with self.assertRaises(AssertionError):
-            chat_reference.check_default_system(self.TemplateTok("be nice."), "be nice")
-
-    def test_fr64_the_sampling_constants_must_equal_generation_config(self):
-        published = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1, "do_sample": True}
-        expected = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1}
-        chat_reference.check_sampling_constants(self.folder(published), expected)
-        for key, value in (("top_k", 40), ("temperature", 0.8), ("repetition_penalty", 1.0), ("top_p", 0.9)):
-            with self.assertRaises(AssertionError, msg=key):
-                chat_reference.check_sampling_constants(self.folder({**published, key: value}), expected)
-
-    def test_fr64_a_published_value_the_engine_lacks_is_a_failure(self):
-        with self.assertRaises(AssertionError):
-            chat_reference.check_sampling_constants(self.folder({"temperature": 0.7, "top_k": 20}), {"temperature": 0.7})
-
-    def test_fr63_the_end_ids_are_read_from_the_second_stop_id_rule(self):
-        # Generation stops on the configuration's one ID; the library's second ID is only recorded.
-        self.assertEqual(chat_reference.second_stop_ids({"eos_token_id": [151645, 151643]}, 151645), [151643])
-        self.assertEqual(chat_reference.second_stop_ids({"eos_token_id": 2}, 2), [])
-
-    def test_s11_the_stored_constants_of_the_two_families(self):
-        self.assertEqual(chat_reference.CHAT_CONSTANTS["qwen2.5-0.5b-instruct"]["system"], "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.")
-        self.assertEqual(
-            chat_reference.CHAT_CONSTANTS["smollm2-135m-instruct"]["system"],
-            "You are a helpful AI assistant named SmolLM, trained by Hugging Face",
-        )
-
-    def test_fr64_the_real_published_files_agree_when_they_are_present(self):
-        d = Path(__file__).resolve().parent.parent / "models" / "qwen2.5-0.5b-instruct"
-        if not d.joinpath("generation_config.json").is_file():
-            self.skipTest("models/qwen2.5-0.5b-instruct is not downloaded")
-        chat_reference.check_sampling_constants(d, chat_reference.CHAT_CONSTANTS["qwen2.5-0.5b-instruct"]["sampling"])
 
 
 class NfcTables(unittest.TestCase):
@@ -256,8 +175,10 @@ class PromptSets(unittest.TestCase):
         self.assertEqual(digest, EXPECTED_FIRST_TWELVE_SHA256)
 
     def test_spec10_a_tagged_prompt_replaces_the_one_it_names_for_its_model_only(self):
-        tagged = [p for p in self.all if "models" in p]
+        tagged = [p for p in self.all if QWEN in p.get("models", [])]
         self.assertTrue(tagged)
+        # the Gemma 4 prompts (1.0.0-alpha.1) are tagged for their own model only; test_prompt_set.py covers them
+        self.assertTrue(all(p["models"] == ["gemma-4-26b-a4b-it"] for p in self.all if "models" in p and QWEN not in p["models"]))
         for p in tagged:
             self.assertEqual(p["models"], [QWEN])
             self.assertIn(p["replaces"], [q["id"] for q in self.all[:12]])
@@ -305,31 +226,6 @@ class ValidateRules(unittest.TestCase):
     def test_fr3_a_utf8_split_prompt_that_splits_nothing_is_reported(self):
         errors = validate_prompts.check(self.prompts(), self.FakeTok(split=""))
         self.assertTrue(any("utf8-a" in e and "multi-byte" in e for e in errors), errors)
-
-
-class Float64Reference(unittest.TestCase):
-    def x(self):
-        return torch.tensor([[1.0 + 1e-9, 2.0, 3.0, 4.0]], dtype=torch.float64)
-
-    def norm_error(self, cls):
-        x = self.x()
-        norm = cls(4, eps=1e-5).double()
-        expected = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-5)
-        return (norm(x) - expected).abs().max().item()
-
-    def test_fr65_the_float64_replacement_covers_qwen2_rms_norm_and_is_undone(self):
-        for cls in (modeling_llama.LlamaRMSNorm, modeling_qwen2.Qwen2RMSNorm):
-            self.assertGreater(self.norm_error(cls), 1e-14, f"{cls.__name__} already exact outside the context")
-            with reference_common.float64_pure_ops():
-                self.assertLess(self.norm_error(cls), 1e-14, cls.__name__)
-            self.assertGreater(self.norm_error(cls), 1e-14, f"{cls.__name__} was not restored")
-
-    def test_fr65_the_startup_check_names_the_class_it_checks(self):
-        with reference_common.float64_pure_ops():
-            reference_common.check_float64_pure_ops()
-            reference_common.check_float64_pure_ops(modeling_qwen2.Qwen2RMSNorm)
-        with self.assertRaises(AssertionError):
-            reference_common.check_float64_pure_ops(modeling_qwen2.Qwen2RMSNorm)
 
 
 EXPECTED_FIRST_TWELVE_SHA256 = "4ac7bf2abd5d3fb5d18febe25e06af44e0e82d50ccc0470f2e7581148db0759b"

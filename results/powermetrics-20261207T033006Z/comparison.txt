@@ -1,0 +1,14 @@
+Power cross-check: the engine's meter (IOReport, SMC; no rights) against powermetrics (administrator rights), per run
+run 1 (27 s):
+  powermetrics (28 samples): CPU 0.75 W, GPU 6.32 W, package (CPU + GPU + ANE) 7.07 W
+  engine meter:             GPU 6.48 W, package 9.39 W, system 18.61 W
+  GPU, engine over powermetrics: 1.03; package, engine over powermetrics: 1.33; system over powermetrics' package: 2.63
+run 2 (26 s):
+  powermetrics (26 samples): CPU 0.36 W, GPU 6.71 W, package (CPU + GPU + ANE) 7.08 W
+  engine meter:             GPU 6.74 W, package 9.33 W, system 27.27 W
+  GPU, engine over powermetrics: 1.00; package, engine over powermetrics: 1.32; system over powermetrics' package: 3.85
+run 3 (27 s):
+  powermetrics (28 samples): CPU 1.05 W, GPU 6.65 W, package (CPU + GPU + ANE) 7.70 W
+  engine meter:             GPU 7.02 W, package 10.67 W, system 28.38 W
+  GPU, engine over powermetrics: 1.06; package, engine over powermetrics: 1.39; system over powermetrics' package: 3.69
+The system figure is the whole machine (SMC), so it is expected to be above powermetrics' package figure. Requirements set no bar for the agreement (a ratio of 1.00 is exact): these are reported, not judged.

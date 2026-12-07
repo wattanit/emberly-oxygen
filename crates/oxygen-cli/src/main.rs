@@ -4,14 +4,14 @@
 //! itself. Text already streamed stays printed and the error follows it.
 
 mod cli;
+mod gemma;
 
 use std::io::Write;
 
 use clap::Parser;
 
 fn main() {
-    let args = cli::Cli::parse();
-    if let Err(message) = cli::run(args) {
+    if let Err(message) = gemma::run(gemma::Cli::parse()) {
         fail(&message);
     }
 }

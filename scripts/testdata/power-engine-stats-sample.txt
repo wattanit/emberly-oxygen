@@ -1,0 +1,6 @@
+window: 1796468400 1796468404
+stats: 12 prompt tokens, 400 generated tokens
+stats: time to first token 0.120 s, generation 55.0 tokens/s
+stats: package power unavailable, energy unavailable; GPU power 10.50 W, GPU energy 0.026 J per generated token; system power 24.00 W
+stats: thermal state nominal at start, nominal at end; memory 15.10 GiB
+stats: binding limit: none

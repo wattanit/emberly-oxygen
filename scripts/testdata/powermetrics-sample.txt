@@ -1,0 +1,57 @@
+Machine model: Mac16,5
+OS version: 27A0000
+Boot arguments: 
+Boot time: Fri Dec  5 09:00:00 2026
+
+
+
+*** Sampled system activity (Fri Dec  5 18:00:01 2026 +0700) (1000.12ms elapsed) ***
+
+
+**** Processor usage ****
+
+CPU Power: 1200 mW
+GPU Power: 10500 mW
+ANE Power: 0 mW
+Combined Power (CPU + GPU + ANE): 11700 mW
+
+**** GPU usage ****
+
+GPU HW active frequency: 1400 MHz
+GPU HW active residency:  98.00%
+GPU SW requested state: (P1 : 0% P2 : 2% P3 : 98%)
+GPU Power: 10500 mW
+
+
+*** Sampled system activity (Fri Dec  5 18:00:02 2026 +0700) (1000.09ms elapsed) ***
+
+
+**** Processor usage ****
+
+CPU Power: 1400 mW
+GPU Power: 11500 mW
+ANE Power: 0 mW
+Combined Power (CPU + GPU + ANE): 12900 mW
+
+**** GPU usage ****
+
+GPU HW active frequency: 1400 MHz
+GPU HW active residency:  99.00%
+GPU Power: 11500 mW
+
+
+*** Sampled system activity (Fri Dec  5 18:00:03 2026 +0700) (1000.31ms elapsed) ***
+
+
+**** Processor usage ****
+
+CPU Power: 1000 mW
+GPU Power: 9500 mW
+ANE Power: 0 mW
+Combined Power (CPU + GPU + ANE): 10500 mW
+
+**** GPU usage ****
+
+GPU HW active frequency: 1398 MHz
+GPU HW active residency:  97.00%
+GPU Power: 9500 mW

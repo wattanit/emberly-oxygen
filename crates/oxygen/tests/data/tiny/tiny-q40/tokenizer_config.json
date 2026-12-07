@@ -1,0 +1,6 @@
+{
+ "bos_token": "<bos>",
+ "eos_token": "<eos>",
+ "eot_token": "<turn|>",
+ "pad_token": "<pad>"
+}

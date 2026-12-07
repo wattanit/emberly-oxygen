@@ -19,6 +19,7 @@ from prompt_set import prompts_for
 
 CATEGORIES = ["english", "thai", "code", "utf8-split", "long"]
 LONG_TOKENS = (480, 544)  # about 512, the longest benchmark prompt
+XLONG_TOKENS = (32_000, 32_700)  # the context-length prompt (Gemma 4 set only): near 32,768
 SHORT_TOKENS = (24, 40)  # about 32, the shortest benchmark prompt
 
 
@@ -40,6 +41,8 @@ def check(prompts: list[dict], tok, report=lambda line: None) -> list[str]:
             errors.append(f"{p['id']}: no token splits a multi-byte character")
         if p["category"] == "long" and not LONG_TOKENS[0] <= len(tokens) <= LONG_TOKENS[1]:
             errors.append(f"{p['id']}: {len(tokens)} tokens is not about 512")
+        if p["category"] == "xlong" and not XLONG_TOKENS[0] <= len(tokens) <= XLONG_TOKENS[1]:
+            errors.append(f"{p['id']}: {len(tokens)} tokens is not near 32,768")
         if p["id"] == "english-short" and not SHORT_TOKENS[0] <= len(tokens) <= SHORT_TOKENS[1]:
             errors.append(f"{p['id']}: {len(tokens)} tokens is not about 32")
 
@@ -47,7 +50,7 @@ def check(prompts: list[dict], tok, report=lambda line: None) -> list[str]:
         if len(by_cat[c]) < 2:
             errors.append(f"category {c} has fewer than two prompts")
     for c in by_cat:
-        if c not in CATEGORIES:
+        if c not in CATEGORIES + ["xlong"]:
             errors.append(f"unknown category {c}")
     return errors
 
@@ -56,7 +59,7 @@ def main(argv: list[str]) -> int:
     model_id = argv[0] if argv else download.MODEL_ID
     files = download.files_of(model_id)  # rejects an unknown model
     model_dir = download.ROOT / "models" / model_id
-    if not model_dir.joinpath(files[1]).is_file():
+    if not model_dir.joinpath("tokenizer.json").is_file():
         print(f"error: {model_dir} is missing; run `uv run python download.py {model_id}`", file=sys.stderr)
         return 1
     errors = check(prompts_for(model_id), AutoTokenizer.from_pretrained(model_dir), report=print)

@@ -1,0 +1,14 @@
+{
+  "files": [
+    {
+      "name": "reference.json",
+      "bytes": 833,
+      "fnv64": "45db97bce8584490"
+    },
+    {
+      "name": "reference.safetensors",
+      "bytes": 63253008,
+      "fnv64": "97fd822de2d4b545"
+    }
+  ]
+}
