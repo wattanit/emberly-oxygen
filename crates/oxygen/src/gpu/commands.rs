@@ -73,6 +73,10 @@ impl Grid {
     pub fn per_row(rows: usize) -> Grid {
         Grid { groups: rows, threads: 256 }
     }
+    /// The matrix-matrix product: a threadgroup of 64 threads per tile of 32 rows by 32 tokens.
+    pub fn matmul(rows: usize, tokens: usize) -> Grid {
+        Grid { groups: rows.div_ceil(32) * tokens.div_ceil(32), threads: 64 }
+    }
     /// One 32-lane SIMD group per item (a norm row, an attention head).
     pub fn per_simd(items: usize) -> Grid {
         Grid { groups: items, threads: 32 }

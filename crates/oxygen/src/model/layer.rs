@@ -160,6 +160,9 @@ pub struct SpanScratch {
     router_x: Region,
     router_logits: Region,
     expert_act: Region,
+    expert_count: Region,
+    expert_list: Region,
+    expert_dout: Region,
     experts_out: Region,
     e2: Region,
     sum: Region,
@@ -174,7 +177,7 @@ impl SpanScratch {
         let max_kv = c.sliding_kv_heads.max(c.global_kv_heads) as usize;
         let (heads, dense, k, moe) = (c.heads as usize, c.dense_intermediate as usize, c.experts_used as usize, c.expert_intermediate as usize);
         let f16s = n * (12 * h + 3 * heads * max_hd + 2 * max_kv * max_hd + 3 * dense + k * moe);
-        f16s * 2 + n * k * 8 + n * c.experts as usize * 4 + n * h * 4 + 256 * 64
+        f16s * 2 + n * k * 8 + n * c.experts as usize * 8 + n * h * 4 + n * k * h * 4 + 256 * 64 + c.experts as usize * 4
     }
 
     pub fn new(arena: &mut Arena, c: &TextConfig, n: usize) -> Result<Self, GpuError> {
@@ -206,6 +209,9 @@ impl SpanScratch {
             router_x: arena.f32(n * h)?,
             router_logits: arena.f32(n * c.experts as usize)?,
             expert_act: arena.f16(n * k * moe)?,
+            expert_count: arena.u32(c.experts as usize)?,
+            expert_list: arena.u32(n * c.experts as usize)?,
+            expert_dout: arena.f32(n * k * h)?,
             experts_out: arena.f16(n * h)?,
             e2: arena.f16(n * h)?,
             sum: arena.f16(n * h)?,
@@ -488,7 +494,7 @@ impl<'a> Layer<'a> {
             cmds.dispatch(
                 k.get("matmul_q4_0_f16"),
                 &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols), Arg::U32(n as u32)],
-                Grid { groups: (rows as usize).div_ceil(8) * n.div_ceil(8), threads: 64 },
+                Grid::matmul(rows as usize, n),
             );
         };
         let elements = |cmds: &mut Commands, name: &str, args: &[Arg], count: usize| cmds.dispatch(k.get(name), args, Grid::elements(count));
@@ -518,16 +524,20 @@ impl<'a> Layer<'a> {
             }
             None => s.k_raw,
         };
-        for i in 0..n {
-            let slot = (start + i + slot_shift) % self.capacity;
-            let cache_at = slot * d.kv_heads * d.head_dim * 2;
-            norm(cmds, row(s.k_raw, i, d.kv_heads * d.head_dim), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, d.kv_heads);
+        // the keys and values into the ring, a stretch of slots at a time (two when the chunk crosses the wrap)
+        let mut i0 = 0;
+        while i0 < n {
+            let slot0 = (start + i0 + slot_shift) % self.capacity;
+            let len = (n - i0).min(self.capacity - slot0);
+            let cache_at = slot0 * d.kv_heads * d.head_dim * 2;
+            norm(cmds, row(s.k_raw, i0, d.kv_heads * d.head_dim), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, len * d.kv_heads);
             cmds.dispatch(
-                k.get("rope_f16"),
-                &[Arg::At(&self.k_cache, cache_at), Arg::Buf(&self.inv_freq), Arg::U32((start + i) as u32), Arg::U32(hd)],
-                Grid { groups: d.kv_heads * d.head_dim / 2 / 32, threads: 32 },
+                k.get("rope_span_f16"),
+                &[Arg::At(&self.k_cache, cache_at), Arg::Buf(&self.inv_freq), Arg::U32((start + i0) as u32), Arg::U32(hd), Arg::U32(d.kv_heads as u32)],
+                Grid::elements(len * d.kv_heads * d.head_dim / 2),
             );
-            norm(cmds, row(v_src, i, d.kv_heads * d.head_dim), None, Arg::At(&self.v_cache, cache_at), hd, d.kv_heads);
+            norm(cmds, row(v_src, i0, d.kv_heads * d.head_dim), None, Arg::At(&self.v_cache, cache_at), hd, len * d.kv_heads);
+            i0 += len;
         }
         cmds.dispatch(
             k.get("attention_prompt_f16"),
@@ -564,21 +574,21 @@ impl<'a> Layer<'a> {
             &[at(s.router_logits), wt(self.off.down_exps_scale), at(s.top_index), at(s.top_weight), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::U32(n as u32)],
             Grid::per_simd(n),
         );
-        for i in 0..n {
-            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
-            let tw = Arg::At(a, s.top_weight.offset + i * d.top_k * 4);
-            cmds.dispatch(
-                k.get("experts_gate_up_f16"),
-                &[wt(self.off.gate_up_exps), ti, row(s.n3, i, d.hidden), row(s.expert_act, i, d.top_k * d.moe), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
-                Grid::simd_rows(top_k * d.moe),
-            );
-            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
-            cmds.dispatch(
-                k.get("experts_down_f16"),
-                &[wt(self.off.down_exps), ti, tw, row(s.expert_act, i, d.top_k * d.moe), row(s.experts_out, i, d.hidden), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
-                Grid::simd_rows(d.hidden),
-            );
-        }
+        // the experts by expert: a list of each one's (token, slot) pairs, each expert's rows read once per 8 of its
+        // tokens, and the weighted sum in slot order
+        let (uh, um, uk, un, ue) = (|| Arg::U32(h), || Arg::U32(d.moe as u32), || Arg::U32(d.top_k as u32), || Arg::U32(n as u32), || Arg::U32(d.experts as u32));
+        cmds.dispatch(k.get("expert_lists_f16"), &[at(s.top_index), at(s.expert_count), at(s.expert_list), un(), uk(), Arg::U32(top_k as u32), ue()], Grid::elements(d.experts));
+        cmds.dispatch(
+            k.get("experts_gate_up_grouped_f16"),
+            &[wt(self.off.gate_up_exps), at(s.expert_count), at(s.expert_list), at(s.n3), at(s.expert_act), uh(), um(), uk(), un()],
+            Grid { groups: d.experts * d.moe.div_ceil(4), threads: 128 },
+        );
+        cmds.dispatch(
+            k.get("experts_down_grouped_f16"),
+            &[wt(self.off.down_exps), at(s.expert_count), at(s.expert_list), at(s.expert_act), at(s.expert_dout), uh(), um(), un()],
+            Grid { groups: d.experts * d.hidden.div_ceil(4), threads: 128 },
+        );
+        cmds.dispatch(k.get("experts_combine_f16"), &[at(s.top_weight), at(s.expert_dout), at(s.experts_out), uh(), uk(), Arg::U32(top_k as u32), un()], Grid::elements(d.hidden * n));
         norm(cmds, at(s.experts_out), Some(self.off.post_ffw_norm_2), at(s.e2), h, n);
 
         // the sum, its norm, the residual and the layer's scalar
