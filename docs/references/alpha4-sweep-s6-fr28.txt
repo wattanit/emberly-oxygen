@@ -1,0 +1,35 @@
+# S-6 and FR-28 on the real model, alpha.4 (2026-12-07), commit of the final tree; one run, detached with the thermal watcher (state 1 at most)
+
+## S-6: every stored prompt run twice
+running 1 test
+test s6_every_stored_prompt_run_twice_gives_bit_identical_logits_on_the_real_model ... S-6 english-short: bit-identical yes (all-position logits b01f3b67d4842f1b / b01f3b67d4842f1b; step logits 9ea4a5d04b0f8ef6 / 9ea4a5d04b0f8ef6) in 2.5 s
+S-6 english-medium: bit-identical yes (all-position logits 99fc85d5a1643a79 / 99fc85d5a1643a79; step logits 82f80f5c1d31ec44 / 82f80f5c1d31ec44) in 2.6 s
+S-6 thai-short: bit-identical yes (all-position logits 9935d8de8d6bfc46 / 9935d8de8d6bfc46; step logits 6db43c1bc694bdd0 / 6db43c1bc694bdd0) in 2.1 s
+S-6 thai-medium: bit-identical yes (all-position logits c49a63a13310738c / c49a63a13310738c; step logits 0da501661168c090 / 0da501661168c090) in 2.9 s
+S-6 code-rust: bit-identical yes (all-position logits 601a58960ba1ca38 / 601a58960ba1ca38; step logits 51973ea8fb374dac / 51973ea8fb374dac) in 3.5 s
+S-6 code-python: bit-identical yes (all-position logits 2940bdc565a0f1df / 2940bdc565a0f1df; step logits 530393e48096af6a / 530393e48096af6a) in 3.5 s
+S-6 code-go: bit-identical yes (all-position logits 903d08f0be6aec60 / 903d08f0be6aec60; step logits 77d15991049c5579 / 77d15991049c5579) in 4.5 s
+S-6 long-prose: bit-identical yes (all-position logits 9c9f1781b4fb2923 / 9c9f1781b4fb2923; step logits 6f23cb6da81414ab / 6f23cb6da81414ab) in 7.5 s
+S-6 long-code: bit-identical yes (all-position logits 60783409e213e6e9 / 60783409e213e6e9; step logits 9e1256ce61cd08df / 9e1256ce61cd08df) in 7.6 s
+S-6 utf8-split-emoji-gemma: bit-identical yes (all-position logits c953a0026e5752eb / c953a0026e5752eb; step logits 704b4192ddc63bcd / 704b4192ddc63bcd) in 2.8 s
+S-6 utf8-split-cjk-gemma: bit-identical yes (all-position logits 142487007b2b69b1 / 142487007b2b69b1; step logits c1848410daae5d41 / c1848410daae5d41) in 2.7 s
+S-6 long-go-gemma: bit-identical yes (all-position logits 1fac1c211de93765 / 1fac1c211de93765; step logits d95abf60ef3f0ec7 / d95abf60ef3f0ec7) in 8.0 s
+S-6 long-32k-gemma: bit-identical yes (all-position logits 4cfffcd82da23697 / 4cfffcd82da23697; step logits 05e358614641f2a0 / 05e358614641f2a0) in 700.8 s
+S-6: 13 prompts run twice, 0 not bit-identical
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 751.04s
+
+## FR-28: the seeded two-turn chat, twice with seed 20261206 and once with seed 20261207
+--- fr28-a (md5 2c98585e4d970af38118b13c1d578729)
+Three rivers in Europe are the **Danube**, the **Rhine**, and the **Volga**.
+The **Rhine** flows through several countries, including Switzerland, Germany, France, and the Netherlands, and is one of the most important commercial waterways in Europe.
+--- fr28-b (md5 2c98585e4d970af38118b13c1d578729)
+Three rivers in Europe are the **Danube**, the **Rhine**, and the **Volga**.
+The **Rhine** flows through several countries, including Switzerland, Germany, France, and the Netherlands, and is one of the most important commercial waterways in Europe.
+--- fr28-control (md5 81cbd21fbf15990104a71f5e87239818)
+Three rivers in Europe are:
+
+1.  **The Danube**
+2.  **The Rhine**
+3.  **The Thames**
+One fact about the **Rhine** is that it is one of the most important commercial waterways in Europe, serving as a vital shipping route for transporting goods through countries like Germany, France, and the Netherlands.

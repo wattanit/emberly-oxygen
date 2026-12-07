@@ -1,0 +1,42 @@
+# S-21 and S-22 on the real model, alpha.4 (2026-12-07)
+
+## S-22 (reuse_real)
+running 2 tests
+test s22_the_logits_of_reused_turns_agree_with_a_cold_pass_within_the_marks_of_their_category ... english turn 1: prompt 20 tokens, 0 reused; reply of 9 tokens
+english turn 2: prompt 46 tokens, 16 reused; reply of 48 tokens
+english turn 3: prompt 113 tokens, 42 reused; reply of 48 tokens
+english: reused against cold over 105 positions: Comparison { top_token_share: 1.0, largest_logit_error: 1.5524645000696182, median_logit_error: 0.048012733459472656, mean_kl: 5.769669140299721e-5, largest_kl: 0.0036207053419291023 }
+thai turn 1: prompt 23 tokens, 0 reused; reply of 64 tokens
+thai turn 2: prompt 105 tokens, 19 reused; reply of 64 tokens
+thai turn 3: prompt 182 tokens, 101 reused; reply of 64 tokens
+thai: reused against cold over 192 positions: Comparison { top_token_share: 1.0, largest_logit_error: 1.2329444885253906, median_logit_error: 0.07152481377124786, mean_kl: 9.521859993021007e-5, largest_kl: 0.005659587068296208 }
+english with thinking on turn 1: prompt 24 tokens, 0 reused; reply of 160 tokens
+english with thinking on turn 2: prompt 40 tokens, 24 reused; reply of 160 tokens
+english with thinking on turn 3: prompt 57 tokens, 40 reused; reply of 92 tokens
+english with thinking on: reused against cold over 412 positions: Comparison { top_token_share: 0.9975728155339806, largest_logit_error: 6.491577863693237, median_logit_error: 0.16774582862854004, mean_kl: 0.0001223418759558643, largest_kl: 0.012255057428404806 }
+ok
+test s22_three_conversations_reply_the_same_with_reuse_as_from_an_empty_cache_on_the_real_model ... english turn 1: prompt 20 tokens, reused 0 with the cache and 1 after a flush; reply "The capital of France is **Paris**."
+english turn 2: prompt 46 tokens, reused 16 with the cache and 1 after a flush; reply "The population of Paris depends on how you define the city's"
+english turn 3: prompt 113 tokens, reused 42 with the cache and 1 after a flush; reply "The most iconic museum worth visiting is the **Louvre Museum"
+thai turn 1: prompt 23 tokens, reused 4 with the cache and 1 after a flush; reply "เช\u{e35}ยงใหม\u{e48}เป\u{e47}นจ\u{e31}งหว\u{e31}ดท\u{e35}\u{e48}ม\u{e35}ท\u{e35}\u{e48}เท\u{e35}\u{e48}ยวหลากหลายสไตล\u{e4c}มากคร\u{e31}บ เพ\u{e37}\u{e48}อ"
+thai turn 2: prompt 105 tokens, reused 19 with the cache and 1 after a flush; reply "อาหารเหน\u{e37}อของเช\u{e35}ยงใหม\u{e48}ม\u{e35}เอกล\u{e31}กษณ\u{e4c}เฉพาะต\u{e31}วส\u{e39}งมากคร\u{e31}บ รสชาต\u{e34}จะ"
+thai turn 3: prompt 182 tokens, reused 101 with the cache and 1 after a flush; reply "ด\u{e49}วยความย\u{e34}นด\u{e35}คร\u{e31}บ! ขอให\u{e49}ม\u{e35}ความส\u{e38}ขก\u{e31}บการวางแผนเท\u{e35}\u{e48}ยวเช\u{e35}ยงใหม\u{e48}"
+english with thinking on turn 1: prompt 24 tokens, reused 2 with the cache and 1 after a flush; reply ""
+english with thinking on turn 2: prompt 40 tokens, reused 24 with the cache and 1 after a flush; reply ""
+english with thinking on turn 3: prompt 57 tokens, reused 40 with the cache and 1 after a flush; reply "**97** is larger than 91."
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 36.92s
+
+## S-21 (comfort_real)
+running 1 test
+test s21_every_preset_gives_the_tokens_of_balanced_on_five_prompts_on_the_real_model ... S-21 balanced: 121.9 tokens/s on average, 0.0 tokens/s lost to no limit
+S-21 cool: 13.9 tokens/s on average, 39.7 tokens/s lost to thermal limit
+S-21 cool: the tokens of all 5 prompts equal balanced's
+S-21 battery: 13.5 tokens/s on average, 37.7 tokens/s lost to thermal limit
+S-21 battery: the tokens of all 5 prompts equal balanced's
+S-21 max: 122.0 tokens/s on average, 0.0 tokens/s lost to no limit
+S-21 max: the tokens of all 5 prompts equal balanced's
+S-21 every limit strict: 10.9 tokens/s on average, 37.6 tokens/s lost to power limit and thermal limit
+S-21 every limit strict: the tokens of all 5 prompts equal balanced's
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 37.00s

@@ -12,15 +12,15 @@ Effort: 6 to 9, plus 2 to 3 unattended agent-hours. Gate: the fast tier only.
 
 ## 30.1
 
-- [ ] Fast tier on the final tree; a clean `git status`; the code frozen at one commit for the benchmark. Cites: Spec §17. Full text: the plan's task 30.1.
+- [x] Fast tier on the final tree; a clean `git status`; the code frozen at one commit for the benchmark. Cites: Spec §17. Full text: the plan's task 30.1.
 
 ## 30.2
 
-- [ ] One quality run against the stored references under the alpha.4 marks (`scripts/quality.sh real`, `--marks alpha4`, with the task check), once, detached with the thermal watcher; S-6 and FR-28 on the short prompts (the 32k one only if the time is minutes); S-22 (`reuse_real`) and S-21 (`comfort_real`) on the real model. A failure is investigated with the divergence report; no mark is moved to make a release pass. Cites: S-17 to S-22, S-11, S-6, FR-28. Full text: the plan's task 30.2.
+- [x] One quality run against the stored references under the alpha.4 marks (`scripts/quality.sh real`, `--marks alpha4`, with the task check), once, detached with the thermal watcher; S-6 and FR-28 on the short prompts (the 32k one only if the time is minutes); S-22 (`reuse_real`) and S-21 (`comfort_real`) on the real model. A failure is investigated with the divergence report; no mark is moved to make a release pass. Cites: S-17 to S-22, S-11, S-6, FR-28. Full text: the plan's task 30.2.
 
 ## 30.3
 
-- [ ] The spot-check chats on the real model (`scripts/spot-chats.sh`), speculation on and off if it shipped, written to `docs/references/alpha4-spot-chats.md`, for the lead and the owner to read, with the S-20 task check (40 tasks, 95%). Cites: Req §11. Full text: the plan's task 30.3.
+- [x] The spot-check chats on the real model (`scripts/spot-chats.sh`), speculation on and off if it shipped, written to `docs/references/alpha4-spot-chats.md`, for the lead and the owner to read, with the S-20 task check (40 tasks, 95%). Cites: Req §11. Full text: the plan's task 30.3.
 
 ## 30.4
 
