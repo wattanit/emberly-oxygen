@@ -492,7 +492,7 @@ impl<'a> Layer<'a> {
         };
         let matmul = |cmds: &mut Commands, weight: usize, x: Arg, y: Arg, rows: u32, cols: u32| {
             cmds.dispatch(
-                k.get("matmul_q4_0_f16"),
+                k.get("mm_q4_0_f16"),
                 &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols), Arg::U32(n as u32)],
                 Grid::matmul(rows as usize, n),
             );
@@ -539,10 +539,17 @@ impl<'a> Layer<'a> {
             norm(cmds, row(v_src, i0, d.kv_heads * d.head_dim), None, Arg::At(&self.v_cache, cache_at), hd, len * d.kv_heads);
             i0 += len;
         }
+        let attention = match d.head_dim {
+            64 => "attention_prompt_mma_64_f16",
+            128 => "attention_prompt_mma_128_f16",
+            256 => "attention_prompt_mma_256_f16",
+            512 => "attention_prompt_mma_512_f16",
+            other => panic!("prompt attention has kernels for head sizes 64, 128, 256 and 512, not {other}"),
+        };
         cmds.dispatch(
-            k.get("attention_prompt_f16"),
-            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(start as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32)],
-            Grid::per_simd(n * d.heads),
+            k.get(attention),
+            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(start as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32), Arg::U32(n as u32)],
+            Grid::attention_prompt(n, d.heads),
         );
         matmul(cmds, self.off.attn_output, at(s.attn), at(s.o), h, qd);
         norm(cmds, at(s.o), Some(self.off.post_attention_norm), at(s.po), h, n);
@@ -579,14 +586,14 @@ impl<'a> Layer<'a> {
         let (uh, um, uk, un, ue) = (|| Arg::U32(h), || Arg::U32(d.moe as u32), || Arg::U32(d.top_k as u32), || Arg::U32(n as u32), || Arg::U32(d.experts as u32));
         cmds.dispatch(k.get("expert_lists_f16"), &[at(s.top_index), at(s.expert_count), at(s.expert_list), un(), uk(), Arg::U32(top_k as u32), ue()], Grid::elements(d.experts));
         cmds.dispatch(
-            k.get("experts_gate_up_grouped_f16"),
+            k.get("experts_gate_up_mma_f16"),
             &[wt(self.off.gate_up_exps), at(s.expert_count), at(s.expert_list), at(s.n3), at(s.expert_act), uh(), um(), uk(), un()],
-            Grid { groups: d.experts * d.moe.div_ceil(4), threads: 128 },
+            Grid::experts_gate_up(d.experts, d.moe, n),
         );
         cmds.dispatch(
-            k.get("experts_down_grouped_f16"),
+            k.get("experts_down_mma_f16"),
             &[wt(self.off.down_exps), at(s.expert_count), at(s.expert_list), at(s.expert_act), at(s.expert_dout), uh(), um(), un()],
-            Grid { groups: d.experts * d.hidden.div_ceil(4), threads: 128 },
+            Grid::experts_down(d.experts, d.hidden, n),
         );
         cmds.dispatch(k.get("experts_combine_f16"), &[at(s.top_weight), at(s.expert_dout), at(s.experts_out), uh(), uk(), Arg::U32(top_k as u32), un()], Grid::elements(d.hidden * n));
         norm(cmds, at(s.experts_out), Some(self.off.post_ffw_norm_2), at(s.e2), h, n);

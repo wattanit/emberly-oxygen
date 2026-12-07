@@ -68,6 +68,8 @@ fn guard(fault: Option<emberly_oxygen::model::Fault>) -> Result<Option<String>, 
         let want = set.rows(k).map_err(|e| e.to_string())?;
         let all = new_decoder()?.prefill(&sequence, MARGIN + 1, Logits::All).map_err(|e| e.to_string())?;
         let got: Vec<Vec<f32>> = positions.iter().map(|&p| all[p].clone()).collect();
+        let own = summarize(&position_measures(&positions, &want, &got));
+        report += &format!("  {id}: {} positions, top token {:.4}, largest error {:.3}, median {:.3}\n", own.positions, own.top_token_share, own.largest_logit_error, own.median_logit_error);
         let slot = match pooled.iter().position(|p| p.0 == e.category) {
             Some(i) => i,
             None => {

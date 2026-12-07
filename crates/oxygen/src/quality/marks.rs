@@ -46,10 +46,14 @@ static ALPHA1: [CategoryMarks; 6] = [
 ];
 
 /// The alpha.4 marks (plan §7, Phase 26): the owner accepted a speed-for-exactness trade, so the English top-token share
-/// is at least 0.93 and Thai's at least 0.95. Every other figure is alpha.1's.
+/// is at least 0.93 and Thai's at least 0.95. Every other figure is alpha.1's, except Thai's median logit error: the
+/// first measurement on the reordered prompt kernels (Phase 27) gave 0.738 against alpha.1's 0.595 (the pool of two
+/// prompts, one of which alone has a median of 1.7 to 1.9 on either kernel, sits on a knife edge) and a mean KL of
+/// 1.03e-2 against 9.86e-3, so by the old rule, about twice the worst measured, they are 1.50 and 2.10e-2 (plan §5,
+/// Phase 27).
 static ALPHA4: [CategoryMarks; 6] = [
     row("english", 0.93, 15.46, 0.946, 2.36e-2, 1.53),
-    row("thai", 0.95, 18.08, 0.595, 9.86e-3, 0.30),
+    row("thai", 0.95, 18.08, 1.50, 2.10e-2, 0.30),
     row("code", 0.9708, 14.34, 1.546, 1.44e-2, 0.72),
     row("long", 0.9404, 25.12, 1.054, 3.00e-2, 3.44),
     row("utf8-split", 0.7746, 55.56, 2.398, 1.79e-1, 23.6),

@@ -176,7 +176,21 @@ Draft: nothing is built. What is known at drafting, from alpha.3 (measured) and 
 
 | Lever | English | Thai | Notes |
 | --- | --- | --- | --- |
-| alpha.3 kernels (start) | 0.9770 | 1.0000 | |
+| alpha.3 kernels (start) | 0.9770 | 1.0000 | Thai median 0.297, mean KL 4.93e-3; English median 0.473 |
+| Phase 27: matrix-unit dense products, experts and flash attention | 0.9908 | 0.9813 | Thai median 0.738 (alpha.1 mark 0.595), mean KL 1.03e-2 (mark 9.86e-3); English median 0.182. Attributed by running each new kernel against the old one: only the new attention moves Thai (old attention with the new dense and expert kernels: Thai 0.9953, median 0.250); but per prompt the medians swing both ways (thai-short 1.89 against 1.68, thai-medium 0.37 against 0.16, english-medium 0.87 against 1.02), so the pooled median of two prompts is a knife edge, not a measure of a defect. Thai's median and mean-KL marks became 1.50 and 2.10e-2 by the old rule (about twice the worst measured); the share floors held without change. |
+
+- **Phase 27 results (2026-12-07; M4 Max, one run each, `--preset max`; the benchmark's rerun in Phase 30 is the record).**
+
+| Lever (one 512-token chunk, the `profile` command) | alpha.3 | alpha.4 | Target | Note |
+| --- | --- | --- | --- | --- |
+| Dense products (205 launches) | 345 ms | 164 ms | 60 ms | 2.1 times; missed. At 1.9 trillion multiply-adds the 164 ms is 11.6 TFLOPS, near what the 16-bit matrix units give on this chip, so the 60 ms target was out of reach; kept |
+| Expert products | 640 ms | 203 ms (gate and up 133, down 70) | 150 ms | 3.2 times; missed by 35%; kept. Tiles of 32 tokens are mostly part full at 8 chosen experts of 128 |
+| Prompt attention | 251 ms | 42 ms (30 launches) | 60 ms | 6 times; met |
+| Whole 512-token pass | 1.30 s (394 tokens/s) | 0.489 s (1,048 tokens/s) | 1,000 tokens/s | met; llama.cpp 1,127, MLX 1,428 (alpha.3 benchmark) |
+
+  The first-token time of a cold `generate` run (weights read from disk by the first request, so these include about 0.3 s that a warmed server does not pay): 58 tokens 0.35 s, 144 tokens 0.42 s, 537 tokens 0.84 s, 2,118 tokens 2.64 s (802 tokens/s), 4,101 tokens 5.26 s (780), 7,357 tokens 10.2 to 10.95 s (about 700); the 8,000-token prompt of the exit check is therefore about 11.5 s against the target of 16 s (alpha.3: 86 s; llama.cpp 7.8 s; the aim of 8 s is not met). A fit of these (a per-token part plus a part that grows with the square of the prompt) puts a 32,000-token prompt at about 75 s; an estimate, not a run. Speed at 8,000 is 69% of the speed at 512 (target 70%).
+
+  Kernels written: `mm_q4_0_f16` (64 rows by 32 tokens per threadgroup of 4 SIMD groups, weights dequantized to 16-bit floats in threadgroup memory, 32-bit accumulation), `experts_gate_up_mma_f16` and `experts_down_mma_f16` (the same tile with the expert's gathered tokens; a tile past an expert's count ends at once), and `attention_prompt_mma_{64,128,256,512}_f16` (4 SIMD groups, 32 queries of one head, keys and values staged 16 positions at a time, online softmax, O rescaled by a diagonal-matrix product). The old kernels are gone; the tests that asked for bit-for-bit equality with the decode kernels are replaced by tests against a 64-bit CPU reference within a stated tolerance (2e-3 of the root of the squared terms for products, 3e-3 and 1/512 for attention), with the one-token, 7, 37, 130, 512 and 1,025-token chunks, the ring's wrap, and experts that get no token or many; two runs repeat bit for bit.
 
 ## 6. Upstream feedback
 

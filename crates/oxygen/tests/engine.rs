@@ -60,7 +60,19 @@ fn fr16_greedy_generation_from_a_prompt_equals_the_references_continuation_on_ev
     for (k, (prompt, continuation)) in w.prompts.iter().enumerate() {
         let (tokens, finish) = collect(&w, request(prompt, continuation.len()));
         let finish = finish.unwrap();
-        assert_eq!(tokens, *continuation, "prompt {k}");
+        // S-18 (alpha.4: the kernels add in their own order): the continuation is the reference's until the first
+        // position where the reference's own top two logits were close; the tiny model's logits are random, so close
+        // means within 0.05 of each other
+        if let Some(i) = tokens.iter().zip(continuation).position(|(a, b)| a != b) {
+            let set = emberly_oxygen::quality::ReferenceSet::open(&dir()).unwrap();
+            let rows = set.rows(k).unwrap();
+            let row = &rows[prompt.len() - 1 + i];
+            let mut top: Vec<f32> = row.clone();
+            top.sort_by(|a, b| b.partial_cmp(a).unwrap());
+            assert!(top[0] - top[1] < 0.05, "prompt {k}: token {i} is {}, the reference's is {}, and its top two logits were {} apart", tokens[i], continuation[i], top[0] - top[1]);
+        } else {
+            assert_eq!(tokens, *continuation, "prompt {k}");
+        }
         assert_eq!(finish.reason, StopReason::Length);
         assert_eq!((finish.prompt_tokens, finish.generated_tokens), (prompt.len(), continuation.len()));
     }

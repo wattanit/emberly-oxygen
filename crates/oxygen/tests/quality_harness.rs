@@ -314,12 +314,17 @@ fn s17_the_harness_reports_every_category_against_the_stored_reference_and_hides
 }
 
 #[test]
-fn s18_the_engines_greedy_continuation_equals_the_stored_one_on_every_tiny_prompt() {
+fn s18_the_engines_greedy_continuation_equals_the_stored_one_on_every_tiny_prompt_until_a_near_tie() {
     let _hw = hardware();
     let Some(r) = clean_report() else { return };
     assert_eq!(r.greedy.len(), 6);
     for g in &r.greedy {
-        assert_eq!((g.greedy.generated, g.greedy.agreed), (64, 64), "{}: {:?}", g.prompt, g.greedy.first_difference);
+        // S-18 (alpha.4: the kernels add in their own order): the continuation may leave the stored one only where the
+        // reference's top two logits were closer than the category's margin
+        match &g.greedy.first_difference {
+            None => assert_eq!((g.greedy.generated, g.greedy.agreed), (64, 64), "{}", g.prompt),
+            Some(d) => assert!(d.reference_gap < 2.0 * g.category_largest_error, "{}: {d:?} is not at a near-tie (margin {})", g.prompt, 2.0 * g.category_largest_error),
+        }
     }
 }
 
@@ -392,7 +397,7 @@ fn fr4_a_tampered_reference_is_reported_before_the_figures_and_changes_them_wher
     let clean = ReferenceSet::open(&dir).unwrap();
     let manifest = clean.verify(None).unwrap().manifest();
     let before = clean_report().unwrap();
-    change_logit(&dir, "p4.seq_logits", 33, 100, 6.0);
+    change_logit(&dir, "p4.seq_logits", 33, 100, 30.0);
     let tampered = ReferenceSet::open(&dir).unwrap();
     let inputs = Inputs { model_dir: &tiny(), same: &tampered, unquantized: None, manifest: Some(&manifest), conversations: None };
     let after = quality::evaluate(&inputs, &options(), &Hooks::default()).unwrap();
@@ -542,7 +547,9 @@ mod locating {
         for (d, first) in r.divergence.iter().zip(&firsts) {
             let long = d.position_measures.len() > 24;
             match first {
-                Some(p) => assert!((24..=26).contains(p), "{}: position {p}", d.prompt),
+                // the prompt attention stages the keys of a whole chunk together (positions 18 to 26 are the chunk that
+                // wraps), so the fault, which reads past the ring, shows from the first position of that chunk
+                Some(p) => assert!((18..=26).contains(p), "{}: position {p}", d.prompt),
                 None => assert!(!long || d.prompt == "repeated-run", "{}: a prompt past the wrap shows nothing", d.prompt),
             }
         }

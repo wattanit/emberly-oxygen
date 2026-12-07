@@ -109,7 +109,7 @@ fn spec5_1_every_named_kernel_is_in_the_embedded_library() {
         let _ = k.get(n);
     }
     let src = emberly_oxygen::gpu::kernels::SOURCE;
-    assert_eq!(src.matches("\nkernel void ").count(), NAMES.len(), "every kernel in the source is listed");
+    assert_eq!(src.matches("\nkernel void ").count() - src.matches("\nkernel void attention_prompt_mma_##").count() + src.matches("\nATTENTION_PROMPT_KERNEL(").count(), NAMES.len(), "every kernel in the source is listed (the prompt attention's four head sizes are one macro)");
 }
 
 #[test]
