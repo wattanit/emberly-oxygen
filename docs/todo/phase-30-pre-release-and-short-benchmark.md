@@ -24,10 +24,10 @@ Effort: 6 to 9, plus 2 to 3 unattended agent-hours. Gate: the fast tier only.
 
 ## 30.4
 
-- [ ] The short three-engine table: the alpha.3 harness unchanged (ours through `serve` with `--no-reuse`, llama.cpp with `--no-cache-prompt`, MLX with the cache flushed before each request, the community 4-bit build), one warm-up and three recorded runs, the short chat and the 8,000-token prompt, from a clean committed tree, after a cool-down and with the thermal watcher; the rows appended once after the checks of the benchmark-runs skill. The baselines are measured again in the same session, not copied from alpha.3. Stated against alpha.3 and against both baselines in the same units. Cites: FR-8, FR-9, FR-10, FR-100, S-7. Full text: the plan's task 30.4.
+- [x] The short three-engine table: the alpha.3 harness unchanged (ours through `serve` with `--no-reuse`, llama.cpp with `--no-cache-prompt`, MLX with the cache flushed before each request, the community 4-bit build), one warm-up and three recorded runs, the short chat and the 8,000-token prompt, from a clean committed tree, after a cool-down and with the thermal watcher; the rows appended once after the checks of the benchmark-runs skill. The baselines are measured again in the same session, not copied from alpha.3. Stated against alpha.3 and against both baselines in the same units. Cites: FR-8, FR-9, FR-10, FR-100, S-7. Full text: the plan's task 30.4.
 
 ## 30.5
 
-- [ ] Release note `docs/releases/1.0.0-alpha.4.md`, README, version 1.0.0-alpha.4: what changed, what was measured and against what, what was learned (each lever's result, the speculation result either way), and plainly what is not shown. Pins checked (`scripts/verify-pin.sh`). The §6 rows listed for the owner's bump. Stop for the owner's review; no merge or tag. Cites: Req §12. Full text: the plan's task 30.5.
+- [x] Release note `docs/releases/1.0.0-alpha.4.md`, README, version 1.0.0-alpha.4: what changed, what was measured and against what, what was learned (each lever's result, the speculation result either way), and plainly what is not shown. Pins checked (`scripts/verify-pin.sh`). The §6 rows listed for the owner's bump. Stop for the owner's review; no merge or tag. Cites: Req §12. Full text: the plan's task 30.5.
 
 Exit check: The marks pass; the spot-check chats and the table are written; the rows are in `results/benchmarks.jsonl` from a clean tree; the note and README exist; the lead has reviewed.

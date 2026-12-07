@@ -233,6 +233,25 @@ All Phase 28 targets are met. Short chat is at llama.cpp's speed (120.0 against 
   - **S-6: all 13 prompts, including the 32,765-position one, are bit-identical on a second run** (752 s; `alpha4-sweep-s6-fr28.txt`). **FR-28:** the seeded two-turn chat is byte-identical twice and another seed differs. **S-22 (`reuse_real`):** nine replies equal with reuse and from an empty cache; the logits of reused turns against cold: English top-token 1.0000 (median error 0.048, mean KL 5.8e-5), Thai 1.0000 (0.072, 9.5e-5), thinking 0.9976 (0.168, 1.2e-4), far inside the marks. **S-21 (`comfort_real`):** every preset and a setting with every limit strictest gives `balanced`'s tokens exactly on five prompts (balanced 121.9 tokens/s on average, max 122.0; `cool` and `battery` 13.9 and 13.5 under the *fair* thermal limit, as in alpha.3). `alpha4-s21-s22.txt`.
   - **The spot-check chats** (`docs/references/alpha4-spot-chats.md`; nine chats greedy, replies cut at 300 tokens, the same set as the alpha.3 baseline): skimmed by the author (the start of each English, Thai and code reply): fluent, on topic and in the language asked, and the SQL reply is right. Reading them in full is the lead's and the owner's check; the author's skim is not a substitute.
 
+- **Phase 30 results: the short three-engine table (2026-12-08, commit `8d84ee1`, clean tree, M4 Max on AC, thermal *nominal* throughout, four minutes between engines, one warm-up and three recorded runs, medians; the baselines measured again in the same session; rows in `results/benchmarks.jsonl`, 12 rows, `dirty: false`).** Ours through `serve` with every request read from its first token.
+
+| Workload (prompt tokens) | Engine | First token | Prompt tok/s | Generation tok/s (min to max) | GPU J per token | alpha.3 generation |
+| --- | --- | --- | --- | --- | --- | --- |
+| short chat, turn 1 (32) | ours | 0.116 s | 276 | 122.6 (121.3 to 122.8) | 0.335 | 62.3 |
+| | llama.cpp | 0.081 s | 395 | 120.7 (120.6 to 121.0) | 0.284 | 120.8 |
+| | MLX | 0.089 s | 360 | 93.3 (93.3 to 93.4) | 0.272 | 93.1 |
+| short chat, turn 2 (128) | ours | 0.187 s | 684 | 120.9 (118.8 to 121.9) | 0.355 | |
+| | llama.cpp | 0.181 s | 707 | 119.6 (117.7 to 120.0) | 0.330 | |
+| | MLX | 0.145 s | 883 | 91.6 (91.5 to 91.6) | 0.285 | |
+| short chat, turn 3 (512) | ours | 0.502 s | 1,020 | 116.8 (112.9 to 119.0) | 0.479 | 59.0 |
+| | llama.cpp | 0.455 s | 1,125 | 113.6 (109.9 to 118.8) | 0.375 | 114.9 |
+| | MLX | 0.357 s | 1,434 | 88.9 (88.5 to 89.0) | 0.395 | 86.5 |
+| long prompt (8,000) | ours | 12.3 s (11.5 to 12.6) | 649 | 99.4 (99.2 to 103.5) | 6.52 | 39.2 |
+| | llama.cpp | 7.9 s (7.1 to 8.5) | 1,008 | 101.3 (100.1 to 104.8) | 3.98 | 101.9 |
+| | MLX | 7.0 s (6.2 to 7.5) | 1,138 | 80.0 (78.5 to 80.2) | 4.12 | 80.0 |
+
+  Against the aims of the plan: decode 120 or more on a short chat (122.6), 110 or more at 512 (116.8), 90 or more after 8,000 tokens (99.4): met. 512-token prompt at 1,000 tokens/s or more (1,020) and 8,000-token first token in 16 s or less (12.3): met. Against the baselines: generation is level with llama.cpp (a few percent above on a short chat and at 512, 2% below after 8,000 tokens) and above MLX's; the prompt pass is 1.1 times llama.cpp's time at 512 and 1.55 times at 8,000; GPU energy per token is above both baselines' (0.335 against 0.284 and 0.272 on the short chat). One spread named: turn 1's first token, 0.116 s median and 0.343 s for one of three runs; its median is not affected. The baselines moved by 1% or less from alpha.3's (llama.cpp 120.7 against 120.8, MLX 93.3 against 93.1).
+
 | Lever (one 512-token chunk, the `profile` command) | alpha.3 | alpha.4 | Target | Note |
 | --- | --- | --- | --- | --- |
 | Dense products (205 launches) | 345 ms | 164 ms | 60 ms | 2.1 times; missed. At 1.9 trillion multiply-adds the 164 ms is 11.6 TFLOPS, near what the 16-bit matrix units give on this chip, so the 60 ms target was out of reach; kept |
@@ -256,6 +275,9 @@ Recorded for the upstream owner, who absorbs it at the next bump. The alpha.3 pl
 | Drafting (Spec §17) | The kernel guard (alpha.3) holds the alpha.4 marks, not the alpha.2 figures to the digit. | §17: the guard's bound is the current marks. |
 | Drafting (Spec §7, FR-8, new FR) | Speculation needs requirements of its own: the output distribution of the sampled engine is unchanged (greedy: the tokens of the plain step on the same logits); the same build, settings and seed repeat; a request cannot change the setting; the drafter is an optional pinned file; it is on by default only if measured faster and not costlier per token. | New FR and S for speculation, after Phase 29's gate; Spec §13 gains `speculation` (`auto`, `on`, `off`) and `draft_tokens`. |
 | Drafting (Spec §12) | The short per-release table reruns the baselines in the same session. | §12: a release's comparison is measured in one session with all engines. |
+| Phase 29 (FR-106, HC-5) | The drafter is an optional pinned file, fetched only by `download --drafter`, in a directory of its own. | FR-106 / Spec §4: "optional files of the pin (the drafter of speculative decoding) are fetched only on request." |
+| Phase 29 (Spec §7, FR-8) | Speculation was measured and not built (no-go): the cost of verifying a chunk through the prompt path and the drafter's acceptance are in §5. | Spec §7: record the negative result; keep the requirements proposed above in the drafting row until a multi-token decode path exists. |
+| Phase 30 (Req §11, S-17) | The code category fails three marks (top-token share, mean KL, largest KL) on the alpha.4 kernels; the same flips occur under the decode kernels, so it is not specific to one kernel. | §11: the lead's decision on the code floors (§7 item 1a), or a per-lever run first. |
 
 ## 7. Open Questions
 
