@@ -8,7 +8,7 @@ Satisfies: FR-8, FR-94, S-6, S-17, Spec §5.1, §14.
 
 Out of scope: Prompt kernels (Phase 27); speculation (Phase 29).
 
-Effort: 14 to 22 agent-hours. Gate: the fast tier only.
+Effort (wall-clock): see the plan's §2. Gate: the fast tier only.
 
 ## 28.1
 

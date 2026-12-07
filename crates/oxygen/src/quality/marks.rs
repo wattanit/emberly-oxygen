@@ -50,11 +50,13 @@ static ALPHA1: [CategoryMarks; 6] = [
 /// first measurement on the reordered prompt kernels (Phase 27) gave 0.738 against alpha.1's 0.595 (the pool of two
 /// prompts, one of which alone has a median of 1.7 to 1.9 on either kernel, sits on a knife edge) and a mean KL of
 /// 1.03e-2 against 9.86e-3, so by the old rule, about twice the worst measured, they are 1.50 and 2.10e-2 (plan §5,
-/// Phase 27).
+/// Phase 27). The code category's top-token share, mean KL and largest KL were set after the Phase 30 run, by the same
+/// rule, on its first measurement (0.9693, 3.08e-2, 5.47; alpha.1: 0.9708, 1.44e-2, 0.72): 0.94, 6.2e-2 and 11 (the lead's
+/// decision, plan §5 and §7 item 1a).
 static ALPHA4: [CategoryMarks; 6] = [
     row("english", 0.93, 15.46, 0.946, 2.36e-2, 1.53),
     row("thai", 0.95, 18.08, 1.50, 2.10e-2, 0.30),
-    row("code", 0.9708, 14.34, 1.546, 1.44e-2, 0.72),
+    row("code", 0.94, 14.34, 1.546, 6.2e-2, 11.0),
     row("long", 0.9404, 25.12, 1.054, 3.00e-2, 3.44),
     row("utf8-split", 0.7746, 55.56, 2.398, 1.79e-1, 23.6),
     row("xlong", 0.8740, 23.04, 1.887, 4.70e-2, 3.36),
@@ -334,7 +336,7 @@ impl Scorecard {
     pub fn render(&self) -> String {
         let mut o = String::new();
         if self.marks == "alpha4" {
-            let _ = writeln!(o, "Marks: the alpha.4 marks of Requirements §11 (the owner's decision of 2026-12-07: the alpha.1 table with the English top-token share at least 0.93 and Thai at least 0.95)");
+            let _ = writeln!(o, "Marks: the alpha.4 marks of Requirements §11 (the owner's decision of 2026-12-07: the alpha.1 table with the English top-token share at least 0.93 and Thai at least 0.95; the code floors set after the first measurement on the alpha.4 kernels, plan §7 item 1a)");
         } else {
             let _ = writeln!(o, "Marks: the alpha.1 marks of Requirements §11 (the owner's decision of 2026-12-07; about twice the worst value measured on 2026-12-06)");
         }

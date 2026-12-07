@@ -8,7 +8,7 @@ Satisfies: S-17, S-18, S-20, S-6, FR-28, Req §11, Spec §11, §17.
 
 Out of scope: Any kernel change (phases 27 and 28); new reference runs (none, ever, in this release).
 
-Effort: 5 to 8 agent-hours. Gate: the fast tier only.
+Effort (wall-clock): see the plan's §2. Gate: the fast tier only.
 
 ## 26.1
 

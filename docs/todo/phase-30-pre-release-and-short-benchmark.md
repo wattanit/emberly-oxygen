@@ -8,7 +8,7 @@ Satisfies: S-6, S-17, S-18, S-20, S-21, S-22, S-11, FR-28, FR-8, FR-9, FR-10, FR
 
 Out of scope: The sustained 30-minute chat (once, before 1.0.0); new reference runs; S-6 on the 32k prompt unless the faster prompt pass makes it a matter of minutes.
 
-Effort: 6 to 9, plus 2 to 3 unattended agent-hours. Gate: the fast tier only.
+Effort (wall-clock): see the plan's §2. Gate: the fast tier only.
 
 ## 30.1
 

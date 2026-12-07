@@ -8,7 +8,7 @@ Satisfies: FR-8, FR-93, S-6, S-17, Spec §5.1, §14.
 
 Out of scope: Decode kernels (Phase 28); a change to the chunk rule (a chunk is at most the ring margin plus one position).
 
-Effort: 14 to 22 agent-hours. Gate: the fast tier only.
+Effort (wall-clock): see the plan's §2. Gate: the fast tier only.
 
 ## 27.1
 

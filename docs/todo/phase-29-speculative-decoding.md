@@ -8,7 +8,7 @@ Satisfies: FR-8, FR-99, S-6, FR-28, Spec §5, §7, §9 (new requirements propose
 
 Out of scope: Any other drafter; a drafter of our own; a tree of drafts (a chain only); speculation in the server with several clients.
 
-Effort: 6 to 10 to find out, 12 to 18 more only if it pays agent-hours. Gate: the fast tier only. The real-model measurements are run detached with the thermal watcher.
+Effort (wall-clock): see the plan's §2. Gate: the fast tier only. The real-model measurements are run detached with the thermal watcher.
 
 ## 29.1
 
