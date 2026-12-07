@@ -1,4 +1,4 @@
-# Phase 18 — The task check (S-20): To-do
+# Phase 18 — The task check (S-20): To-do (moved to alpha.3 by the owner, 2026-12-07; not built in alpha.2)
 
 Working checklist for Phase 18 of the [alpha.2 implementation plan](../emberly-oxygen-implementation-plan-1.0.0-alpha.2.md) (M2). Tick items as they land; one phase is one commit, tests first.
 

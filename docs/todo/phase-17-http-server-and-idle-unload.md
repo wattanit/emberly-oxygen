@@ -12,7 +12,7 @@ Effort: 14 to 20 agent-hours. Gate: the fast tier only.
 
 ## 17.1
 
-- [ ] Spike first: can `tiny_http` see a client that disconnected while its request is queued or running (FR-103 asks for the next token boundary)? Write the smallest test with a real socket. If it cannot, use a small HTTP/1.1 server of our own on `std::net` (the bench client in `bench/` already speaks the protocol; no dependency is added, which Spec §15 allows by not using one it names): decide in §5 and record it in §6. Cites: FR-103, Spec §8.2, §15. Full text: the plan's task 17.1.
+- [ ] Spike first: can `tiny_http` see a client that disconnected while its request is queued or running (FR-103 asks for the next token boundary)? Write the smallest test with a real socket. If it cannot, use a small HTTP/1.1 server of our own on `std::net` (the bench client in `bench/` already speaks the protocol on `std::net`; no dependency is added): decide in §5 and record it in §6. Cites: FR-103, Spec §8.2, §15. Full text: the plan's task 17.1.
 
 ## 17.2
 

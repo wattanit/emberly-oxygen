@@ -2,7 +2,7 @@
 
 Working checklist for Phase 19 of the [alpha.2 implementation plan](../emberly-oxygen-implementation-plan-1.0.0-alpha.2.md) (M2). Tick items as they land; one phase is one commit, tests first.
 
-Proves: alpha.2 passes the alpha.1 marks again on the real model with reuse switched on, a multi-turn chat with reuse equals the cold chat on the real model, the task check has its first measurement, and the release note says what was and was not shown.
+Proves: alpha.2 passes the alpha.1 marks again on the real model with reuse switched on, a multi-turn chat with reuse equals the cold chat on the real model, the real `download` path has been shown on one small file, and the release note says what was and was not shown.
 
 Satisfies: S-17 to S-20, S-22, S-11, S-6, FR-28, HC-4, Req §11, §12, Spec §17.
 
@@ -20,7 +20,7 @@ Effort: 4 to 6, plus about 1 hour unattended agent-hours. Gate: the fast tier on
 
 ## 19.3
 
-- [ ] The real-model reuse check (S-22) in the slow tier: three multi-turn conversations (English, Thai, one with thinking on) with reuse and from an empty cache, equal in greedy tokens and in logits within the bound of decision 4; and the real-model task check of Phase 18. Both are a few minutes. Cites: S-22, S-20. Full text: the plan's task 19.3.
+- [ ] The real-model reuse check (S-22) in the slow tier: three multi-turn conversations (English, Thai, one with thinking on) with reuse and from an empty cache, equal in greedy tokens and in logits within S-17\'s per-category marks (decision 4); and one real download of `config.json` into a scratch directory (decision 7, the lead's choice), checked against the pin. A few minutes. Cites: S-22, S-20. Full text: the plan's task 19.3.
 
 ## 19.4
 
@@ -30,4 +30,4 @@ Effort: 4 to 6, plus about 1 hour unattended agent-hours. Gate: the fast tier on
 
 - [ ] Settle the SFD: list the §6 rows for the owner's bump and check the pins (`scripts/verify-pin.sh`). Owner's review, then stop and ask before merging or tagging `v1.0.0-alpha.2`. Cites: SFD, Spec §16, §19. Full text: the plan's task 19.5.
 
-Exit check: The marks pass with reuse on; S-22 holds on the real model; the task check has its measurement in §5; the note and README exist; the owner has reviewed.
+Exit check: The marks pass with reuse on; S-22 holds on the real model; the `config.json` download matches the pin; the note and README exist; the owner has reviewed.

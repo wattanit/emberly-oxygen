@@ -3,7 +3,7 @@
 Dec 7, 2026 · @Wattanit
 
 **Target release:** 1.0.0-alpha.2 (milestone M2, "a usable product")\
-**Status:** draft, for the owner's approval\
+**Status:** approved (the lead, as delegated document owner, 2026-12-07, with the owner's answers to decisions 1 to 3 of the lead's list)\
 **Owner:** Wattanit\
 **Built against:** Emberly Oxygen — Requirements 1.0 (upstream; the alpha.1 marks were written into §11 in place on 2026-12-07) and Emberly Oxygen — Technical Specification 1.0 (upstream), both as of `develop` at `495c7da`, tagged `v1.0.0-alpha.1`.
 
@@ -11,16 +11,16 @@ This is a living working document, not part of the SFD suite: it has no document
 
 Phases continue the alpha.1 numbering (14 to 19) so that every phase number, commit subject (`[phase-N]`) and to-do file name (`docs/todo/phase-N-*.md`) in the repository is unique. The effort figures are **agent-hours**: hours of focused work by the development agent with the tests running, not counting unattended runs (those are in §4) or waiting for the owner. They are estimates made before any work, with wide error bars.
 
-**What this release is.** One idea: the engine is usable every day, by a person and by other programs. A conversation reuses its cache between turns; the model can think when asked; a local OpenAI-compatible server (`serve`) offers the same engine to other programs and gives its memory back when idle; settings come from one configuration file; `download` fetches and checks the pinned model; and the task check (S-20) adds a question the logits cannot answer: does it get the answers right.
+**What this release is.** One idea: the engine is usable every day, by a person and by other programs. A conversation reuses its cache between turns; the model can think when asked; a local OpenAI-compatible server (`serve`) offers the same engine to other programs and gives its memory back when idle; settings come from one configuration file; `download` fetches and checks the pinned model; (the task check, which asks whether it gets the answers right, moved to alpha.3).
 
-**What the release does not do.** Presets and the governor (FR-94, FR-95, FR-97, S-21), any kernel or speed work, any benchmark (the full benchmark is alpha.3, owner 2026-12-07), the sustained workload, a second cache for the server (FR-104's initial choice), image input, tool calling, authentication or remote serving (Requirements §2.2, §2.3), and other models. The release note says so.
+**What the release does not do.** The task check (S-20, FR-102: moved to alpha.3 by the owner, 2026-12-07; Phase 18 below is kept for that release), presets and the governor (FR-94, FR-95, FR-97, S-21), any kernel or speed work, any benchmark (the full benchmark is alpha.3, owner 2026-12-07), the sustained workload, a second cache for the server (FR-104's initial choice), image input, tool calling, authentication or remote serving (Requirements §2.2, §2.3), and other models. The release note says so.
 
 ## 1. Working rules
 
 - **The alpha.1 rules stand** (they are in the alpha.1 plan §1 and in the owner's standing instructions): tests before code and seen to fail; one phase, one commit, `[phase-N]` subject with a body paragraph and no attribution line; Gemma-specific code only in `model/`, `chat/`, `kv/` and the kernels; `unsafe` only in `gpu/`, `meter/` and the memory mapping; no dependency beyond Specification §15; every test names the item it verifies; throwaway scripts stay out of the repository; the main checkout is not touched; nothing is pushed, merged or tagged without the owner's order at that moment.
 - **The check rule (owner, 2026-12-07).** A phase gate is the **fast tier** only (`scripts/fast-tier.sh`, about 3 to 4 minutes). **One quality run per release**, against the stored references (Phase 19), and **no new reference run**. **No benchmark in alpha.2.** A real-model check inside a phase is a few seconds in the fast tier's smoke; nothing longer runs between Phase 14 and Phase 19. The plan starts no job that the dev must wait on before Phase 19.
 - **Phases 14 to 18 may start as soon as their inputs are met** (§3); a phase does not start until the previous one it depends on has passed its exit check.
-- **Quality is judged by the alpha.1 marks** (Requirements §11) and S-22; S-20 has no threshold until the owner sets one (decision 1). The plan reports measures and never weakens a test to pass.
+- **Quality is judged by the alpha.1 marks** (Requirements §11) and S-22; S-20 is not in this release. The plan reports measures and never weakens a test to pass.
 - **The model, fixtures and stored references stay on disk.** The new worktree has no `models/`: its tests link or point to `/Users/wattanit/emberly-oxygen-wt-alpha1/models` (git-ignored, not copied) until the owner says otherwise.
 - **Work happens on `release/1.0.0-alpha.2`,** cut from `develop` at `495c7da`, in the worktree `/Users/wattanit/emberly-oxygen-wt-alpha2`.
 
@@ -32,10 +32,10 @@ Phases continue the alpha.1 numbering (14 to 19) so that every phase number, com
 | 15 | [Thinking mode](todo/phase-15-thinking-mode.md) | 5 to 8 | none |
 | 16 | [The configuration file and the download command](todo/phase-16-configuration-and-download.md) | 6 to 9 | none (no network in any test) |
 | 17 | [The HTTP server and idle unloading](todo/phase-17-http-server-and-idle-unload.md) | 14 to 20 | the fast tier's smoke only |
-| 18 | [The task check (S-20)](todo/phase-18-task-check.md) | 6 to 10 | none (the real run is Phase 19's) |
-| 19 | [Pre-release run and release](todo/phase-19-pre-release-and-release.md) | 4 to 6, plus about 1 hour unattended | about 45 minutes quality run, about 10 minutes S-22, S-6, FR-28 and S-20; unattended |
+| 18 | [The task check (S-20)](todo/phase-18-task-check.md): **moved to alpha.3 by the owner (2026-12-07)** | 0 (6 to 10 in alpha.3) | not in this release |
+| 19 | [Pre-release run and release](todo/phase-19-pre-release-and-release.md) | 3 to 5, plus about 1 hour unattended | about 40 minutes quality run, about 10 minutes S-22, S-6, FR-28 and one `config.json` download; unattended |
 
-Effort in all: about **43 to 65 agent-hours** plus about 1 hour unattended. Phase 17 (the server) is the largest and the least certain: it depends on the result of its first spike (task 17.1).
+Effort in all: about **36 to 54 agent-hours** (Phase 18 left out) plus about 1 hour unattended. Phase 17 (the server) is the largest and the least certain: it depends on the result of its first spike (task 17.1).
 
 ### Phase 14 — Cache reuse across turns (M2)
 
@@ -43,9 +43,9 @@ Effort in all: about **43 to 65 agent-hours** plus about 1 hour unattended. Phas
 
 | # | Task | Cites |
 | --- | --- | --- |
-| 14.1 | Tests first, on the tiny models: for a conversation of several turns, each turn through the engine with reuse equals the same turn from an empty cache: the same greedy tokens, the same tokens for the same seed, and logits within a bound the test measures (task 14.5 sets it). Include a turn whose rendering changes earlier tokens (a re-tokenized reply, the template's end-of-turn) and a rollback longer than the ring margin. Seen to fail against the current engine, which resets the cache at every request. | FR-93, S-22 |
+| 14.1 | Tests first, on the tiny models: for a conversation of several turns, each turn through the engine with reuse equals the same turn from an empty cache: the same greedy tokens, the same tokens for the same seed, and logits within S-17\'s per-category marks (decision 4: the owner chose the existing marks; no tighter bound is proposed; the tests also record the measured difference). Include a turn whose rendering changes earlier tokens (a re-tokenized reply, the template's end-of-turn) and a rollback longer than the ring margin. Seen to fail against the current engine, which resets the cache at every request. | FR-93, S-22 |
 | 14.2 | Settle Spec §7's long rollback by experiment before building it. The Specification says the engine recomputes "the last 1,024 positions before p" when `L - p` is over the margin. A sliding layer's recompute of position `j` needs the keys and values of `j-1023 .. j-1` in its own earlier layers, and the ring has overwritten them, so the reach grows by one window per sliding layer (25 layers). On a tiny model with a small window, show whether recomputing only the last window is exact. If it is not (the expected result), the long rollback restarts the prompt pass from position 0, which is always exact; the shortcut is a §6 row for the next bump. | FR-93, Spec §7, §3.2 |
-| 14.3 | `Decoder::rewind(p)` in `model/`: set the position to `p` when `len - p <= margin` (global entries below `p` and the ring both still valid); otherwise report that a cold pass is needed. The engine keeps the token IDs whose keys and values are in the cache; a request takes the longest common prefix `p` with them (always leaving at least the last prompt token to compute, so there are logits), rewinds, and runs the prompt pass from `p`. A failed or cancelled request leaves the cache and its token list consistent (the tokens actually fed), never half-described. | FR-93, FR-36, Spec §7 |
+| 14.3 | `Decoder::rewind(p)` in `model/`: set the position to `p` when `len - p <= margin` (global entries below `p` and the ring both still valid); otherwise report that a cold pass is needed. The engine keeps the token IDs whose keys and values are in the cache; a request takes the longest common prefix `p` with them (always leaving at least the last prompt token to compute, so there are logits), rewinds, and runs the prompt pass from `p`. The engine\'s default margin becomes 1,024 and its default context 32,768 (decisions 2 and 3; the cap of 8,192 goes). A failed or cancelled request leaves the cache and its token list consistent (the tokens actually fed), never half-described. | FR-93, FR-36, Spec §7 |
 | 14.4 | `Session` gives the engine the whole rendered prompt each turn (it already renders the whole history, FR-35) and no longer assumes an empty cache. `RunStats` gains the number of prompt tokens reused and computed, printed by `--stats` (FR-99) and recorded for S-22. The negative controls: a rollback not done, a position off by one, and the ring's margin not honoured are each seen to fail the S-22 tests. | FR-35, FR-99, S-22, Spec §17 |
 | 14.5 | Measure the reuse noise on the real model in the fast tier's smoke only (one two-turn chat, seconds): the second turn computes fewer tokens than the first prompt and its greedy tokens equal the cold ones. Set S-22's logit bound from the tiny-model and smoke measurements as a proposal in §5 (decision 4). Gate: fast tier. | S-22, Spec §17 |
 
@@ -94,7 +94,7 @@ Effort in all: about **43 to 65 agent-hours** plus about 1 hour unattended. Phas
 
 **Exit check:** Validation, shape, streaming, disconnect, queue, reuse and idle tests pass over a real local socket; the server binds only `127.0.0.1`; S-8 holds; fast tier passes.
 
-### Phase 18 — The task check (S-20) (M2)
+### Phase 18 — The task check (S-20): moved to alpha.3 by the owner (2026-12-07; not built in alpha.2)
 
 **Proves:** A fixed set of about 40 chat tasks with exact answers is run by the engine, scored, and reported in the harness, and the owner has a measurement to set S-20's threshold from. **Satisfies:** FR-102, S-20, FR-7, FR-3, Spec §11. **Out of scope:** a new reference run (unless the owner chooses option (b) of decision 1), the S-21 preset sweep (alpha.3).
 
@@ -108,17 +108,17 @@ Effort in all: about **43 to 65 agent-hours** plus about 1 hour unattended. Phas
 
 ### Phase 19 — Pre-release run and release (M2)
 
-**Proves:** alpha.2 passes the alpha.1 marks again on the real model with reuse switched on, a multi-turn chat with reuse equals the cold chat on the real model, the task check has its first measurement, and the release note says what was and was not shown. **Satisfies:** S-17 to S-20, S-22, S-11, S-6, FR-28, HC-4, Req §11, §12, Spec §17. **Out of scope:** any benchmark (moved to alpha.3), new reference runs, the 32k S-6 repeat unless the owner asks.
+**Proves:** alpha.2 passes the alpha.1 marks again on the real model with reuse switched on, a multi-turn chat with reuse equals the cold chat on the real model, the real `download` path has been shown on one small file, and the release note says what was and was not shown. **Satisfies:** S-17 to S-19, S-22, S-11, S-6, FR-28, FR-106, HC-4, Req §11, §12, Spec §17. **Out of scope:** any benchmark (moved to alpha.3), new reference runs, the 32k S-6 repeat unless the owner asks.
 
 | # | Task | Cites |
 | --- | --- | --- |
 | 19.1 | Fast tier on the final tree and a clean `git status`. | Spec §17 |
 | 19.2 | One quality run against the stored references, once, detached with the thermal watcher: `scripts/quality.sh real` with `--marks alpha1` (about 40 minutes), and the existing S-6 and FR-28 tests on the prompts of 590 tokens or fewer (about 5 minutes). Any failure is investigated with the divergence report (FR-6); a mark is not weakened and no rule is added. No new reference run is made. | S-17 to S-19, S-11, S-6, FR-28, HC-4 |
-| 19.3 | The real-model reuse check (S-22) in the slow tier: three multi-turn conversations (English, Thai, one with thinking on) with reuse and from an empty cache, equal in greedy tokens and in logits within the bound of decision 4; and the real-model task check of Phase 18. Both are a few minutes. | S-22, S-20 |
+| 19.3 | The real-model reuse check (S-22) in the slow tier: three multi-turn conversations (English, Thai, one with thinking on) with reuse and from an empty cache, equal in greedy tokens and in logits within S-17\'s per-category marks (decision 4); and one real download of `config.json` into a scratch directory (decision 7, the lead's choice), checked against the pin. A few minutes. | S-22, S-20 |
 | 19.4 | Release note `docs/releases/1.0.0-alpha.2.md` and the README: what changed, what was measured and against what, what was learned, and plainly that alpha.2 has no presets or governor, no speed work and no benchmark (the speed figures of alpha.1 stand and are not repeated); the reuse saving is reported as computed tokens, not as speed. A second `serve` check by hand is left to the owner. | Req §12, FR-100 |
 | 19.5 | Settle the SFD: list the §6 rows for the owner's bump and check the pins (`scripts/verify-pin.sh`). Owner's review, then stop and ask before merging or tagging `v1.0.0-alpha.2`. | SFD, Spec §16, §19 |
 
-**Exit check:** The marks pass with reuse on; S-22 holds on the real model; the task check has its measurement in §5; the note and README exist; the owner has reviewed.
+**Exit check:** The marks pass with reuse on; S-22 holds on the real model; the `config.json` download matches the pin; the note and README exist; the owner has reviewed.
 
 ## 3. Order and dependencies
 
@@ -145,7 +145,7 @@ Every figure is an **estimate**, except where it is marked as measured in alpha.
 | Quality run against the stored references (S-17 to S-19, S-11, marks) | Phase 19, once | about 40 minutes | measured in alpha.1: 2,345 seconds, 36 minutes of it the 32k prompt |
 | S-6 and FR-28 on the prompts of 590 tokens or fewer | Phase 19, once | about 5 minutes | measured in alpha.1: 268 seconds and 15 seconds |
 | S-22 on the real model (three conversations, with reuse and cold) | Phase 19, once | 5 to 10 minutes | estimate: short conversations at 15 to 28 tokens/s |
-| Task check on the real model (about 40 tasks, up to 48 tokens each) | Phase 19, once | 3 to 5 minutes | estimate: about 40 replies at 15 to 28 tokens/s |
+| A real download of `config.json` (about 1 KB) | Phase 19, once | seconds | decision 7 |
 | A reference run of the task set (only if decision 1 chooses (b)) | on the owner's go, CPU only, 6 threads | 35 to 45 minutes | the same-weights pass over 30 layers took 38 seconds per stage whatever the token count (alpha.1 §6); about 50 stages (a prompt stage and 48 decode steps) plus compute |
 | Benchmarks | none in alpha.2 | | moved to alpha.3 (owner, 2026-12-07) |
 | A real `download` of the 14.4 GB model | not planned (decision 7) | 3 to 25 minutes | link speed unknown |
@@ -182,23 +182,28 @@ Recorded for the upstream owner, who absorbs it at the next bump; rows are added
 | Drafting (FR-92, Spec §3.2) | The default context is at least 32,768 in FR-92 and 8,192 in the alpha.1 engine. | Per decision 2: either the engine default becomes 32,768 or FR-92's default is stated as the engine's measured choice. |
 | Drafting (Spec §13, C-1, §8.2) | §8.2 turns `x_oxygen` statistics on by "the server's statistics setting", but C-1 and §13 do not list it, nor the sampling defaults, and nothing says what an unknown key or a preset key before M3 does. | §13 lists the statistics setting; an unknown key is an error naming it and the file (FR-30's reason); preset keys are accepted from M3. |
 | Drafting (FR-102, Spec §11) | FR-102 gives "a short program that must run" as an example; §11 chooses "what does this code print" so the harness needs no interpreter (FR-7). The reference side of S-20 needs a reference run of the task set. | FR-102 can say the code tasks ask what a program prints; and S-20 can be worded as a share against known answers (decision 1). |
-| Drafting (S-22, S-17) | S-22 says reuse's logits are "within S-17's logit bound", but S-17's bound is per prompt category and set as a mark for the engine against the same weights, far looser than the noise between a reused and a cold run of the same engine. | S-22 can carry its own bound, set by the 0.x rule from the first measurement (decision 4). |
+| Drafting (S-22, S-17) | S-22 says reuse's logits are "within S-17's logit bound", but S-17's bound is per prompt category and set as a mark for the engine against the same weights, far looser than the noise between a reused and a cold run of the same engine. | The owner chose S-17\'s per-category marks as S-22\'s bound (2026-12-07); S-22 can say "within the marks of S-17 for the category of the conversation". |
 | Drafting (FR-106, Spec §4, §15) | `download` needs the pin at run time, the host's address, whether it resumes, and what "published sizes and hashes" means (the large files' SHA-256 from the host, the small files' git blob IDs: alpha.1's `model-pin.toml` records both). | §4 or §15 say the pin is built into the binary, the download is anonymous, resumes a partial file by a range request and renames it only when its size and hash match. |
 | Drafting (Spec §8.2) | §8.2 does not give the error body, the status codes, what other paths return, a request size limit, whether `usage` appears in a non-streamed reply, or what a `thinking` field does to reuse (it changes the system turn, so the prefix, so a cold pass). | §8.2 can state OpenAI's error shape, 404 for other paths, a request limit (initial 1 MB), `usage` in every reply, and that a changed `thinking` is a new conversation. |
 | Drafting (Spec §15, §8.2) | `tiny_http` may not show a client that disconnected while queued (task 17.1). | If it cannot, §15 drops `tiny_http` and §8.2 describes a small server on `std::net`. |
 
 ## 7. Open Questions
 
-Each names its resolver. None is decided by this plan.
+Each named its resolver. **All eight were resolved on 2026-12-07** (the owner answered "1a, 2b, 3b" to the lead's three questions; the lead decided the rest as the plan\'s recommendations, as delegated), so the section is a record. The original options and their reasons are in the draft, commit `8c819eb`.
 
-1. **How S-20 is measured and its threshold set (owner).** S-20 as worded compares the engine's share of correct answers with the reference library's on the same weights, less a margin of one task in twenty, and has no threshold. Options: (a) **engine only**: the engine answers about 40 tasks with known exact answers (3 to 5 minutes on the real model, no new reference run); the first share is the measurement, and the mark is set by the 0.x rule (the shortfall doubled: at 36 of 40 correct, a mark of 32 of 40), with S-20 reworded at the next bump as a share against known answers; (b) as worded: also run the reference on the same tasks, one resumable CPU session of about 35 to 45 minutes on the owner's go, and judge "at least the reference less one task in twenty"; (c) put S-20 off to alpha.3 (it needs no speed work, so this only moves a few hours). Recommendation: (a). It costs minutes instead of an hour of CPU and a go, it keeps the owner's rule of no new reference runs, and the engine's absolute share is what a user feels; use (b) later only if the engine's share lands near a boundary that a comparison would explain.
-2. **The default context length of `chat` and `serve` (owner).** Options: (a) keep 8,192 (cache 0.59 GB); (b) 32,768 as FR-92 says (cache 1.09 GB, memory within FR-91's 16 GB with the 14.4 GB weights); (c) 16,384. Recommendation: (b): it is the Requirements' own default, it costs about 0.5 GB of memory and no speed on short chats, and with reuse a long conversation recomputes only its new turns. The alpha.1 cap of 8,192 has no recorded reason.
-3. **The ring margin, which sets how far a turn may rewind and still reuse the cache (owner, with the lead).** Today 511 (the CLI) and 1,024 in the Specification. Options: (a) 511; (b) 1,024 as Specification §3.2 and §7 say (1.09 GB at 32,768); (c) 4,096 (1.72 GB; a thinking turn of up to about 4,000 tokens still reuses its prefix). Recommendation: (b) for alpha.2 and measure in alpha.3; if thinking chats are the owner's main use, (c) is the one to choose, at 0.6 GB more. A change from 511 means Phase 19's one quality run uses the new margin.
-4. **S-22's logit bound (owner).** Options: (a) a bound set by the 0.x rule from Phase 14's measurement of reused against cold logits on the tiny models and in the real-model smoke, with the number reported to the owner at the end of Phase 14; (b) S-17's category marks (too loose to catch a fault); (c) bit-identical logits (only possible when the chunking is equal, which reuse changes). Recommendation: (a).
-5. **Defaults of the settings (owner; the Specification's initial values).** Port 8484, idle unload after 15 minutes, `x_oxygen` statistics off, thinking off. Options: (a) keep them; (b) change one. Recommendation: (a).
-6. **A server of our own in place of `tiny_http` if the spike requires it (owner, Specification §15).** Options: (a) yes, a small HTTP/1.1 server on `std::net` if task 17.1 shows `tiny_http` cannot see a disconnect; (b) keep `tiny_http` and accept that a client that disconnects while queued is noticed only when its turn comes. Recommendation: (a): FR-103 asks for the drop, and the code needs no new dependency.
-7. **A real run of `download` (owner, with the network).** Options: (a) none in alpha.2: the tests run against a local test server, `download --check` verifies the files on disk, and the owner tries the real command when convenient; (b) the dev downloads one small file (`config.json`, about 1 KB) from the real host into a scratch directory in Phase 19, to show the real endpoint works; (c) the dev downloads the whole model (14.4 GB) into a scratch directory, 3 to 25 minutes. Recommendation: (b): it is a connection the owner has to allow once, it proves the host and the redirect handling, and it leaves the 14.4 GB alone.
-8. **What to cut, if more speed is wanted (owner).** Options: (a) all six phases, about 43 to 65 agent-hours; (b) move Phase 18 (S-20) to alpha.3 (saves 6 to 10 agent-hours and about 10 minutes of Phase 19); (c) also leave idle unloading to alpha.3 (saves 4 to 6). Recommendation: (a), since these are M2 as the Specification names it; (b) is the first cut.
+### Resolved
+
+- **1. How S-20 is measured (owner, 2026-12-07): option (a).** The engine is scored against known answers with no reference run. Because of decision 8 it is not built in alpha.2.
+- **2. Default context (lead, 2026-12-07): option (b), 32,768** (FR-92). The engine\'s `DEFAULT_CONTEXT_CAP` of 8,192 is removed (task 14.3).
+- **3. Ring margin (lead, 2026-12-07): option (b), 1,024** (Specification §3.2, §7), in the engine and the command line (today 511). The cache is 1.091 GB at 32,768 positions. The one quality run (Phase 19) therefore uses margin 1,024, not the 511 of alpha.1\'s run.
+- **4. S-22\'s logit bound (owner, 2026-12-07): option (b), S-17\'s existing per-category marks.** No tighter bound is proposed; the tests record the measured difference in §5 for the record.
+- **5. Setting defaults (lead): the Specification\'s:** port 8484, idle unload after 15 minutes, `x_oxygen` statistics off, thinking off.
+- **6. A server of our own (lead): allowed** if task 17.1 shows `tiny_http` cannot see a disconnect; no new dependency.
+- **7. The real `download` check (lead): `config.json` only,** into a scratch directory in Phase 19; the 14.4 GB model is not downloaded.
+- **8. Scope (owner, 2026-12-07): option (b).** **Phase 18 (the task check, S-20, FR-102) moves to alpha.3** and alpha.2 has no task check. Phase 18 below and its to-do file stay as the alpha.3 starting point, marked as not built. Effort for alpha.2 becomes about 36 to 54 agent-hours.
+- **Phase numbers (lead): 14 to 19 kept,** with 18 not built in this release.
+
+**Still open:** nothing for the owner. Questions that come up in the build go to §6 and here with a recommendation, and the recommended option is taken.
 
 ## 8. Requirement coverage
 
@@ -209,6 +214,6 @@ Each names its resolver. None is decided by this plan.
 | Settings and download | C-1, FR-105, FR-106, FR-89 | 16, 17 |
 | The HTTP API | FR-103, FR-104, FR-105, FR-90, FR-30, A-2, HC-5 | 17 |
 | Idle behaviour and unloading | FR-98 | 17 |
-| The task check | FR-102, S-20 | 18, 19 |
+| The task check | FR-102, S-20 | moved to alpha.3 (owner, 2026-12-07) |
 | Quality kept | S-17 to S-19, S-11, S-6, FR-28, S-8 | 17, 19 |
-| Not in M2 | FR-94, FR-95, FR-97, S-21, HC-6's presets, FR-100 and the benchmarks (alpha.3), the sustained check (before 1.0.0) | alpha.3 and later |
+| Not in alpha.2 | FR-102, S-20 (alpha.3), FR-94, FR-95, FR-97, S-21, HC-6's presets, FR-100 and the benchmarks (alpha.3), the sustained check (before 1.0.0) | alpha.3 and later |

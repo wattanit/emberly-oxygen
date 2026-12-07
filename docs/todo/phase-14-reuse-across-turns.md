@@ -12,7 +12,7 @@ Effort: 8 to 12 agent-hours. Gate: the fast tier only.
 
 ## 14.1
 
-- [ ] Tests first, on the tiny models: for a conversation of several turns, each turn through the engine with reuse equals the same turn from an empty cache: the same greedy tokens, the same tokens for the same seed, and logits within a bound the test measures (task 14.5 sets it). Include a turn whose rendering changes earlier tokens (a re-tokenized reply, the template's end-of-turn) and a rollback longer than the ring margin. Seen to fail against the current engine, which resets the cache at every request. Cites: FR-93, S-22. Full text: the plan's task 14.1.
+- [ ] Tests first, on the tiny models: for a conversation of several turns, each turn through the engine with reuse equals the same turn from an empty cache: the same greedy tokens, the same tokens for the same seed, and logits within S-17\'s per-category marks (decision 4: the owner chose the existing marks; no tighter bound is proposed; the tests also record the measured difference). Include a turn whose rendering changes earlier tokens (a re-tokenized reply, the template's end-of-turn) and a rollback longer than the ring margin. Seen to fail against the current engine, which resets the cache at every request. Cites: FR-93, S-22. Full text: the plan's task 14.1.
 
 ## 14.2
 
@@ -20,7 +20,7 @@ Effort: 8 to 12 agent-hours. Gate: the fast tier only.
 
 ## 14.3
 
-- [ ] `Decoder::rewind(p)` in `model/`: set the position to `p` when `len - p <= margin` (global entries below `p` and the ring both still valid); otherwise report that a cold pass is needed. The engine keeps the token IDs whose keys and values are in the cache; a request takes the longest common prefix `p` with them (always leaving at least the last prompt token to compute, so there are logits), rewinds, and runs the prompt pass from `p`. A failed or cancelled request leaves the cache and its token list consistent (the tokens actually fed), never half-described. Cites: FR-93, FR-36, Spec §7. Full text: the plan's task 14.3.
+- [ ] `Decoder::rewind(p)` in `model/`: set the position to `p` when `len - p <= margin` (global entries below `p` and the ring both still valid); otherwise report that a cold pass is needed. The engine keeps the token IDs whose keys and values are in the cache; a request takes the longest common prefix `p` with them (always leaving at least the last prompt token to compute, so there are logits), rewinds, and runs the prompt pass from `p`. The engine\'s default margin becomes 1,024 and its default context 32,768 (decisions 2 and 3; the cap of 8,192 goes). A failed or cancelled request leaves the cache and its token list consistent (the tokens actually fed), never half-described. Cites: FR-93, FR-36, Spec §7. Full text: the plan's task 14.3.
 
 ## 14.4
 
