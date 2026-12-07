@@ -40,6 +40,11 @@ pub struct EngineOptions {
     /// After this long with no request the engine drops the weights and the cache, and the next request loads them
     /// again (FR-98); `None` keeps the model loaded.
     pub idle_unload: Option<Duration>,
+    /// Reuse the cache of the request before for a prompt that begins the same way (FR-93). Off, every request is read
+    /// from the first token, which is how a benchmark measures a prompt against engines that keep nothing.
+    pub reuse: bool,
+    /// The comfort settings (Spec §9); `None` is the `balanced` preset.
+    pub comfort: Option<crate::governor::Comfort>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +104,11 @@ pub struct Finish {
     pub thermal_start: crate::meter::ThermalState,
     pub thermal_end: crate::meter::ThermalState,
     pub memory_bytes: Option<u64>,
+    /// Idle time spent reading the previous reply into the cache since the request before, and the positions (23.2).
+    pub idle_prefill: Duration,
+    pub idle_prefill_tokens: usize,
+    /// The preset, the limits and what they cost this request.
+    pub governor: crate::governor::Report,
 }
 
 impl Finish {
@@ -114,8 +124,25 @@ impl Finish {
             thermal_start: self.thermal_start,
             thermal_end: self.thermal_end,
             memory_bytes: self.memory_bytes,
+            idle_prefill: self.idle_prefill,
+            idle_prefill_tokens: self.idle_prefill_tokens,
+            governor: Some(self.governor.clone()),
         }
     }
+}
+
+/// What a warm-up did (plan task 23.2): the cache is read ahead to `tokens`, between requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WarmReport {
+    /// Positions computed.
+    pub computed: usize,
+    /// Positions of the tokens already in the cache.
+    pub reused: usize,
+    /// Why nothing was computed: the rollback is longer than the margin (the next request starts from 0 as it
+    /// would have without the warm-up), the tokens do not fit, or there was nothing to add.
+    pub skipped: Option<&'static str>,
+    /// Stopped before the end because a request arrived or the caller cancelled; the cache holds what was computed.
+    pub cancelled: bool,
 }
 
 pub enum Event {
@@ -126,6 +153,7 @@ pub enum Event {
 
 enum Message {
     Generate(Request, Sender<Event>),
+    Warm(Vec<u32>, Arc<AtomicBool>, Sender<WarmReport>),
     Shutdown,
 }
 
@@ -173,6 +201,16 @@ impl Engine {
     pub fn submit(&self, request: Request) -> Result<Receiver<Event>, EngineError> {
         let (tx, rx) = channel();
         self.tx.send(Message::Generate(request, tx)).map_err(|_| EngineError::Stopped)?;
+        Ok(rx)
+    }
+
+    /// Reads `tokens` into the cache ahead of the next request, on the engine thread between requests: the longest
+    /// prefix the cache shares with them is kept, and the rest is computed a chunk at a time, stopping at once when a
+    /// request arrives or `cancel` is set. Skipped (nothing computed) when more than the margin would be given up or the
+    /// tokens fill the context. The report arrives on the receiver; dropping it is fine.
+    pub fn warm(&self, tokens: Vec<u32>, cancel: Arc<AtomicBool>) -> Result<Receiver<WarmReport>, EngineError> {
+        let (tx, rx) = channel();
+        self.tx.send(Message::Warm(tokens, cancel, tx)).map_err(|_| EngineError::Stopped)?;
         Ok(rx)
     }
 
@@ -236,6 +274,10 @@ fn serve(dir: PathBuf, mut options: EngineOptions, rx: Receiver<Message>, ready:
     while let Next::Unloaded = next {
         match rx.recv() {
             Ok(Message::Generate(request, events)) => next = loaded_period(&dir, &mut options, &rx, None, Some((request, events)), &computed, &loaded),
+            // a warm-up does not wake an unloaded engine
+            Ok(Message::Warm(_, _, report)) => {
+                let _ = report.send(WarmReport { skipped: Some("the model is unloaded"), ..WarmReport::default() });
+            }
             Ok(Message::Shutdown) | Err(_) => break,
         }
     }
@@ -290,13 +332,17 @@ fn loaded_period(
     }
     loaded.store(true, Ordering::SeqCst);
     let mut meter = Meter::system();
+    let comfort = options.comfort.unwrap_or_default();
     let chunk = 512.min(margin + 1);
     // the tokens whose keys and values the decoder holds, in order: always as many as `decoder.len()`
     let mut cached: Vec<u32> = Vec::new();
     let mut first = first;
+    // a message that arrived while a warm-up was running, handled next
+    let mut pending: Option<Message> = None;
+    let (mut idle_time, mut idle_tokens) = (Duration::ZERO, 0usize);
     loop {
-        let message = match first.take() {
-            Some((request, events)) => Message::Generate(request, events),
+        let message = match first.take().map(|(request, events)| Message::Generate(request, events)).or_else(|| pending.take()) {
+            Some(m) => m,
             // blocks here while idle: no polling; with an idle period the wait ends after it
             None => match options.idle_unload {
                 Some(period) => match rx.recv_timeout(period) {
@@ -319,10 +365,23 @@ fn loaded_period(
         };
         match message {
             Message::Shutdown => return Next::Shutdown,
+            Message::Warm(_, _, report) if !options.reuse => {
+                let _ = report.send(WarmReport { skipped: Some("cache reuse is off"), ..WarmReport::default() });
+            }
+            Message::Warm(tokens, cancel, report) => {
+                let started = Instant::now();
+                let r = warm(&mut decoder, &mut cached, margin, chunk, options.context, &tokens, &cancel, rx, &mut pending);
+                if r.computed > 0 {
+                    idle_time += started.elapsed();
+                    idle_tokens += r.computed;
+                }
+                tracing::info!(target: "oxygen::engine", computed = r.computed, reused = r.reused, cancelled = r.cancelled, skipped = r.skipped.unwrap_or(""), "cache read ahead");
+                let _ = report.send(r);
+            }
             Message::Generate(request, events) => {
                 let report_here = std::mem::take(&mut report_load);
                 let before = computed.load(Ordering::SeqCst);
-                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, chunk, options.context, request, &events, computed);
+                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, &comfort, options.reuse, chunk, options.context, request, &events, computed);
                 if outcome.is_err() && computed.load(Ordering::SeqCst) != before {
                     // a pass that began and failed may leave the cache half written: it is not reused (a request
                     // refused before computing leaves the cache as it was)
@@ -334,6 +393,8 @@ fn loaded_period(
                         if report_here {
                             finish.load_time = Some(load_time);
                         }
+                        finish.idle_prefill = std::mem::take(&mut idle_time);
+                        finish.idle_prefill_tokens = std::mem::take(&mut idle_tokens);
                         tracing::info!(target: "oxygen::engine", prompt = finish.prompt_tokens, generated = finish.generated_tokens, first_token_ms = finish.time_to_first_token.as_millis() as u64, "request finished");
                         let _ = events.send(Event::Finished(finish));
                     }
@@ -352,6 +413,8 @@ fn generate(
     cached: &mut Vec<u32>,
     margin: usize,
     meter: &mut Meter,
+    comfort: &crate::governor::Comfort,
+    reuse: bool,
     chunk: usize,
     context: usize,
     mut request: Request,
@@ -373,6 +436,9 @@ fn generate(
             thermal_start: thermal_state(),
             thermal_end: thermal_state(),
             memory_bytes: None,
+            idle_prefill: Duration::ZERO,
+            idle_prefill_tokens: 0,
+            governor: crate::governor::Report { preset: comfort.preset.to_owned(), limits: comfort.limits, binding: Default::default() },
         });
     }
     // everything that can be refused is refused before anything is computed (FR-18)
@@ -397,7 +463,7 @@ fn generate(
     // the longest common prefix with the cache, leaving the last prompt position to compute (its logits start the
     // reply); used when no more than `margin` cached positions are given up, else from 0
     let common = cached.iter().zip(&request.prompt).take_while(|(a, b)| a == b).count().min(request.prompt.len() - 1);
-    let reused = if cached.len() - common <= margin && decoder.rewind(common).is_ok() { common } else { 0 };
+    let reused = if reuse && cached.len() - common <= margin && decoder.rewind(common).is_ok() { common } else { 0 };
     if reused == 0 {
         decoder.reset();
     }
@@ -408,6 +474,13 @@ fn generate(
     let mut history = request.prompt.clone();
     let (mut generated, mut first_at) = (0usize, None);
     let mut reason = StopReason::Length;
+    let mut gov = crate::governor::Governor::new(comfort.limits, crate::governor::Params::default());
+    // the power over each interval comes from a meter of its own, so the reply's own interval is not cut
+    let mut power_meter = comfort.limits.power_watts.map(|_| Meter::system());
+    if let Some(m) = power_meter.as_mut() {
+        m.start();
+    }
+    let gov_clock = Instant::now();
     while generated < request.max_new_tokens {
         let token = match generator.as_mut() {
             Some(g) => g.choose(&logits, &history, &request.sampling).map_err(|e| e.to_string())?,
@@ -431,6 +504,24 @@ fn generate(
             break;
         }
         if generated < request.max_new_tokens {
+            let now = gov_clock.elapsed();
+            if gov.due(now) {
+                let watts = power_meter.as_mut().and_then(|m| {
+                    let e = m.stop().ok();
+                    m.start();
+                    e.and_then(|e| e.package_watts().or(e.gpu_watts()))
+                });
+                gov.sample(crate::governor::Sample { at: now, thermal: thermal_state(), watts });
+            }
+            let since_first = first_at.map_or(Duration::ZERO, |t| t.elapsed());
+            let delay = gov.next_delay(generated, since_first);
+            if !delay.is_zero() {
+                crate::governor::wait(delay, &|| request.cancel.load(Ordering::SeqCst));
+                if request.cancel.load(Ordering::SeqCst) {
+                    reason = StopReason::Cancelled;
+                    break;
+                }
+            }
             logits = decoder.step(token).map_err(step_failed)?;
         }
     }
@@ -453,7 +544,64 @@ fn generate(
         thermal_start,
         thermal_end: thermal_state(),
         memory_bytes: memory_footprint(),
+        idle_prefill: Duration::ZERO,
+        idle_prefill_tokens: 0,
+        governor: crate::governor::Report { preset: comfort.preset.to_owned(), limits: comfort.limits, binding: gov.binding(generated, end.duration_since(first)) },
     })
+}
+
+/// Reads `tokens` into the cache between requests (task 23.2). The cache is left holding exactly the positions that
+/// were computed, so a cancel, a failure or a request arriving at any chunk boundary leaves it consistent; a failed
+/// pass drops it (the next request starts from 0).
+#[allow(clippy::too_many_arguments)]
+fn warm(decoder: &mut Decoder<'_>, cached: &mut Vec<u32>, margin: usize, chunk: usize, context: usize, tokens: &[u32], cancel: &AtomicBool, rx: &Receiver<Message>, pending: &mut Option<Message>) -> WarmReport {
+    let skip = |reason| WarmReport { skipped: Some(reason), ..WarmReport::default() };
+    if tokens.is_empty() || tokens.len() >= context {
+        return skip("the tokens do not fit the context");
+    }
+    if tokens.iter().any(|&t| t as usize >= decoder_vocab(decoder)) {
+        return skip("a token is outside the vocabulary");
+    }
+    let common = cached.iter().zip(tokens).take_while(|(a, b)| a == b).count();
+    if common == tokens.len() {
+        return WarmReport { reused: common, skipped: Some("the cache already holds them"), ..WarmReport::default() };
+    }
+    // the same rule as a request: no more than `margin` cached positions given up
+    if cached.len() - common > margin || decoder.rewind(common).is_err() {
+        return skip("the rollback is longer than the margin");
+    }
+    cached.truncate(common);
+    let mut report = WarmReport { reused: common, ..WarmReport::default() };
+    let mut at = common;
+    while at < tokens.len() {
+        if cancel.load(Ordering::SeqCst) {
+            report.cancelled = true;
+            break;
+        }
+        match rx.try_recv() {
+            Ok(m) => {
+                *pending = Some(m);
+                report.cancelled = true;
+                break;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                report.cancelled = true;
+                break;
+            }
+        }
+        let end = (at + chunk).min(tokens.len());
+        if decoder.prefill(&tokens[at..end], chunk, Logits::Last).is_err() {
+            decoder.reset();
+            cached.clear();
+            report.cancelled = true;
+            return report;
+        }
+        cached.extend_from_slice(&tokens[at..end]);
+        report.computed += end - at;
+        at = end;
+    }
+    report
 }
 
 fn decoder_vocab(decoder: &Decoder<'_>) -> usize {

@@ -122,3 +122,29 @@ fn c1_an_unknown_key_a_wrong_type_and_a_value_out_of_range_are_errors_naming_the
     assert!(r.stderr.contains("none.toml") && r.stderr.contains("cannot read"), "{}", r.stderr);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn fr94_the_file_gives_the_preset_and_the_limits_the_command_line_wins_and_the_log_says_where_each_came_from() {
+    let _g = one_at_a_time();
+    let dir = scratch("comfort");
+    let text = format!("model_dir = \"{}\"\npreset = \"cool\"\nthermal_limit = \"nominal\"\nspeed_cap_tokens_per_second = 500\n", model());
+    let r = chat_with_file(&dir, &text, &[]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let line = settings_line(&r);
+    for needle in ["preset = cool (config file)", "thermal_limit = nominal (config file)", "speed_cap_tokens_per_second = 500 (config file)"] {
+        assert!(line.contains(needle), "{needle:?} not in {line}");
+    }
+    let r = chat_with_file(&dir, &text, &["--preset", "max", "--thermal-limit", "fair"]);
+    let line = settings_line(&r);
+    for needle in ["preset = max (command line)", "thermal_limit = fair (command line)", "speed_cap_tokens_per_second = 500 (config file)"] {
+        assert!(line.contains(needle), "{needle:?} not in {line}");
+    }
+    let r = chat_with_file(&dir, &format!("model_dir = \"{}\"\n", model()), &[]);
+    assert!(settings_line(&r).contains("preset = balanced (default)"), "{}", r.stderr);
+    for (bad, key) in [("preset = \"turbo\"", "preset"), ("thermal_limit = \"hot\"", "thermal_limit"), ("power_limit_watts = 0", "power_limit_watts"), ("speed_cap_tokens_per_second = -1", "speed_cap_tokens_per_second")] {
+        let r = chat_with_file(&dir, &format!("model_dir = \"{}\"\n{bad}\n", model()), &[]);
+        assert_eq!(r.code, 1, "{bad}");
+        assert!(r.stderr.contains(key) && r.stderr.contains("config.toml"), "{bad}: {}", r.stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

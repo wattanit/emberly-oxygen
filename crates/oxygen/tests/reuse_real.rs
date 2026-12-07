@@ -69,7 +69,7 @@ fn through_the_engine(engine: &Engine, tokenizer: &SpmTokenizer, stops: &Stops, 
 fn s22_three_conversations_reply_the_same_with_reuse_as_from_an_empty_cache_on_the_real_model() {
     let _hw = hardware();
     let Some(_gpu) = gpu() else { return };
-    let engine = Engine::start(&dir(), EngineOptions { context: CONTEXT, margin: MARGIN, kv_budget: None, idle_unload: None }).unwrap();
+    let engine = Engine::start(&dir(), EngineOptions { context: CONTEXT, margin: MARGIN, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).unwrap();
     let tokenizer = SpmTokenizer::load(&dir()).unwrap();
     let stops = Stops::load(&dir(), &tokenizer).unwrap();
     for c in &CONVERSATIONS {

@@ -1,24 +1,19 @@
 //! The benchmark harness (plan tasks 12.2 to 12.4; FR-8, FR-9, FR-10, FR-99, S-7, Spec §12): the row builder and the
 //! refusal of a debug build, the spread, the HTTP and event-stream client against a fake local server, the request and
-//! the events of the baselines' API, the workloads' sizes, the process guard, and our engine on the tiny model through
-//! the whole loop. Nothing here starts a baseline or measures anything of the real model.
+//! the events of the baselines' API, the workloads' sizes, the process guard, and (our engine through `serve` is tested with the command line, in the CLI crate). Nothing here starts a baseline or measures anything of the real model.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use emberly_oxygen::bench::drivers::{Driver, Ours, Reply, Server, Tally};
+use emberly_oxygen::bench::drivers::{Driver, Http, Reply, Server, Tally};
 use emberly_oxygen::bench::http::{self, Chunked};
 use emberly_oxygen::bench::openai::{parse_event, request_body, Event, Msg};
 use emberly_oxygen::bench::row::{self, spread, Conditions, EngineFacts, Machine};
-use emberly_oxygen::bench::run::{self, Idle, Measurement, Plan};
-use emberly_oxygen::bench::workload::{self, build, passage, Workload, CANNED_REPLY};
-use emberly_oxygen::meter::{Energy, Meter};
+use emberly_oxygen::bench::run::{self, Idle, Measurement};
+use emberly_oxygen::bench::workload::{self, build, passage, CANNED_REPLY};
+use emberly_oxygen::meter::Energy;
 use serde_json::{json, Value};
-
-mod hardware;
-use hardware::{gpu, hardware};
 
 fn conditions() -> Conditions {
     Conditions {
@@ -385,44 +380,64 @@ fn a_started_server_is_killed_when_it_goes_out_of_scope() {
     std::fs::remove_file(&log).ok();
 }
 
-// ---- our engine through the whole loop ----
+// ---- the cache flush ----
 
-fn tiny() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny/tiny-q40")
+/// A server that answers every request with one token and keeps the bodies of the POSTs it was sent.
+fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = bodies.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen).into_owned();
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let length: usize = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0);
+                    if seen.len() >= split + 4 + length || n == 0 {
+                        if text.starts_with("POST") {
+                            kept.lock().unwrap().push(text[split + 4..].to_owned());
+                            let events = [chunk("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"), chunk("data: [DONE]\n\n"), b"0\r\n\r\n".to_vec()].concat();
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+                            let _ = stream.write_all(&events);
+                        } else {
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        }
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+        }
+    });
+    (addr, bodies)
 }
 
 #[test]
-fn fr8_our_engine_answers_through_the_loop_and_every_row_is_well_formed() {
-    if gpu().is_none() {
-        return;
-    }
-    let _lock = hardware();
-    let mut ours = Ours::start(&tiny(), 400, 8).unwrap();
-    let w: Workload = build("short-chat", &[24, 48], 8, &|m| ours.count(m).unwrap()).unwrap();
-    let first = ours.chat(&w.messages(0), 8).unwrap();
-    assert!(first.tokens > 0 && first.first_token > Duration::ZERO);
-    assert_eq!(first.prompt_tokens, Some(ours.count(&w.messages(0)).unwrap()), "the prompt is the one the workload was sized with");
-    assert_eq!(first.text, ours.chat(&w.messages(0), 8).unwrap().text, "greedy: the same text twice");
-    let mut meter = Meter::system();
-    let plan = Plan { warmup: 1, runs: 3, idle: Duration::from_millis(100) };
-    let rows = run::run_workload(&mut ours, &mut meter, &w, plan, &conditions()).unwrap();
-    assert_eq!(rows.len(), 2);
-    for (i, r) in rows.iter().enumerate() {
-        assert_eq!(r["engine"], "oxygen");
-        assert_eq!(r["turn"], i + 1);
-        assert_eq!(r["recorded_runs"], 3);
-        let results = r["results"].as_object().unwrap();
-        for metric in ["time_to_first_token_s", "completion_tokens", "memory_bytes"] {
-            let m = &results[metric];
-            let (lo, mid, hi) = (m["min"].as_f64().unwrap(), m["median"].as_f64().unwrap(), m["max"].as_f64().unwrap());
-            assert!(mid > 0.0 && lo <= mid && mid <= hi, "{metric}: {m}");
+fn fr9_a_server_with_a_cache_it_cannot_switch_off_gets_an_unrelated_request_before_each_timed_one() {
+    for flush in [true, false] {
+        let (addr, bodies) = recording_server();
+        let log = std::env::temp_dir().join(format!("oxygen-flush-{flush}-{}.log", std::process::id()));
+        let server = Server::start("sleep", &["60".into()], &addr, "/health", &log, Duration::from_secs(10)).unwrap();
+        let mut http = Http::new(server, facts(), json!({}), flush);
+        let ask = [Msg { role: "user", text: "the real question".into() }];
+        let reply = http.chat(&ask, 5).unwrap();
+        assert_eq!(reply.tokens, 1);
+        let bodies = bodies.lock().unwrap().clone();
+        if flush {
+            assert_eq!(bodies.len(), 2, "{bodies:?}");
+            assert!(bodies[0].contains("\"max_tokens\":1") && !bodies[0].contains("the real question"), "{}", bodies[0]);
+            assert!(bodies[1].contains("the real question") && bodies[1].contains("\"max_tokens\":5"));
+        } else {
+            assert_eq!(bodies.len(), 1);
+            assert!(bodies[0].contains("the real question"));
         }
-        assert_eq!(r["text_identical_across_runs"], true);
-        assert!(r["prompt_tokens"].as_u64().unwrap() >= r["target_prompt_tokens"].as_u64().unwrap());
-        assert_eq!(r["reasoning_seen"], false);
-        serde_json::from_str::<Value>(&r.to_string()).unwrap();
+        std::fs::remove_file(&log).ok();
     }
-    assert!(rows[1]["prompt_tokens"].as_u64() > rows[0]["prompt_tokens"].as_u64(), "the second turn's prompt is longer");
-    assert!(rows[0]["engine_version"].as_str().unwrap().starts_with("emberly-oxygen "));
-    assert_eq!(rows[0]["settings"]["context"], 400);
 }

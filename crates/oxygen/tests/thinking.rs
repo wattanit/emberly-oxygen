@@ -36,6 +36,9 @@ fn finish(prompt: usize, generated: usize) -> Finish {
         thermal_start: ThermalState::Nominal,
         thermal_end: ThermalState::Nominal,
         memory_bytes: None,
+        idle_prefill: Duration::ZERO,
+        idle_prefill_tokens: 0,
+        governor: emberly_oxygen::governor::Report { preset: "balanced".into(), limits: emberly_oxygen::governor::Comfort::default().limits, binding: Default::default() },
     }
 }
 
@@ -193,6 +196,8 @@ fn engine_with(margin: usize) -> Option<Engine> {
                 margin,
                 kv_budget: None,
                 idle_unload: None,
+                reuse: true,
+                comfort: None,
             },
         )
         .unwrap(),

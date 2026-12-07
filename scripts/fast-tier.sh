@@ -14,6 +14,7 @@ stamp="$(date +%Y%m%d-%H%M%S)-$$"
 LOG="target/fast-tier-$stamp.log"
 exec > >(tee "$LOG") 2>&1
 export OXYGEN_REQUIRE_METAL=1   # a missing Metal device fails the hardware tests instead of skipping them
+export OXYGEN_REQUIRE_REFERENCES=1   # the kernel guard (tests/kernel_guard.rs) needs the stored references: ~/emberly-oxygen-references or $OXYGEN_REFERENCES
 start=$(date +%s)
 status=0
 cargo check --workspace --all-targets > target/fast-tier-$stamp.check.log 2>&1 || status=1

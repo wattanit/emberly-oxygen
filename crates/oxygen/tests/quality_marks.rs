@@ -24,7 +24,7 @@ fn replacing(c: CategoryFigures) -> Observed {
 }
 
 fn observed(categories: Vec<CategoryFigures>) -> Observed {
-    Observed { categories, greedy: vec![], conversations: Some(ConversationFigure { records: 116, text_differences: 0, id_differences: 0, ids_checked: true }), s6: vec![], s6_not_run: vec![], fr28: None }
+    Observed { categories, greedy: vec![], conversations: Some(ConversationFigure { records: 116, text_differences: 0, id_differences: 0, ids_checked: true }), s6: vec![], s6_not_run: vec![], fr28: None, tasks: None }
 }
 
 fn all_categories() -> Vec<CategoryFigures> {

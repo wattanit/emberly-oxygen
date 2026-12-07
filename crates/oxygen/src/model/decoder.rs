@@ -151,7 +151,7 @@ impl<'a> Decoder<'a> {
         cmds.dispatch(
             k.get("rmsnorm_f16"),
             &[Arg::At(a, self.hidden[at].offset), Arg::At(w, self.norm_offset), Arg::At(a, self.normed.offset), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
-            Grid::per_simd(1),
+            Grid::per_row(1),
         );
         cmds.dispatch(
             k.get(self.project),
@@ -231,7 +231,7 @@ impl<'a> Decoder<'a> {
                 cmds.dispatch(
                     k.get("rmsnorm_f16"),
                     &[Arg::At(a, hidden[at].offset + i * h * 2), Arg::At(w, self.norm_offset), Arg::At(a, normed.offset + j * h * 2), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
-                    Grid::per_simd(1),
+                    Grid::per_row(1),
                 );
                 cmds.dispatch(
                     k.get(self.project),

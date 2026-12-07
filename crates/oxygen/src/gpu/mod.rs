@@ -9,7 +9,7 @@ mod half;
 pub mod kernels;
 
 pub use arena::{Arena, Region, ALIGN};
-pub use commands::{Arg, Commands, Grid};
+pub use commands::{Arg, CommandTiming, Commands, Grid, KernelTime};
 pub use half::{f16_to_f32, f32_to_f16};
 
 use std::ffi::c_void;
@@ -65,6 +65,8 @@ pub fn page_size() -> usize {
 pub struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    /// The profile switch and what the command buffers have recorded (plan task 20.1).
+    profile: std::sync::Arc<std::sync::Mutex<commands::ProfileState>>,
 }
 
 /// A compiled library of kernels.
@@ -88,7 +90,7 @@ impl Gpu {
         check_platform()?;
         let device = MTLCreateSystemDefaultDevice().ok_or(GpuError::NoDevice)?;
         let queue = device.newCommandQueue().ok_or(GpuError::NoDevice)?;
-        Ok(Self { device, queue })
+        Ok(Self { device, queue, profile: Default::default() })
     }
 
     pub fn name(&self) -> String {

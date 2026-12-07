@@ -11,6 +11,7 @@
 //! an average or leaving them out.
 
 pub mod conversations;
+pub mod tasks;
 pub mod marks;
 mod measures;
 mod reference;

@@ -52,6 +52,20 @@ enum Command {
     /// Run the benchmark workloads on our engine and on the llama.cpp and MLX baselines and print the rows; nothing is
     /// recorded unless --record is given. Needs a release build and the repository as the working directory.
     Bench(BenchArgs),
+    /// Where a token's time goes on the real model: a bandwidth probe, then per position the prompt pass, plain decode
+    /// steps and decode steps timed kernel by kernel (a development measurement: it records nothing).
+    #[command(hide = true)]
+    Profile(ProfileArgs),
+}
+
+#[derive(Args)]
+struct ProfileArgs {
+    /// Model directory.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// Positions to profile decode at, comma separated.
+    #[arg(long, value_delimiter = ',', default_values_t = [32usize, 512, 4096])]
+    positions: Vec<usize>,
 }
 
 #[derive(Args)]
@@ -147,6 +161,10 @@ struct QualityArgs {
     /// Also report the first layer whose error, relative to its largest value, is more than this.
     #[arg(long, value_name = "E", requires = "position_bound")]
     layer_bound: Option<f64>,
+    /// The task check (S-20, FR-102): every task of FILE (oracle/tasks.json) on the engine with the chat template and
+    /// greedy decoding, scored against its known answers; reported after the harness, with no threshold.
+    #[arg(long, value_name = "FILE")]
+    tasks: Option<PathBuf>,
     /// Positions the cache holds. Default: the longest stored prompt followed by its continuation.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
@@ -191,18 +209,74 @@ struct ServeArgs {
     /// Positions the cache holds. Default: the model's, at most 32,768.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
+    #[command(flatten)]
+    comfort_args: ComfortArgs,
     /// Add the run statistics to each reply as `x_oxygen` (FR-99).
     #[arg(long)]
     stats: bool,
     /// Think before answering unless a request says otherwise (FR-96).
     #[arg(long)]
     thinking: bool,
+    /// Read every request from its first token and keep nothing between requests: how the benchmark measures the
+    /// prompt pass against servers that keep no cache. Not for use.
+    #[arg(long, hide = true)]
+    no_reuse: bool,
     /// Log more, to standard error: -v run summary, -vv each step, -vvv each layer.
     #[arg(short, long, action = ArgAction::Count)]
     verbose: u8,
     /// Write the log to this file instead of standard error.
     #[arg(long, value_name = "PATH")]
     log_file: Option<PathBuf>,
+}
+
+/// The comfort settings (Spec §9). A preset sets the three limits; the other options replace one value of it.
+#[derive(Args, Default, Clone)]
+struct ComfortArgs {
+    /// How hard to run the machine: balanced (default), cool, battery or max.
+    #[arg(long, value_name = "NAME")]
+    preset: Option<String>,
+    /// Slow down at this thermal state or above: nominal, fair, serious or critical.
+    #[arg(long, value_name = "STATE")]
+    thermal_limit: Option<String>,
+    /// Hold the power, averaged over a few seconds, to this many watts (the meter's package figure).
+    #[arg(long, value_name = "WATTS", allow_negative_numbers = true)]
+    power_limit: Option<f64>,
+    /// Hold a reply's average speed to this many tokens per second.
+    #[arg(long, value_name = "TOKENS_PER_SECOND", allow_negative_numbers = true)]
+    speed_cap: Option<f64>,
+}
+
+/// The comfort settings in effect: the command line over the file over the default, the preset first and then each
+/// value on top of it. Logged with their sources.
+fn resolve_comfort(args: &ComfortArgs, file: &settings::FileSettings, log: &mut SettingsLog) -> Result<emberly_oxygen::governor::Comfort, String> {
+    use emberly_oxygen::governor::Comfort;
+    let (name, origin) = Origin::pick(args.preset.clone(), file.preset.clone());
+    let name = name.unwrap_or_else(|| "balanced".to_owned());
+    log.push(("preset", name.clone(), origin));
+    let mut comfort = Comfort::preset(&name).map_err(|e| format!("--preset: {e}"))?;
+    let (thermal, origin) = Origin::pick(args.thermal_limit.clone(), file.thermal_limit.clone());
+    if let Some(t) = thermal {
+        comfort.limits.thermal = Comfort::thermal_from_name(&t).map_err(|e| format!("--thermal-limit: {e}"))?;
+        log.push(("thermal_limit", t, origin));
+    }
+    let (power, origin) = Origin::pick(args.power_limit, file.power_limit_watts);
+    if let Some(w) = power {
+        if !(w.is_finite() && w > 0.0) {
+            return Err(format!("--power-limit {w}: must be a finite number of watts greater than 0"));
+        }
+        comfort.limits.power_watts = Some(w);
+        log.push(("power_limit_watts", w.to_string(), origin));
+    }
+    let (cap, origin) = Origin::pick(args.speed_cap, file.speed_cap_tokens_per_second);
+    if let Some(c) = cap {
+        if !(c.is_finite() && c > 0.0) {
+            return Err(format!("--speed-cap {c}: must be a finite number of tokens per second greater than 0"));
+        }
+        comfort.limits.speed_cap = Some(c);
+        log.push(("speed_cap_tokens_per_second", c.to_string(), origin));
+    }
+    log.push(("limits", format!("{:?}", comfort.limits), Origin::Default));
+    Ok(comfort)
 }
 
 #[derive(Args)]
@@ -236,6 +310,10 @@ struct Common {
     /// Positions the cache holds: the prompt plus the new tokens. Default: the model's, at most 32,768.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
+    #[command(flatten)]
+    comfort_args: ComfortArgs,
+    #[arg(skip)]
+    comfort: Option<emberly_oxygen::governor::Comfort>,
     /// Print run statistics to standard error after each reply.
     #[arg(long)]
     stats: bool,
@@ -284,6 +362,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Score(a) => score(a),
         Command::PowerCheck(a) => power_check(a),
         Command::Bench(a) => bench(a),
+        Command::Profile(a) => emberly_oxygen::profile::run(&emberly_oxygen::profile::Options { model_dir: a.model_dir, positions: a.positions, steps: 32, profiled_steps: 16 }, &mut |l| println!("{l}")),
     }
 }
 
@@ -334,9 +413,10 @@ fn flag(cli: bool, file: Option<bool>) -> (bool, Origin) {
 
 /// Puts the configuration file under the command line (C-1) and logs the settings in effect, each with its source.
 /// `thinking` is chat's flag; the file may switch it on.
-fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<(), String> {
+fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<bool, String> {
     let (file, path) = settings::load(c.config.as_deref())?;
     let mut log: Vec<(&str, String, Origin)> = Vec::new();
+    c.comfort = Some(resolve_comfort(&c.comfort_args, &file, &mut log)?);
     let show = |v: &dyn std::fmt::Display| v.to_string();
     let sampling = file.sampling.unwrap_or_default();
     let (dir, origin) = Origin::pick(c.model_dir.take(), file.model_dir);
@@ -366,8 +446,10 @@ fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<(), Str
     // the server's settings (Phase 17) are read and checked now, so that a wrong value is found at once
     log.push(("idle_unload_minutes", file.idle_unload_minutes.map_or(settings::DEFAULT_IDLE_UNLOAD_MINUTES.to_string(), |v| v.to_string()), if file.idle_unload_minutes.is_some() { Origin::File } else { Origin::Default }));
     log.push(("port", file.port.unwrap_or(settings::DEFAULT_PORT).to_string(), if file.port.is_some() { Origin::File } else { Origin::Default }));
+    let prefill = file.prefill_reply.unwrap_or(true);
+    log.push(("prefill_reply", prefill.to_string(), if file.prefill_reply.is_some() { Origin::File } else { Origin::Default }));
     tracing::info!(target: "oxygen::settings", "settings in effect: {}", settings::in_effect(&log, path.as_deref()));
-    Ok(())
+    Ok(prefill)
 }
 
 fn model_dir(c: &Common) -> &std::path::Path {
@@ -375,13 +457,13 @@ fn model_dir(c: &Common) -> &std::path::Path {
 }
 
 fn start(c: &Common) -> Result<(Engine, SpmTokenizer, Stops), String> {
-    start_with(c, None)
+    start_with(c, None, true)
 }
 
-fn start_with(c: &Common, idle_unload: Option<std::time::Duration>) -> Result<(Engine, SpmTokenizer, Stops), String> {
+fn start_with(c: &Common, idle_unload: Option<std::time::Duration>, reuse: bool) -> Result<(Engine, SpmTokenizer, Stops), String> {
     let context = context(c)?;
     let dir = model_dir(c);
-    let engine = Engine::start(dir, EngineOptions { context, margin: MARGIN, kv_budget: None, idle_unload }).map_err(|e| match e {
+    let engine = Engine::start(dir, EngineOptions { context, margin: MARGIN, kv_budget: None, idle_unload, reuse, comfort: c.comfort }).map_err(|e| match e {
         EngineError::Context { value, reason } => format!("invalid --context {value}: {reason}"),
         // FR-106: a missing model is an error that names the command that fetches it
         e @ EngineError::Files { .. } => format!("{e}; fetch the pinned model with `emberly-oxygen download`"),
@@ -443,7 +525,7 @@ fn write_flush(out: &mut impl Write, text: &str) -> bool {
 
 fn chat(mut a: ChatArgs) -> Result<(), String> {
     init_logging(a.common.verbose, a.common.log_file.as_deref())?;
-    apply_settings(&mut a.common, Some(&mut a.thinking))?;
+    let prefill = apply_settings(&mut a.common, Some(&mut a.thinking))?;
     sampling(&a.common)?; // a value out of range is an error before the model is touched
     let (engine, tokenizer, stops) = start(&a.common)?;
     // FR-37: each control the user gave, else the model's published default
@@ -473,6 +555,9 @@ fn chat(mut a: ChatArgs) -> Result<(), String> {
         }) {
             Ok(result) => {
                 write_flush(&mut out, "\n");
+                if prefill {
+                    let _ = session.warm_next(&engine, &tokenizer); // returns at once; the engine reads the reply while the user types
+                }
                 if a.common.stats {
                     eprint!("{}", result.stats.report());
                 }
@@ -483,8 +568,25 @@ fn chat(mut a: ChatArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// The task check on the engine: each task in a fresh conversation, thinking off, greedy, at most its own limit.
+fn task_check(set: &emberly_oxygen::quality::tasks::TaskSet, model_dir: &std::path::Path, margin: usize) -> Result<emberly_oxygen::quality::tasks::TaskReport, String> {
+    use emberly_oxygen::quality::tasks::{run, Answer};
+    let engine = Engine::start(model_dir, EngineOptions { context: 0, margin, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).map_err(|e| e.to_string())?;
+    let tokenizer = SpmTokenizer::load(model_dir).map_err(|e| e.to_string())?;
+    let stops = Stops::load(model_dir, &tokenizer).map_err(|e| e.to_string())?;
+    let context = engine.info().context;
+    Ok(run(set, &mut |task| {
+        let options = SessionOptions { context, max_new_tokens: task.max_new_tokens, sampling: Sampling::default(), thinking: false };
+        let mut session = Session::new(task.system.as_deref(), options).map_err(|e| e.to_string())?;
+        let turn = session.turn(&engine, &tokenizer, &stops, &task.user, &mut |_| {}).map_err(|e| e.to_string())?;
+        Ok(Answer { text: turn.text, cut: turn.reason == emberly_oxygen::engine::StopReason::Length })
+    }))
+}
+
 fn quality(a: QualityArgs) -> Result<(), String> {
     use emberly_oxygen::quality::{evaluate, Hooks, Inputs, Manifest, Options, ReferenceSet};
+    // a task file that cannot be read is found before the long run
+    let task_set = a.tasks.as_deref().map(emberly_oxygen::quality::tasks::TaskSet::load).transpose().map_err(|e| e.to_string())?;
     let same = ReferenceSet::open(&a.reference).map_err(|e| e.to_string())?;
     let unquantized = a.unquantized.as_deref().map(ReferenceSet::open).transpose().map_err(|e| e.to_string())?;
     let manifest = a.manifest.as_deref().map(Manifest::read).transpose().map_err(|e| e.to_string())?;
@@ -499,6 +601,14 @@ fn quality(a: QualityArgs) -> Result<(), String> {
         report.apply_marks(&emberly_oxygen::quality::Marks::alpha1());
     }
     print!("{}", report.render());
+    if let Some(set) = &task_set {
+        let tasks = task_check(set, &a.model_dir, a.margin)?;
+        print!("{}", tasks.render());
+        // S-20's mark holds the release as the others do, when the marks are asked for
+        if a.marks.is_some() && !tasks.passed() {
+            return Err("S-20 is not met: fewer than 95% of the tasks were answered correctly (see the task check above)".into());
+        }
+    }
     match &report.scorecard {
         Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),
         _ => Ok(()),
@@ -559,7 +669,7 @@ fn bench(a: BenchArgs) -> Result<(), String> {
         let log = log_dir.join(format!("oxygen-bench-{}.log", name.replace('.', "_")));
         // one engine at a time: the previous one is gone (its memory returned, its process stopped) before the next starts
         let mut driver: Box<dyn drivers::Driver> = match name.as_str() {
-            "oxygen" => Box::new(drivers::Ours::start(&a.model_dir, a.context, MARGIN)?),
+            "oxygen" => Box::new(drivers::oxygen_serve(&std::env::current_exe().map_err(|e| e.to_string())?, &a.model_dir, a.context, &log)?),
             "llama.cpp" => {
                 let gguf = std::fs::read_dir(&a.model_dir)
                     .map_err(|e| format!("{}: {e}", a.model_dir.display()))?
@@ -625,6 +735,9 @@ fn serve_command(mut a: ServeArgs) -> Result<(), String> {
     log.push(("statistics", statistics.to_string(), origin));
     let (thinking, origin) = flag(a.thinking, file.thinking);
     log.push(("thinking", thinking.to_string(), origin));
+    let prefill_reply = file.prefill_reply.unwrap_or(true);
+    log.push(("prefill_reply", prefill_reply.to_string(), if file.prefill_reply.is_some() { Origin::File } else { Origin::Default }));
+    let comfort = resolve_comfort(&a.comfort_args, &file, &mut log)?;
     // the file's sampling values are the defaults of requests that give none
     let s = file.sampling.unwrap_or_default();
     let controls = ChatControls { temperature: s.temperature, top_k: s.top_k, top_p: s.top_p, repetition_penalty: s.repetition_penalty, seed: s.seed };
@@ -632,14 +745,14 @@ fn serve_command(mut a: ServeArgs) -> Result<(), String> {
     tracing::info!(target: "oxygen::settings", "settings in effect: {}", settings::in_effect(&log, path.as_deref()));
     let port = port.unwrap_or(settings::DEFAULT_PORT);
     let idle = idle.unwrap_or(settings::DEFAULT_IDLE_UNLOAD_MINUTES);
-    let common = Common { model_dir: Some(dir.clone()), config: None, temperature: None, top_k: None, top_p: None, repetition_penalty: None, seed: None, context: a.context, stats: statistics, verbose: 0, log_file: None };
-    let (engine, tokenizer, stops) = start_with(&common, (idle > 0).then(|| Duration::from_secs(idle * 60)))?;
+    let common = Common { model_dir: Some(dir.clone()), config: None, temperature: None, top_k: None, top_p: None, repetition_penalty: None, seed: None, context: a.context, stats: statistics, verbose: 0, log_file: None, comfort_args: ComfortArgs::default(), comfort: Some(comfort) };
+    let (engine, tokenizer, stops) = start_with(&common, (idle > 0).then(|| Duration::from_secs(idle * 60)), !a.no_reuse)?;
     let defaults = GenerationDefaults::load(&dir).map_err(|e| e.to_string())?;
     let name = match dir.file_name().and_then(|n| n.to_str()) {
         Some(n) if n != pin.model.directory => n.to_owned(),
         _ => pin.model.name.clone(),
     };
-    let server = Server::start(Arc::new(engine), Arc::new(tokenizer), Arc::new(stops), defaults, ServerOptions { model_name: name.clone(), statistics, thinking, port, default_controls: controls }).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+    let server = Server::start(Arc::new(engine), Arc::new(tokenizer), Arc::new(stops), defaults, ServerOptions { model_name: name.clone(), statistics, thinking, port, default_controls: controls, prefill_reply }).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     eprintln!("listening on http://{} (model {name}); stop with Ctrl-C", server.local_addr());
     server.wait();
     Ok(())

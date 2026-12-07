@@ -1,0 +1,32 @@
+S-6 on the real model, alpha.3 pre-release run (tests/sweep_real.rs, margin 1024, all 13 prompts including the 32k one): each prompt twice on fresh decoders; FNV-1a-64 over the bits of every logit.
+S-6 english-short: bit-identical yes (all-position logits b79b932ef58bb937 / b79b932ef58bb937; step logits f70af167e36778b9 / f70af167e36778b9) in 3.7 s
+S-6 english-medium: bit-identical yes (all-position logits 33e21a18ecbbd43e / 33e21a18ecbbd43e; step logits deeb0f78e5348507 / deeb0f78e5348507) in 4.0 s
+S-6 thai-short: bit-identical yes (all-position logits bd544e35fce29c30 / bd544e35fce29c30; step logits bb19527bcd8dd42f / bb19527bcd8dd42f) in 3.3 s
+S-6 thai-medium: bit-identical yes (all-position logits 6930e40c414962c0 / 6930e40c414962c0; step logits a24510cbd1dcafa0 / a24510cbd1dcafa0) in 4.8 s
+S-6 code-rust: bit-identical yes (all-position logits ab16f5c91de70a1c / ab16f5c91de70a1c; step logits c9a786c23d3365ce / c9a786c23d3365ce) in 5.5 s
+S-6 code-python: bit-identical yes (all-position logits c1d093b20ecba08e / c1d093b20ecba08e; step logits e1d5a035e8f64b23 / e1d5a035e8f64b23) in 5.3 s
+S-6 code-go: bit-identical yes (all-position logits 73e0b59e18867591 / 73e0b59e18867591; step logits 15097c43cb6a9ae5 / 15097c43cb6a9ae5) in 7.2 s
+S-6 long-prose: bit-identical yes (all-position logits b9cf70f0e343f976 / b9cf70f0e343f976; step logits 99285826b90fbe3c / 99285826b90fbe3c) in 13.8 s
+S-6 long-code: bit-identical yes (all-position logits cb4d8c9bda5f75df / cb4d8c9bda5f75df; step logits 3379a8bbdc534dad / 3379a8bbdc534dad) in 14.0 s
+S-6 utf8-split-emoji-gemma: bit-identical yes (all-position logits 702fade15176ef79 / 702fade15176ef79; step logits 08a19bda760f7a6c / 08a19bda760f7a6c) in 4.2 s
+S-6 utf8-split-cjk-gemma: bit-identical yes (all-position logits bad4eeb76f07fac0 / bad4eeb76f07fac0; step logits dd9b7c912338cb7a / dd9b7c912338cb7a) in 4.1 s
+S-6 long-go-gemma: bit-identical yes (all-position logits 9b5b6d5e73a87e02 / 9b5b6d5e73a87e02; step logits 30aab17b6f0106c3 / 30aab17b6f0106c3) in 16.6 s
+S-6 long-32k-gemma: bit-identical yes (all-position logits 15a3661b4b09781e / 15a3661b4b09781e; step logits b36b899ddcc59ee0 / b36b899ddcc59ee0) in 3099.2 s
+S-6: 13 prompts run twice, 0 not bit-identical
+
+FR-28, seeded two-turn chat on the real model: seed 20261206 twice, then seed 20261207
+--- run a
+Three rivers in Europe are the **Danube**, the **Rhine**, and the **Volga**.
+The **Rhine** flows through several countries, including Switzerland, Germany, France, and the Netherlands, and is one of the most important commercial waterways in Europe.
+--- run b
+Three rivers in Europe are the **Danube**, the **Rhine**, and the **Volga**.
+The **Rhine** flows through several countries, including Switzerland, Germany, France, and the Netherlands, and is one of the most important commercial waterways in Europe.
+--- run control
+Three rivers in Europe are:
+
+1.  **The Danube**
+2.  **The Rhine**
+3.  **The Volga**
+One fact about the **Rhine** is that it is one of the most important commercial waterways in Europe, serving as a vital shipping route for transporting goods through countries like Germany, France, and the Netherlands.
+
+md5 of stdout: 2c98585e4d970af38118b13c1d578729 2c98585e4d970af38118b13c1d578729 499a4dd42fe510ceea7a78ab3ce6a893

@@ -39,7 +39,7 @@ fn ulps(a: f32, b: f32) -> i32 {
 }
 
 fn matmul_grid(rows: usize, n: usize) -> Grid {
-    Grid { groups: rows.div_ceil(8) * n.div_ceil(8), threads: 64 }
+    Grid::matmul(rows, n)
 }
 
 fn run_matmul(r: &mut Rig, bytes: &[u8], rows: usize, cols: usize, xs: &[f32], n: usize) -> Vec<f32> {
@@ -249,4 +249,101 @@ fn fr91_prompt_attention_reads_a_ring_where_position_p_lives_in_slot_p_mod_capac
     }
     let want: Vec<f64> = (0..total).flat_map(|p| attend(&qs[p * heads * hd..(p + 1) * heads * hd], &ks, &vs, heads, kv, hd, p, window)).collect();
     assert_f16_close(&out, &want, 1.0 / 1024.0, 2e-3, "a wrapped ring, chunks of margin + 1");
+}
+
+#[test]
+fn s6_the_matrix_matrix_product_is_the_sequential_fma_chain_bit_for_bit() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(64);
+    // values of very different sizes, so that a different order of additions shows in the last bit
+    let (rows, cols, n) = (70usize, 352usize, 37usize);
+    let xs = to_f16_grid(&(0..n * cols).map(|i| rng.sym(3.0) * [1.0, 0.003, 40.0, 0.2][i % 4]).collect::<Vec<_>>());
+    let (bytes, _) = q4_matrix(rows, cols, Blocks::Random, &mut rng);
+    let got = r.run_matmul_bits(&bytes, rows, cols, &xs, n);
+    let blocks = cols / 32;
+    for t in 0..n {
+        for row in 0..rows {
+            let mut sum = 0f32;
+            for b in 0..blocks {
+                let blk = &bytes[(row * blocks + b) * 18..(row * blocks + b + 1) * 18];
+                let d = emberly_oxygen::gpu::f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let mut acc = 0f32;
+                for j in 0..16 {
+                    let (a, c) = (((blk[2 + j] & 15) as i32 - 8) as f32, ((blk[2 + j] >> 4) as i32 - 8) as f32);
+                    acc = c.mul_add(xs[t * cols + b * 32 + j + 16], a.mul_add(xs[t * cols + b * 32 + j], acc));
+                }
+                sum = d.mul_add(acc, sum);
+            }
+            assert_eq!(got[t * rows + row], emberly_oxygen::gpu::f16_to_f32(f32_to_f16(sum)), "token {t} row {row}");
+        }
+    }
+}
+
+impl Rig {
+    fn run_matmul_bits(&mut self, bytes: &[u8], rows: usize, cols: usize, xs: &[f32], n: usize) -> Vec<f32> {
+        run_matmul(self, bytes, rows, cols, xs, n)
+    }
+}
+
+#[test]
+fn s6_the_experts_by_expert_give_the_decode_kernels_bits_for_every_token() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(65);
+    let (hidden, moe, experts, k, n) = (256usize, 64usize, 6usize, 2usize, 37usize);
+    let (gu_bytes, _) = q4_matrix(experts * 2 * moe, hidden, Blocks::Random, &mut rng);
+    let (down_bytes, _) = q4_matrix(experts * hidden, moe, Blocks::Random, &mut rng);
+    let xs = to_f16_grid(&(0..n * hidden).map(|i| rng.sym(3.0) * [1.0, 0.01, 20.0, 0.3][i % 4]).collect::<Vec<_>>());
+    let mut top_index = Vec::new();
+    let mut top_weight = Vec::new();
+    for t in 0..n {
+        let a = (rng.sym(100.0).abs() as usize + t) % experts;
+        let b = (a + 1 + (rng.sym(100.0).abs() as usize) % (experts - 1)) % experts;
+        top_index.extend([a as u32, b as u32]);
+        top_weight.extend([0.3f32 + rng.sym(0.2) as f32, 0.2f32 + rng.sym(0.1) as f32]);
+    }
+    r.arena.reset();
+    let gu = r.gpu.buffer_from(&gu_bytes).unwrap();
+    let down = r.gpu.buffer_from(&down_bytes).unwrap();
+    let x = r.arena.f16(n * hidden).unwrap();
+    let (ti, tw) = (r.arena.u32(n * k).unwrap(), r.arena.f32(n * k).unwrap());
+    let (act_a, act_b) = (r.arena.f16(n * k * moe).unwrap(), r.arena.f16(n * k * moe).unwrap());
+    let (out_a, out_b) = (r.arena.f16(n * hidden).unwrap(), r.arena.f16(n * hidden).unwrap());
+    let (count, list, dout) = (r.arena.u32(experts).unwrap(), r.arena.u32(n * experts).unwrap(), r.arena.f32(n * k * hidden).unwrap());
+    r.arena.write_f16(x, &xs);
+    r.arena.write_u32(ti, &top_index);
+    r.arena.write_f32(tw, &top_weight);
+    let buf = r.arena.buffer();
+    let u = |v: usize| Arg::U32(v as u32);
+    for t in 0..n {
+        r.run(
+            "experts_gate_up_f16",
+            &[Arg::Buf(&gu), Arg::At(buf, ti.offset + t * k * 4), Arg::At(buf, x.offset + t * hidden * 2), Arg::At(buf, act_a.offset + t * k * moe * 2), u(hidden), u(moe), u(k)],
+            Grid::simd_rows(k * moe),
+        );
+        r.run(
+            "experts_down_f16",
+            &[Arg::Buf(&down), Arg::At(buf, ti.offset + t * k * 4), Arg::At(buf, tw.offset + t * k * 4), Arg::At(buf, act_a.offset + t * k * moe * 2), Arg::At(buf, out_a.offset + t * hidden * 2), u(hidden), u(moe), u(k)],
+            Grid::simd_rows(hidden),
+        );
+    }
+    r.run("expert_lists_f16", &[Arg::At(buf, ti.offset), Arg::At(buf, count.offset), Arg::At(buf, list.offset), u(n), u(k), u(k), u(experts)], Grid::elements(experts));
+    r.run(
+        "experts_gate_up_grouped_f16",
+        &[Arg::Buf(&gu), Arg::At(buf, count.offset), Arg::At(buf, list.offset), Arg::At(buf, x.offset), Arg::At(buf, act_b.offset), u(hidden), u(moe), u(k), u(n)],
+        Grid { groups: experts * moe.div_ceil(4), threads: 128 },
+    );
+    r.run(
+        "experts_down_grouped_f16",
+        &[Arg::Buf(&down), Arg::At(buf, count.offset), Arg::At(buf, list.offset), Arg::At(buf, act_b.offset), Arg::At(buf, dout.offset), u(hidden), u(moe), u(n)],
+        Grid { groups: experts * hidden.div_ceil(4), threads: 128 },
+    );
+    r.run("experts_combine_f16", &[Arg::At(buf, tw.offset), Arg::At(buf, dout.offset), Arg::At(buf, out_b.offset), u(hidden), u(k), u(k), u(n)], Grid::elements(hidden * n));
+    let bits = |v: Vec<f32>| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(r.arena.read_f16(act_a)), bits(r.arena.read_f16(act_b)), "the activations");
+    assert_eq!(bits(r.arena.read_f16(out_a)), bits(r.arena.read_f16(out_b)), "the weighted sums");
+    // the lists hold every (token, slot) pair once, in order
+    let counts = r.arena.read_u32(count);
+    assert_eq!(counts.iter().sum::<u32>() as usize, n * k);
 }

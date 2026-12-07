@@ -6,7 +6,7 @@
 //! residual and the layer's scalar. Activations are 16-bit regions of an arena; weights are read in place from
 //! the wrapped file. Gemma-specific code lives here and in the kernels (plan, working rules).
 
-use crate::gpu::kernels::Kernels;
+use crate::gpu::kernels::{attention_splits, Kernels, ATTENTION_MAX_SPLITS};
 use crate::gpu::{Arena, Arg, Buffer, Commands, Gpu, GpuError, Grid, Region};
 
 use super::config::{LayerKind, TextConfig};
@@ -87,6 +87,9 @@ pub struct Scratch {
     n3: Region,
     top_index: Region,
     top_weight: Region,
+    router_x: Region,
+    router_logits: Region,
+    attn_partial: Region,
     expert_act: Region,
     experts_out: Region,
     e2: Region,
@@ -121,6 +124,9 @@ impl Scratch {
             n3: arena.f16(h)?,
             top_index: arena.u32(k)?,
             top_weight: arena.f32(k)?,
+            router_x: arena.f32(h)?,
+            router_logits: arena.f32(c.experts as usize)?,
+            attn_partial: arena.f32(heads * ATTENTION_MAX_SPLITS * (max_hd + 2))?,
             expert_act: arena.f16(k * moe)?,
             experts_out: arena.f16(h)?,
             e2: arena.f16(h)?,
@@ -151,7 +157,12 @@ pub struct SpanScratch {
     n3: Region,
     top_index: Region,
     top_weight: Region,
+    router_x: Region,
+    router_logits: Region,
     expert_act: Region,
+    expert_count: Region,
+    expert_list: Region,
+    expert_dout: Region,
     experts_out: Region,
     e2: Region,
     sum: Region,
@@ -166,7 +177,7 @@ impl SpanScratch {
         let max_kv = c.sliding_kv_heads.max(c.global_kv_heads) as usize;
         let (heads, dense, k, moe) = (c.heads as usize, c.dense_intermediate as usize, c.experts_used as usize, c.expert_intermediate as usize);
         let f16s = n * (12 * h + 3 * heads * max_hd + 2 * max_kv * max_hd + 3 * dense + k * moe);
-        f16s * 2 + n * k * 8 + 256 * 64
+        f16s * 2 + n * k * 8 + n * c.experts as usize * 8 + n * h * 4 + n * k * h * 4 + 256 * 64 + c.experts as usize * 4
     }
 
     pub fn new(arena: &mut Arena, c: &TextConfig, n: usize) -> Result<Self, GpuError> {
@@ -195,7 +206,12 @@ impl SpanScratch {
             n3: arena.f16(n * h)?,
             top_index: arena.u32(n * k)?,
             top_weight: arena.f32(n * k)?,
+            router_x: arena.f32(n * h)?,
+            router_logits: arena.f32(n * c.experts as usize)?,
             expert_act: arena.f16(n * k * moe)?,
+            expert_count: arena.u32(c.experts as usize)?,
+            expert_list: arena.u32(n * c.experts as usize)?,
+            expert_dout: arena.f32(n * k * h)?,
             experts_out: arena.f16(n * h)?,
             e2: arena.f16(n * h)?,
             sum: arena.f16(n * h)?,
@@ -352,7 +368,7 @@ impl<'a> Layer<'a> {
                 Some(o) => wt(o),
                 None => wt(0), // never read: has_weight is 0
             };
-            cmds.dispatch(k.get("rmsnorm_f16"), &[x, wa, out, Arg::U32(n), Arg::F32(d.eps), Arg::U32(weight.is_some() as u32)], Grid::per_simd(rows));
+            cmds.dispatch(k.get("rmsnorm_f16"), &[x, wa, out, Arg::U32(n), Arg::F32(d.eps), Arg::U32(weight.is_some() as u32)], Grid::per_row(rows));
         };
         let matvec = |cmds: &mut Commands, weight: usize, x: Arg, y: Arg, rows: u32, cols: u32| {
             cmds.dispatch(k.get("matvec_q4_0_f16"), &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols)], Grid::simd_rows(rows as usize));
@@ -362,6 +378,20 @@ impl<'a> Layer<'a> {
                 k.get("rope_f16"),
                 &[x, Arg::Buf(&self.inv_freq), Arg::U32(position as u32), Arg::U32(hd)],
                 Grid { groups: heads * d.head_dim / 2 / 32, threads: 32 },
+            );
+        };
+        // the router for `n` tokens: normalise, project, select (three dispatches whatever the number of tokens)
+        let router = |cmds: &mut Commands, x: Arg, s: &Scratch, n: usize| {
+            cmds.dispatch(k.get("router_input_f16"), &[x, wt(self.off.gate_inp_scale), at(s.router_x), Arg::U32(h), Arg::F32(d.eps)], Grid { groups: n, threads: 128 });
+            cmds.dispatch(
+                k.get("router_logits_f16"),
+                &[at(s.router_x), wt(self.off.gate_inp), at(s.router_logits), Arg::U32(h), Arg::U32(d.experts as u32)],
+                Grid { groups: n * d.experts.div_ceil(8), threads: 8 },
+            );
+            cmds.dispatch(
+                k.get("router_select_f16"),
+                &[at(s.router_logits), wt(self.off.down_exps_scale), at(s.top_index), at(s.top_weight), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::U32(n as u32)],
+                Grid::per_simd(n),
             );
         };
         #[cfg(feature = "negative-controls")]
@@ -391,11 +421,14 @@ impl<'a> Layer<'a> {
         norm(cmds, at(s.k_raw), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, d.kv_heads);
         rope(cmds, Arg::At(&self.k_cache, cache_at), d.kv_heads);
         norm(cmds, at(v_src), None, Arg::At(&self.v_cache, cache_at), hd, d.kv_heads);
+        let seen = if d.window > 0 { (position + 1).min(d.window) } else { position + 1 };
+        let splits = attention_splits(seen);
         cmds.dispatch(
-            k.get("attention_decode_f16"),
-            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(position as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32)],
-            Grid::per_simd(d.heads),
+            k.get("attention_decode_partial_f16"),
+            &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn_partial), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(position as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32), Arg::U32(splits as u32)],
+            Grid { groups: d.heads * splits, threads: 128 },
         );
+        cmds.dispatch(k.get("attention_decode_merge_f16"), &[at(s.attn_partial), at(s.attn), Arg::U32(hd), Arg::U32(splits as u32)], Grid { groups: d.heads, threads: 128 });
         matvec(cmds, self.off.attn_output, at(s.attn), at(s.o), h, qd);
         norm(cmds, at(s.o), Some(self.off.post_attention_norm), at(s.po), h, 1);
         cmds.dispatch(k.get("add_f16"), &[at(input), at(s.po), at(s.h1), Arg::U32(h)], Grid::elements(d.hidden));
@@ -409,11 +442,7 @@ impl<'a> Layer<'a> {
         norm(cmds, at(s.down), Some(self.off.post_ffw_norm_1), at(s.d1), h, 1);
 
         // the routed experts, from the residual before the dense path's norm
-        cmds.dispatch(
-            k.get("router_f16"),
-            &[at(s.h1), wt(self.off.gate_inp_scale), wt(self.off.gate_inp), wt(self.off.down_exps_scale), at(s.top_index), at(s.top_weight), Arg::U32(h), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::F32(d.eps)],
-            Grid::one_group(128),
-        );
+        router(cmds, at(s.h1), s, 1);
         norm(cmds, at(s.h1), Some(self.off.pre_ffw_norm_2), at(s.n3), h, 1);
         #[cfg(feature = "negative-controls")]
         let top_k = if self.fault == Some(Fault::SkipExpert) { d.top_k - 1 } else { d.top_k };
@@ -459,13 +488,13 @@ impl<'a> Layer<'a> {
                 Some(o) => wt(o),
                 None => wt(0),
             };
-            cmds.dispatch(k.get("rmsnorm_f16"), &[x, wa, out, Arg::U32(len), Arg::F32(d.eps), Arg::U32(weight.is_some() as u32)], Grid::per_simd(rows));
+            cmds.dispatch(k.get("rmsnorm_f16"), &[x, wa, out, Arg::U32(len), Arg::F32(d.eps), Arg::U32(weight.is_some() as u32)], Grid::per_row(rows));
         };
         let matmul = |cmds: &mut Commands, weight: usize, x: Arg, y: Arg, rows: u32, cols: u32| {
             cmds.dispatch(
                 k.get("matmul_q4_0_f16"),
                 &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols), Arg::U32(n as u32)],
-                Grid { groups: (rows as usize).div_ceil(8) * n.div_ceil(8), threads: 64 },
+                Grid::matmul(rows as usize, n),
             );
         };
         let elements = |cmds: &mut Commands, name: &str, args: &[Arg], count: usize| cmds.dispatch(k.get(name), args, Grid::elements(count));
@@ -495,16 +524,20 @@ impl<'a> Layer<'a> {
             }
             None => s.k_raw,
         };
-        for i in 0..n {
-            let slot = (start + i + slot_shift) % self.capacity;
-            let cache_at = slot * d.kv_heads * d.head_dim * 2;
-            norm(cmds, row(s.k_raw, i, d.kv_heads * d.head_dim), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, d.kv_heads);
+        // the keys and values into the ring, a stretch of slots at a time (two when the chunk crosses the wrap)
+        let mut i0 = 0;
+        while i0 < n {
+            let slot0 = (start + i0 + slot_shift) % self.capacity;
+            let len = (n - i0).min(self.capacity - slot0);
+            let cache_at = slot0 * d.kv_heads * d.head_dim * 2;
+            norm(cmds, row(s.k_raw, i0, d.kv_heads * d.head_dim), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, len * d.kv_heads);
             cmds.dispatch(
-                k.get("rope_f16"),
-                &[Arg::At(&self.k_cache, cache_at), Arg::Buf(&self.inv_freq), Arg::U32((start + i) as u32), Arg::U32(hd)],
-                Grid { groups: d.kv_heads * d.head_dim / 2 / 32, threads: 32 },
+                k.get("rope_span_f16"),
+                &[Arg::At(&self.k_cache, cache_at), Arg::Buf(&self.inv_freq), Arg::U32((start + i0) as u32), Arg::U32(hd), Arg::U32(d.kv_heads as u32)],
+                Grid::elements(len * d.kv_heads * d.head_dim / 2),
             );
-            norm(cmds, row(v_src, i, d.kv_heads * d.head_dim), None, Arg::At(&self.v_cache, cache_at), hd, d.kv_heads);
+            norm(cmds, row(v_src, i0, d.kv_heads * d.head_dim), None, Arg::At(&self.v_cache, cache_at), hd, len * d.kv_heads);
+            i0 += len;
         }
         cmds.dispatch(
             k.get("attention_prompt_f16"),
@@ -529,28 +562,33 @@ impl<'a> Layer<'a> {
         let top_k = if self.fault == Some(Fault::SkipExpert) { d.top_k - 1 } else { d.top_k };
         #[cfg(not(feature = "negative-controls"))]
         let top_k = d.top_k;
-        for i in 0..n {
-            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
-            let tw = Arg::At(a, s.top_weight.offset + i * d.top_k * 4);
-            cmds.dispatch(
-                k.get("router_f16"),
-                &[row(s.h1, i, d.hidden), wt(self.off.gate_inp_scale), wt(self.off.gate_inp), wt(self.off.down_exps_scale), ti, tw, Arg::U32(h), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::F32(d.eps)],
-                Grid::one_group(128),
-            );
-            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
-            let tw = Arg::At(a, s.top_weight.offset + i * d.top_k * 4);
-            cmds.dispatch(
-                k.get("experts_gate_up_f16"),
-                &[wt(self.off.gate_up_exps), ti, row(s.n3, i, d.hidden), row(s.expert_act, i, d.top_k * d.moe), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
-                Grid::simd_rows(top_k * d.moe),
-            );
-            let ti = Arg::At(a, s.top_index.offset + i * d.top_k * 4);
-            cmds.dispatch(
-                k.get("experts_down_f16"),
-                &[wt(self.off.down_exps), ti, tw, row(s.expert_act, i, d.top_k * d.moe), row(s.experts_out, i, d.hidden), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
-                Grid::simd_rows(d.hidden),
-            );
-        }
+        // the router for the whole chunk: three dispatches, not three per token
+        cmds.dispatch(k.get("router_input_f16"), &[at(s.h1), wt(self.off.gate_inp_scale), at(s.router_x), Arg::U32(h), Arg::F32(d.eps)], Grid { groups: n, threads: 128 });
+        cmds.dispatch(
+            k.get("router_logits_f16"),
+            &[at(s.router_x), wt(self.off.gate_inp), at(s.router_logits), Arg::U32(h), Arg::U32(d.experts as u32)],
+            Grid { groups: n * d.experts.div_ceil(8), threads: 8 },
+        );
+        cmds.dispatch(
+            k.get("router_select_f16"),
+            &[at(s.router_logits), wt(self.off.down_exps_scale), at(s.top_index), at(s.top_weight), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::U32(n as u32)],
+            Grid::per_simd(n),
+        );
+        // the experts by expert: a list of each one's (token, slot) pairs, each expert's rows read once per 8 of its
+        // tokens, and the weighted sum in slot order
+        let (uh, um, uk, un, ue) = (|| Arg::U32(h), || Arg::U32(d.moe as u32), || Arg::U32(d.top_k as u32), || Arg::U32(n as u32), || Arg::U32(d.experts as u32));
+        cmds.dispatch(k.get("expert_lists_f16"), &[at(s.top_index), at(s.expert_count), at(s.expert_list), un(), uk(), Arg::U32(top_k as u32), ue()], Grid::elements(d.experts));
+        cmds.dispatch(
+            k.get("experts_gate_up_grouped_f16"),
+            &[wt(self.off.gate_up_exps), at(s.expert_count), at(s.expert_list), at(s.n3), at(s.expert_act), uh(), um(), uk(), un()],
+            Grid { groups: d.experts * d.moe.div_ceil(4), threads: 128 },
+        );
+        cmds.dispatch(
+            k.get("experts_down_grouped_f16"),
+            &[wt(self.off.down_exps), at(s.expert_count), at(s.expert_list), at(s.expert_act), at(s.expert_dout), uh(), um(), un()],
+            Grid { groups: d.experts * d.hidden.div_ceil(4), threads: 128 },
+        );
+        cmds.dispatch(k.get("experts_combine_f16"), &[at(s.top_weight), at(s.expert_dout), at(s.experts_out), uh(), uk(), Arg::U32(top_k as u32), un()], Grid::elements(d.hidden * n));
         norm(cmds, at(s.experts_out), Some(self.off.post_ffw_norm_2), at(s.e2), h, n);
 
         // the sum, its norm, the residual and the layer's scalar

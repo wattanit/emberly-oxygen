@@ -20,7 +20,7 @@ fn dir() -> PathBuf {
 
 fn engine(idle: Option<Duration>) -> Option<Engine> {
     gpu()?;
-    Some(Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: idle }).unwrap())
+    Some(Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: idle, reuse: true, comfort: None }).unwrap())
 }
 
 fn request(prompt: &[u32], max_new: usize, cancel: Arc<AtomicBool>) -> Request {

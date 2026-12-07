@@ -80,16 +80,37 @@ fn assert_within_bounds(c: &quality::Comparison, what: &str) {
     assert!(within_bounds(c), "{what}: {c:?}");
 }
 
+/// The six prompts pooled, as the real model's kernel guard pools its categories. This model has 4 experts with 2 chosen
+/// and random weights, so the router's two lowest scores are often within f16 rounding of each other: any change of
+/// summation order that moves a value by one rounding step (a different but equally valid kernel) flips a choice at
+/// a few positions, and that flip carries into the positions after it through the cache. Measured in Phase 21 (plan
+/// §5): the same kernels with a 4e-4 relative jitter, about one f16 rounding step, on the attention output put 1 to 3
+/// prompts of 6 at a largest error of 11 to 18 in four runs of six, and none of the six at a median above 0.31.
+/// So the whole-model test holds each prompt to the median bound and the pool to the share, median and KL bounds
+/// below, which a wrong kernel breaks (the negative controls below still use the strict bounds on every prompt).
+const POOL_TOP_TOKEN_SHARE_MIN: f64 = 0.93;
+const POOL_MEAN_KL_MAX: f64 = 0.03;
+
 #[test]
 fn s17_the_logits_at_every_position_match_the_32_bit_reference_for_every_prompt() {
     let _hw = hardware();
     let Some(f) = fixture() else { return };
+    let (mut all_want, mut all_got) = (Vec::new(), Vec::new());
     for (k, (prompt, _)) in f.prompts.iter().enumerate() {
         let got = f.teacher_forced(prompt);
         let want = f.logits(&format!("p{k}.logits"));
         assert_eq!(got.len(), want.len());
-        assert_within_bounds(&quality::compare(&want, &got), &format!("prompt {k} ({} tokens)", prompt.len()));
+        let c = quality::compare(&want, &got);
+        println!("prompt {k} ({} tokens): {c:?}", prompt.len());
+        assert!(c.median_logit_error <= MEDIAN_LOGIT_ERROR_MAX, "prompt {k}: median error {}", c.median_logit_error);
+        all_want.extend(want);
+        all_got.extend(got);
     }
+    let pool = quality::compare(&all_want, &all_got);
+    println!("all prompts pooled: {pool:?}");
+    assert!(pool.top_token_share >= POOL_TOP_TOKEN_SHARE_MIN, "pooled: {pool:?}");
+    assert!(pool.median_logit_error <= MEDIAN_LOGIT_ERROR_MAX, "pooled: {pool:?}");
+    assert!(pool.mean_kl <= POOL_MEAN_KL_MAX, "pooled: {pool:?}");
 }
 
 #[test]

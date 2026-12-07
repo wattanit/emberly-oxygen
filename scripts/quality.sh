@@ -4,7 +4,7 @@
 # (Requirements §11) and ends with a scorecard; the tiny model's run has no marks and gives no verdict.
 #
 #   scripts/quality.sh tiny             the tiny model against its stored references (fast tier; about 10 s)
-#   scripts/quality.sh real [DIR]       the 26B against the real references under DIR (default references/), which
+#   scripts/quality.sh real [DIR]       (with the S-20 task check, oracle/tasks.json) the 26B against the real references under DIR (default references/), which
 #                                       holds same-weights/ and optionally unquantized/ and manifest.json (slow tier;
 #                                       needs Phase 7 and the oracle's finished references)
 #   scripts/quality.sh -- ARGS...       the command's own options, see `emberly-oxygen quality --help`
@@ -27,7 +27,7 @@ case "${1:-tiny}" in
     profile=(--release)
     r="${2:-references}"
     m=models/gemma-4-26b-a4b-it
-    args=(--marks alpha1 --model-dir "$m" --reference "$r/same-weights" --conversations crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json --conversation-tokenizer "$m")
+    args=(--marks alpha1 --model-dir "$m" --reference "$r/same-weights" --conversations crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json --conversation-tokenizer "$m" --tasks oracle/tasks.json)
     [ -d "$r/unquantized" ] && args+=(--unquantized "$r/unquantized")
     [ -f "$r/manifest.json" ] && args+=(--manifest "$r/manifest.json")
     bin "${args[@]}"

@@ -3,8 +3,8 @@
 //! 64-bit CPU reference written here, with the awkward inputs (scale 0, extreme nibbles, subnormal scales, ties,
 //! the window's edges); two runs are bit-identical (S-6).
 
-use emberly_oxygen::gpu::kernels::{Kernels, NAMES};
-use emberly_oxygen::gpu::{f16_to_f32, f32_to_f16, Arena, Arg, Gpu, Grid};
+use emberly_oxygen::gpu::kernels::{attention_splits, Kernels, NAMES};
+use emberly_oxygen::gpu::{f16_to_f32, f32_to_f16, Arena, Arg, Gpu, Grid, Region};
 
 mod hardware;
 mod support;
@@ -169,7 +169,7 @@ fn fr101_rmsnorm_with_and_without_scale_matches_the_definition() {
         r.run(
             "rmsnorm_f16",
             &[Arg::At(buf, x.offset), Arg::Buf(&wb), Arg::At(buf, out.offset), Arg::U32(n as u32), Arg::F32(1e-6), Arg::U32(has_w as u32)],
-            Grid::per_simd(rows),
+            Grid::per_row(rows),
         );
         let want: Vec<f64> = (0..rows).flat_map(|i| rms_ref(&xv[i * n..(i + 1) * n], has_w.then_some(&wv[..]), 1e-6)).collect();
         assert_f16_close(&r.arena.read_f16(out), &want, 1.0 / 1024.0, 1e-6, &format!("rmsnorm {rows}x{n} weight={has_w}"));
@@ -333,7 +333,20 @@ fn attention_ref(q: &[f32], k: &[f32], v: &[f32], heads: usize, kv: usize, hd: u
     out
 }
 
-fn run_attention(r: &mut Rig, heads: usize, kv: usize, hd: usize, positions: usize, pos: usize, window: usize, seed: u64) -> (Vec<f32>, Vec<f64>) {
+/// Decode attention as the engine runs it: the partial kernel over `splits` stretches of the positions, then the
+/// merge. `capacity` is the number of slots in the cache buffers the arguments point to.
+fn decode_attention(r: &mut Rig, q: Region, k: Region, v: Region, out: Region, heads: usize, kv: usize, hd: usize, pos: usize, window: usize, capacity: usize, splits: usize) {
+    let partial = r.arena.f32(heads * splits * (hd + 2)).unwrap();
+    let buf = r.arena.buffer();
+    r.run(
+        "attention_decode_partial_f16",
+        &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, partial.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(capacity as u32), Arg::U32(splits as u32)],
+        Grid { groups: heads * splits, threads: 128 },
+    );
+    r.run("attention_decode_merge_f16", &[Arg::At(buf, partial.offset), Arg::At(buf, out.offset), Arg::U32(hd as u32), Arg::U32(splits as u32)], Grid { groups: heads, threads: 128 });
+}
+
+fn run_attention_split(r: &mut Rig, heads: usize, kv: usize, hd: usize, positions: usize, pos: usize, window: usize, seed: u64, splits: usize) -> (Vec<f32>, Vec<f64>) {
     let mut rng = Rng(seed);
     r.arena.reset();
     let qv = to_f16_grid(&(0..heads * hd).map(|_| rng.sym(2.0)).collect::<Vec<_>>());
@@ -343,13 +356,14 @@ fn run_attention(r: &mut Rig, heads: usize, kv: usize, hd: usize, positions: usi
     r.arena.write_f16(q, &qv);
     r.arena.write_f16(k, &kvv);
     r.arena.write_f16(v, &vvv);
-    let buf = r.arena.buffer();
-    r.run(
-        "attention_decode_f16",
-        &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, out.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(positions as u32)],
-        Grid::per_simd(heads),
-    );
+    decode_attention(r, q, k, v, out, heads, kv, hd, pos, window, positions, splits);
     (r.arena.read_f16(out), attention_ref(&qv, &kvv, &vvv, heads, kv, hd, pos, window))
+}
+
+/// The split count the engine would choose for this many keys.
+fn run_attention(r: &mut Rig, heads: usize, kv: usize, hd: usize, positions: usize, pos: usize, window: usize, seed: u64) -> (Vec<f32>, Vec<f64>) {
+    let seen = if window > 0 { (pos + 1).min(window) } else { pos + 1 };
+    run_attention_split(r, heads, kv, hd, positions, pos, window, seed, attention_splits(seen))
 }
 
 #[test]
@@ -386,8 +400,7 @@ fn s17_the_window_edge_is_exact_position_window_minus_one_is_in_and_window_is_ou
         r.arena.write_f16(qr, &q);
         r.arena.write_f16(kr, &k);
         r.arena.write_f16(vr, &v);
-        let buf = r.arena.buffer();
-        r.run("attention_decode_f16", &[Arg::At(buf, qr.offset), Arg::At(buf, kr.offset), Arg::At(buf, vr.offset), Arg::At(buf, o.offset), Arg::U32(1), Arg::U32(1), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(20)], Grid::per_simd(heads));
+        decode_attention(&mut r, qr, kr, vr, o, 1, 1, hd, pos, window, 20, 1);
         let got = r.arena.read_f16(o)[0];
         assert_eq!(got > 50.0, sees, "position {pos}: output {got}");
         let _ = kv;
@@ -419,14 +432,22 @@ fn fr91_attention_reads_a_ring_of_slots_where_position_p_lives_in_slot_p_mod_cap
         r.arena.write_f16(q, &qv);
         r.arena.write_f16(k, &rk);
         r.arena.write_f16(v, &rv);
-        let buf = r.arena.buffer();
-        r.run(
-            "attention_decode_f16",
-            &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, out.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(capacity as u32)],
-            Grid::per_simd(heads),
-        );
+        decode_attention(&mut r, q, k, v, out, heads, kv, hd, pos, window, capacity, attention_splits((pos + 1).min(window)));
         let want = attention_ref(&qv, &kvv, &vvv, heads, kv, hd, pos, window);
         assert_f16_close(&r.arena.read_f16(out), &want, 1.0 / 1024.0, 2e-3, &format!("ring of {capacity}, position {pos}"));
+    }
+}
+
+#[test]
+fn s17_decode_attention_gives_the_same_answer_whatever_the_number_of_stretches_it_is_split_into() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    // real shapes; 700 keys on a global layer; more stretches than keys (empty stretches) and one stretch
+    for (heads, kv, hd, window, pos) in [(16usize, 8usize, 256usize, 0usize, 699usize), (16, 2, 512, 0, 699), (16, 8, 256, 300, 699), (4, 2, 64, 0, 5)] {
+        for splits in [1usize, 2, 3, 7, 64] {
+            let (got, want) = run_attention_split(&mut r, heads, kv, hd, 700, pos, window, 31, splits);
+            assert_f16_close(&got, &want, 1.0 / 1024.0, 2e-3, &format!("{heads}/{kv}x{hd} window {window} pos {pos} splits {splits}"));
+        }
     }
 }
 
@@ -436,6 +457,9 @@ fn s6_two_runs_of_decode_attention_are_bit_identical() {
     let Some(mut r) = rig() else { return };
     let (a, _) = run_attention(&mut r, 16, 8, 256, 200, 150, 64, 9);
     let (b, _) = run_attention(&mut r, 16, 8, 256, 200, 150, 64, 9);
+    assert_eq!(a.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), b.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+    let (a, _) = run_attention_split(&mut r, 16, 2, 512, 900, 899, 0, 10, 5);
+    let (b, _) = run_attention_split(&mut r, 16, 2, 512, 900, 899, 0, 10, 5);
     assert_eq!(a.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), b.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
 }
 
@@ -467,13 +491,25 @@ fn run_router(r: &mut Rig, x: &[f32], scale: &[f32], proj: &[f32], per_expert: &
     r.arena.reset();
     let xr = r.arena.f16(hidden).unwrap();
     let (idx, wts) = (r.arena.u32(k).unwrap(), r.arena.f32(k).unwrap());
+    let logits = r.arena.f32(experts).unwrap();
+    let xs = r.arena.f32(hidden).unwrap();
     r.arena.write_f16(xr, x);
     let (sb, pb, eb) = (r.gpu.buffer_from(scale).unwrap(), r.gpu.buffer_from(proj).unwrap(), r.gpu.buffer_from(per_expert).unwrap());
     let buf = r.arena.buffer();
     r.run(
-        "router_f16",
-        &[Arg::At(buf, xr.offset), Arg::Buf(&sb), Arg::Buf(&pb), Arg::Buf(&eb), Arg::At(buf, idx.offset), Arg::At(buf, wts.offset), Arg::U32(hidden as u32), Arg::U32(experts as u32), Arg::U32(k as u32), Arg::F32(1e-6)],
-        Grid::one_group(128),
+        "router_input_f16",
+        &[Arg::At(buf, xr.offset), Arg::Buf(&sb), Arg::At(buf, xs.offset), Arg::U32(hidden as u32), Arg::F32(1e-6)],
+        Grid { groups: 1, threads: 128 },
+    );
+    r.run(
+        "router_logits_f16",
+        &[Arg::At(buf, xs.offset), Arg::Buf(&pb), Arg::At(buf, logits.offset), Arg::U32(hidden as u32), Arg::U32(experts as u32)],
+        Grid { groups: experts.div_ceil(8), threads: 8 },
+    );
+    r.run(
+        "router_select_f16",
+        &[Arg::At(buf, logits.offset), Arg::Buf(&eb), Arg::At(buf, idx.offset), Arg::At(buf, wts.offset), Arg::U32(experts as u32), Arg::U32(k as u32), Arg::U32(1)],
+        Grid::per_simd(1),
     );
     (r.arena.read_u32(idx), r.arena.read_f32(wts))
 }

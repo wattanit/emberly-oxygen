@@ -101,6 +101,8 @@ pub struct Observed {
     pub s6_not_run: Vec<String>,
     /// FR-28: whether the same seed gave identical output twice; `None` when not run.
     pub fr28: Option<bool>,
+    /// S-20: tasks answered correctly and tasks run, when the report has the task check.
+    pub tasks: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +142,7 @@ impl Observed {
             s6: Vec::new(),
             s6_not_run: Vec::new(),
             fr28: None,
+            tasks: None,
         }
     }
 
@@ -205,7 +208,14 @@ impl Observed {
                 }
             }
         }
-        Ok(Observed { categories, greedy, conversations, s6, s6_not_run, fr28 })
+        // "  answered correctly: 40 of 40 (100.0%); cut at the token limit: 0"
+        let tasks = report.lines().find_map(|l| {
+            let rest = l.trim().strip_prefix("answered correctly: ")?;
+            let mut w = rest.split_whitespace();
+            let (correct, _of, total) = (w.next()?.parse().ok()?, w.next()?, w.next()?.parse().ok()?);
+            Some((correct, total))
+        });
+        Ok(Observed { categories, greedy, conversations, s6, s6_not_run, fr28, tasks })
     }
 
     /// Holds the figures against the marks.
@@ -258,12 +268,16 @@ impl Observed {
             checks.push(Check { id: "S-6", subject: id.clone(), detail: if *same { "bit-identical on a second run".into() } else { "NOT bit-identical on a second run".into() }, status: if *same { Status::Pass } else { Status::Fail } });
         }
         for id in &self.s6_not_run {
-            checks.push(Check { id: "S-6", subject: id.clone(), detail: "not run in alpha.1".into(), status: Status::NotRun });
+            checks.push(Check { id: "S-6", subject: id.clone(), detail: format!("not run in this release ({})", env!("CARGO_PKG_VERSION")), status: Status::NotRun });
         }
         checks.push(match self.fr28 {
             Some(same) => Check { id: "FR-28", subject: "seeded chat twice".into(), detail: if same { "byte-identical".into() } else { "NOT byte-identical".into() }, status: if same { Status::Pass } else { Status::Fail } },
             None => Check { id: "FR-28", subject: "seeded chat twice".into(), detail: "not run in this report".into(), status: Status::NotRun },
         });
+        if let Some((correct, total)) = self.tasks {
+            let pass = super::tasks::meets_s20(correct, total);
+            checks.push(Check { id: "S-20", subject: "task agreement".into(), detail: format!("{correct} of {total} (at least {}%)", super::tasks::S20_MARK_PERCENT), status: if pass { Status::Pass } else { Status::Fail } });
+        }
         Scorecard { checks }
     }
 }

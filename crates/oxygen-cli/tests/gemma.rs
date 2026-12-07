@@ -50,7 +50,7 @@ fn assert_error(r: &Run, names: &[&str]) {
 
 fn library_engine() -> (Engine, SpmTokenizer, Stops) {
     let dir = PathBuf::from(model());
-    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None }).unwrap();
+    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).unwrap();
     let tokenizer = SpmTokenizer::load(&dir).unwrap();
     let stops = Stops::load(&dir, &tokenizer).unwrap();
     (engine, tokenizer, stops)
@@ -198,6 +198,30 @@ fn fr21_stats_go_to_standard_error_after_the_reply_and_say_what_the_system_canno
         assert!(r.stderr.contains(needle), "{needle}: {}", r.stderr);
     }
     assert!(!String::from_utf8_lossy(&r.stdout).contains("stats:"), "statistics never reach standard output");
+}
+
+// FR-94, FR-95: the presets and the limits on the command line; the preset and the binding limit in the statistics.
+#[test]
+fn fr94_fr97_the_comfort_options_are_checked_change_no_token_and_the_statistics_name_the_preset_and_the_limit() {
+    let _g = one_at_a_time();
+    let base = generate(&["hello world"]);
+    assert_eq!(base.code, 0, "{}", base.stderr);
+    for preset in ["balanced", "cool", "battery", "max"] {
+        let r = generate(&["--preset", preset, "--stats", "hello world"]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert_eq!(r.stdout, base.stdout, "preset {preset}: the same text");
+        assert!(r.stderr.contains(&format!("preset {preset}; binding limit: ")), "{}", r.stderr);
+    }
+    let e = generate(&["--preset", "turbo", "hi"]);
+    assert_error(&e, &["--preset", "turbo", "balanced", "cool", "battery", "max"]);
+    assert_error(&generate(&["--thermal-limit", "hot", "hi"]), &["--thermal-limit", "hot", "serious"]);
+    assert_error(&generate(&["--power-limit", "0", "hi"]), &["--power-limit", "0"]);
+    assert_error(&generate(&["--speed-cap", "-3", "hi"]), &["--speed-cap", "-3"]);
+    // a cap binds, is named, and the text is the same
+    let r = generate(&["--speed-cap", "30", "--stats", "hello world"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, base.stdout);
+    assert!(r.stderr.contains("binding limit: speed cap held the reply back"), "{}", r.stderr);
 }
 
 // FR-28: a sampled run without a seed takes one and prints it; the same seed replays.
@@ -388,6 +412,23 @@ fn fr7_the_quality_command_prints_the_report_offline_with_no_verdict_and_exits_z
     assert_error(&missing, &["/no/such/reference", "reference.json"]);
 }
 
+#[test]
+fn s20_the_quality_command_with_tasks_runs_the_task_check_on_the_engine_and_reports_the_share_against_the_95_percent_mark() {
+    let _g = one_at_a_time();
+    let model = model();
+    let tasks = root().join("oracle/tasks.json");
+    let r = run(&["quality", "--model-dir", &model, "--reference", &model, "--margin", "8", "--context", "160", "--tasks", tasks.to_str().unwrap()], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let out = String::from_utf8(r.stdout).unwrap();
+    let at = out.find("S-20 the task check").unwrap_or_else(|| panic!("no task check section: {out}"));
+    let section = &out[at..];
+    assert!(section.contains("arithmetic-1") && section.contains("thai-6") && section.contains("list-5"), "{section}");
+    assert!(section.contains("answered correctly:") && section.contains("of 40"), "{section}");
+    assert!(section.contains("S-20  task agreement: 0 of 40 (mark: at least 95%)") && section.contains("FAIL"), "{section}");
+    let missing = run(&["quality", "--model-dir", &model, "--reference", &model, "--tasks", "/no/such/tasks.json"], None);
+    assert_error(&missing, &["/no/such/tasks.json"]);
+}
+
 // ---- pending for the real model (Phase 7) ---------------------------------------------------------------------------
 
 #[test]
@@ -413,7 +454,7 @@ fn s17_the_score_command_re_scores_the_stored_sweep_report_against_the_marks_and
     let out = String::from_utf8(r.stdout).unwrap();
     assert!(out.contains("RESULT: PASS"), "{out}");
     assert!(out.contains("0 failed"), "{out}");
-    assert!(out.contains("long-32k-gemma") && out.contains("not run in alpha.1"), "{out}");
+    assert!(out.contains("long-32k-gemma") && out.contains("not run in this release ("), "{out}");
     assert!(out.contains("S-19") && out.contains("reported only"), "{out}");
 }
 

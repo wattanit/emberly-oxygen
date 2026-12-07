@@ -143,3 +143,34 @@ fn hc5_serve_says_so_when_it_cannot_listen_and_a_bad_setting_is_an_error_before_
     assert!(r.stderr.contains("`port`") && r.stderr.contains("config.toml"), "{}", r.stderr);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn fr105_a_request_cannot_change_the_comfort_settings_and_x_oxygen_names_the_preset_and_the_limit() {
+    let _g = one_at_a_time();
+    let s = serve(&["--stats", "--preset", "cool"]);
+    let body = json!({"messages": [{"role": "user", "content": "hello world"}], "temperature": 0, "max_tokens": 6});
+    let a = post(&s, body.clone());
+    assert_eq!(a["x_oxygen"]["preset"], "cool");
+    assert!(a["x_oxygen"].get("binding_limit").is_some() && a["x_oxygen"].get("tokens_per_second_lost").is_some(), "{a}");
+    // a request that asks for another preset or a limit is refused, naming the field; the settings stay as they were
+    for (field, value) in [("preset", json!("max")), ("speed_cap", json!(1000)), ("thermal_limit", json!("critical")), ("power_limit", json!(100))] {
+        let mut asked = body.clone();
+        asked[field] = value;
+        let r = post(&s, asked);
+        assert_eq!(r["error"]["param"], field, "{r}");
+    }
+    let b = post(&s, body.clone());
+    assert_eq!(b["x_oxygen"]["preset"], "cool", "{b}");
+    assert_eq!(a["choices"], b["choices"]);
+    let bad = serve_fails(&["--preset", "turbo"]);
+    assert!(bad.contains("turbo") && bad.contains("balanced") && bad.contains("battery"), "{bad}");
+}
+
+fn serve_fails(extra: &[&str]) -> String {
+    let model = model();
+    let mut args = vec!["serve", "--model-dir", &model, "--port", "0"];
+    args.extend_from_slice(extra);
+    let r = run(&args, None);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    r.stderr
+}

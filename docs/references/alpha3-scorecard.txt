@@ -1,0 +1,61 @@
+Marks: the alpha.1 marks of Requirements §11 (the owner's decision of 2026-12-07; about twice the worst value measured on 2026-12-06)
+  PASS    S-17  english top-token share: 0.9770 (at least 0.9540)
+  PASS    S-17  english largest error: 7.7285 (within 15.4600)
+  PASS    S-17  english median error: 0.4728 (within 0.9460)
+  PASS    S-17  english mean KL: 1.18e-2 (within 2.36e-2)
+  PASS    S-17  english largest KL: 7.64e-1 (within 1.53e0)
+  PASS    S-17  thai top-token share: 1.0000 (at least 0.9950)
+  PASS    S-17  thai largest error: 9.0388 (within 18.0800)
+  PASS    S-17  thai median error: 0.2974 (within 0.5950)
+  PASS    S-17  thai mean KL: 4.93e-3 (within 9.86e-3)
+  PASS    S-17  thai largest KL: 1.52e-1 (within 3.00e-1)
+  PASS    S-17  code top-token share: 0.9854 (at least 0.9708)
+  PASS    S-17  code largest error: 7.1680 (within 14.3400)
+  PASS    S-17  code median error: 0.7731 (within 1.5460)
+  PASS    S-17  code mean KL: 7.19e-3 (within 1.44e-2)
+  PASS    S-17  code largest KL: 3.62e-1 (within 7.20e-1)
+  PASS    S-17  long top-token share: 0.9702 (at least 0.9404)
+  PASS    S-17  long largest error: 12.5596 (within 25.1200)
+  PASS    S-17  long median error: 0.5270 (within 1.0540)
+  PASS    S-17  long mean KL: 1.50e-2 (within 3.00e-2)
+  PASS    S-17  long largest KL: 1.72e0 (within 3.44e0)
+  PASS    S-17  utf8-split top-token share: 0.8873 (at least 0.7746)
+  PASS    S-17  utf8-split largest error: 27.7822 (within 55.5600)
+  PASS    S-17  utf8-split median error: 1.1992 (within 2.3980)
+  PASS    S-17  utf8-split mean KL: 8.96e-2 (within 1.79e-1)
+  PASS    S-17  utf8-split largest KL: 1.18e1 (within 2.36e1)
+  PASS    S-17  xlong top-token share: 0.9370 (at least 0.8740)
+  PASS    S-17  xlong largest error: 11.5177 (within 23.0400)
+  PASS    S-17  xlong median error: 0.9433 (within 1.8870)
+  PASS    S-17  xlong mean KL: 2.35e-2 (within 4.70e-2)
+  PASS    S-17  xlong largest KL: 1.68e0 (within 3.36e0)
+  PASS    S-18  english-short (english): first difference where the reference's top two logits were 0.017 apart, closer than the margin 15.457
+  PASS    S-18  english-medium (english): no difference from the stored continuation
+  PASS    S-18  thai-short (thai): no difference from the stored continuation
+  PASS    S-18  thai-medium (thai): no difference from the stored continuation
+  PASS    S-18  code-rust (code): no difference from the stored continuation
+  PASS    S-18  code-python (code): no difference from the stored continuation
+  PASS    S-18  code-go (code): no difference from the stored continuation
+  PASS    S-18  long-prose (long): no difference from the stored continuation
+  PASS    S-18  long-code (long): no difference from the stored continuation
+  PASS    S-18  utf8-split-emoji-gemma (utf8-split): first difference where the reference's top two logits were 0.194 apart, closer than the margin 55.564
+  PASS    S-18  utf8-split-cjk-gemma (utf8-split): first difference where the reference's top two logits were 0.144 apart, closer than the margin 55.564
+  PASS    S-18  long-go-gemma (long): first difference where the reference's top two logits were 0.378 apart, closer than the margin 25.119
+  PASS    S-18  long-32k-gemma (xlong): first difference where the reference's top two logits were 0.019 apart, closer than the margin 23.035
+  PASS    S-11  stored conversations: 116 records, 0 differ in text, 0 in token IDs (none allowed)
+  PASS    S-6   english-short: bit-identical on a second run
+  PASS    S-6   english-medium: bit-identical on a second run
+  PASS    S-6   thai-short: bit-identical on a second run
+  PASS    S-6   thai-medium: bit-identical on a second run
+  PASS    S-6   code-rust: bit-identical on a second run
+  PASS    S-6   code-python: bit-identical on a second run
+  PASS    S-6   code-go: bit-identical on a second run
+  PASS    S-6   long-prose: bit-identical on a second run
+  PASS    S-6   long-code: bit-identical on a second run
+  PASS    S-6   utf8-split-emoji-gemma: bit-identical on a second run
+  PASS    S-6   utf8-split-cjk-gemma: bit-identical on a second run
+  PASS    S-6   long-go-gemma: bit-identical on a second run
+  PASS    S-6   long-32k-gemma: bit-identical on a second run
+  PASS    FR-28 seeded chat twice: byte-identical
+  S-19 the cost of the 4-bit file: reported only, no mark (Requirements §11)
+  RESULT: PASS (58 passed, 0 failed, 0 not run)

@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::chat::{render_ids, ChatControls, GenerationDefaults, Piece, RenderOptions, Splitter, Stops};
+use crate::chat::{prefix_before_next_user, render_ids, ChatControls, Message, Role, GenerationDefaults, Piece, RenderOptions, Splitter, Stops};
 use crate::engine::{Engine, Event, Finish, Request, StopReason};
 use crate::{Generator, SpmTokenizer};
 
@@ -43,6 +43,8 @@ pub struct ServerOptions {
     /// Sampling controls a request that gives none uses, over the model's published defaults (the configuration
     /// file's `[sampling]`).
     pub default_controls: ChatControls,
+    /// After a reply, read the conversation including it into the cache while the client is idle (plan 23.2).
+    pub prefill_reply: bool,
 }
 
 struct Shared {
@@ -316,6 +318,16 @@ fn chat(mut stream: TcpStream, shared: &Shared, body: &[u8]) {
         StopReason::Length => "length",
         _ => "stop",
     };
+    if shared.options.prefill_reply {
+        // the conversation as the client will most likely send it back, read ahead while it is idle
+        let mut all = params.messages.clone();
+        all.push(Message { role: Role::Assistant, content: content.clone(), reasoning: (thinking && !reasoning.is_empty()).then(|| reasoning.trim().to_owned()) });
+        if let Ok(text) = prefix_before_next_user(&all, thinking) {
+            if let Ok(ids) = shared.tokenizer.encode(&text) {
+                let _ = shared.engine.warm(ids, Default::default());
+            }
+        }
+    }
     let usage = api::Usage { prompt_tokens: finish.prompt_tokens, completion_tokens: finish.generated_tokens };
     let extra = shared.options.statistics.then(|| statistics(&finish, seed));
     tracing::info!(target: "oxygen::server", "POST /v1/chat/completions 200: prompt {} (reused {}), generated {}, seed {:?}", finish.prompt_tokens, finish.reused_tokens, finish.generated_tokens, seed);
@@ -344,12 +356,18 @@ fn statistics(f: &Finish, seed: Option<u64>) -> Value {
     let mut v = json!({
         "prompt_tokens_computed": f.prompt_tokens - f.reused_tokens,
         "prompt_tokens_reused": f.reused_tokens,
+        "idle_prefill_s": f.idle_prefill.as_secs_f64(),
+        "idle_prefill_tokens": f.idle_prefill_tokens,
         "time_to_first_token_s": f.time_to_first_token.as_secs_f64(),
         "tokens_per_second": stats.tokens_per_second(),
         "thermal_state_start": format!("{:?}", f.thermal_start).to_lowercase(),
         "thermal_state_end": format!("{:?}", f.thermal_end).to_lowercase(),
         "memory_bytes": f.memory_bytes,
         "seed": seed,
+        "preset": f.governor.preset,
+        "binding_limit": f.governor.binding.limit.map(|l| l.to_string()),
+        "delay_s": f.governor.binding.delay.as_secs_f64(),
+        "tokens_per_second_lost": f.governor.binding.speed_lost,
     });
     if let Some(t) = f.load_time {
         v["load_time_s"] = json!(t.as_secs_f64());
