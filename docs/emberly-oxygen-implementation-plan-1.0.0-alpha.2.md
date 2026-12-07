@@ -202,6 +202,12 @@ About 1 hour of unattended runs in all, all in Phase 19, each detached with the 
 - **`serve`**: `--port` (0 takes a free one), `--idle-unload MINUTES` (0 never), `--context`, `--stats`, `--thinking`, `--model-dir`, `--config`, `-v`; the settings in effect are logged with their sources; the line `listening on http://127.0.0.1:PORT` goes to standard error, standard output is empty. Binary tests: the reply equals `chat`'s text, the log level changes no byte and `--stats` only adds `x_oxygen` (S-8), the port and idle period and defaults come from the file and the command line wins, a port in use and a bad file value are errors.
 - **A harness finding, not a defect of the server:** a server whose standard error is closed fails inside its logging when it next logs; the tests keep the pipe drained.
 
+**Phase 19 results (2026-12-07).**
+- **Quality run (task 19.2):** `quality --marks alpha1` on the real model with margin 1,024 (the harness margins in `quality_real.rs` and `sweep_real.rs` moved from 511 to the shipping 1,024): RESULT PASS, 57 passed, 0 failed, 1 not run (S-6 on the 32k prompt, as agreed); 2,426 seconds. Every table figure equals alpha.1's. Reports: `docs/references/alpha2-quality-report.txt`, `alpha2-sweep-s6-fr28.txt`, `alpha2-scorecard.txt`. The scorecard's "not run in alpha.1" wording is hard-coded and now stale.
+- **S-22 on the real model (task 19.3, `tests/reuse_real.rs`, ignored):** nine replies equal with and without reuse; logits of reused against cold within the marks (English 105 positions, error 2.81 largest; Thai 192, 1.62; thinking 409, 5.35). The first run failed on a wrong expectation in the test (the first turn can reuse up to 4 tokens of the previous conversation); corrected, second run passed. Reuse saved 16/46, 42/113, 19/105, 101/182, 24/40 and 40/57 prompt tokens on turns 2 and 3; the previous reply and the empty thought channel are recomputed every turn (alpha.3: a batch prefill after each turn).
+- **Download (task 19.3):** real `config.json` fetched, size and SHA-256 equal the pin; resume of the 14 GB file against the real host not tried.
+- **Release note and README written; version 1.0.0-alpha.2.** Pins verified with `scripts/verify-pin.sh`. Not merged, not tagged: the owner reviews.
+
 ## 6. Upstream feedback
 
 Recorded for the upstream owner, who absorbs it at the next bump; rows are added as they are found. This section is a permanent record. The alpha.1 plan's §6 holds the earlier rows, which stand until the owner absorbs them.
