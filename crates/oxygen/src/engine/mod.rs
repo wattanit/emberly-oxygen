@@ -40,6 +40,9 @@ pub struct EngineOptions {
     /// After this long with no request the engine drops the weights and the cache, and the next request loads them
     /// again (FR-98); `None` keeps the model loaded.
     pub idle_unload: Option<Duration>,
+    /// Reuse the cache of the request before for a prompt that begins the same way (FR-93). Off, every request is read
+    /// from the first token, which is how a benchmark measures a prompt against engines that keep nothing.
+    pub reuse: bool,
     /// The comfort settings (Spec §9); `None` is the `balanced` preset.
     pub comfort: Option<crate::governor::Comfort>,
 }
@@ -362,6 +365,9 @@ fn loaded_period(
         };
         match message {
             Message::Shutdown => return Next::Shutdown,
+            Message::Warm(_, _, report) if !options.reuse => {
+                let _ = report.send(WarmReport { skipped: Some("cache reuse is off"), ..WarmReport::default() });
+            }
             Message::Warm(tokens, cancel, report) => {
                 let started = Instant::now();
                 let r = warm(&mut decoder, &mut cached, margin, chunk, options.context, &tokens, &cancel, rx, &mut pending);
@@ -375,7 +381,7 @@ fn loaded_period(
             Message::Generate(request, events) => {
                 let report_here = std::mem::take(&mut report_load);
                 let before = computed.load(Ordering::SeqCst);
-                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, &comfort, chunk, options.context, request, &events, computed);
+                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, &comfort, options.reuse, chunk, options.context, request, &events, computed);
                 if outcome.is_err() && computed.load(Ordering::SeqCst) != before {
                     // a pass that began and failed may leave the cache half written: it is not reused (a request
                     // refused before computing leaves the cache as it was)
@@ -408,6 +414,7 @@ fn generate(
     margin: usize,
     meter: &mut Meter,
     comfort: &crate::governor::Comfort,
+    reuse: bool,
     chunk: usize,
     context: usize,
     mut request: Request,
@@ -456,7 +463,7 @@ fn generate(
     // the longest common prefix with the cache, leaving the last prompt position to compute (its logits start the
     // reply); used when no more than `margin` cached positions are given up, else from 0
     let common = cached.iter().zip(&request.prompt).take_while(|(a, b)| a == b).count().min(request.prompt.len() - 1);
-    let reused = if cached.len() - common <= margin && decoder.rewind(common).is_ok() { common } else { 0 };
+    let reused = if reuse && cached.len() - common <= margin && decoder.rewind(common).is_ok() { common } else { 0 };
     if reused == 0 {
         decoder.reset();
     }

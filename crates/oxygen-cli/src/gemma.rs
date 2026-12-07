@@ -217,6 +217,10 @@ struct ServeArgs {
     /// Think before answering unless a request says otherwise (FR-96).
     #[arg(long)]
     thinking: bool,
+    /// Read every request from its first token and keep nothing between requests: how the benchmark measures the
+    /// prompt pass against servers that keep no cache. Not for use.
+    #[arg(long, hide = true)]
+    no_reuse: bool,
     /// Log more, to standard error: -v run summary, -vv each step, -vvv each layer.
     #[arg(short, long, action = ArgAction::Count)]
     verbose: u8,
@@ -453,13 +457,13 @@ fn model_dir(c: &Common) -> &std::path::Path {
 }
 
 fn start(c: &Common) -> Result<(Engine, SpmTokenizer, Stops), String> {
-    start_with(c, None)
+    start_with(c, None, true)
 }
 
-fn start_with(c: &Common, idle_unload: Option<std::time::Duration>) -> Result<(Engine, SpmTokenizer, Stops), String> {
+fn start_with(c: &Common, idle_unload: Option<std::time::Duration>, reuse: bool) -> Result<(Engine, SpmTokenizer, Stops), String> {
     let context = context(c)?;
     let dir = model_dir(c);
-    let engine = Engine::start(dir, EngineOptions { context, margin: MARGIN, kv_budget: None, idle_unload, comfort: c.comfort }).map_err(|e| match e {
+    let engine = Engine::start(dir, EngineOptions { context, margin: MARGIN, kv_budget: None, idle_unload, reuse, comfort: c.comfort }).map_err(|e| match e {
         EngineError::Context { value, reason } => format!("invalid --context {value}: {reason}"),
         // FR-106: a missing model is an error that names the command that fetches it
         e @ EngineError::Files { .. } => format!("{e}; fetch the pinned model with `emberly-oxygen download`"),
@@ -567,7 +571,7 @@ fn chat(mut a: ChatArgs) -> Result<(), String> {
 /// The task check on the engine: each task in a fresh conversation, thinking off, greedy, at most its own limit.
 fn task_check(set: &emberly_oxygen::quality::tasks::TaskSet, model_dir: &std::path::Path, margin: usize) -> Result<emberly_oxygen::quality::tasks::TaskReport, String> {
     use emberly_oxygen::quality::tasks::{run, Answer};
-    let engine = Engine::start(model_dir, EngineOptions { context: 0, margin, kv_budget: None, idle_unload: None, comfort: None }).map_err(|e| e.to_string())?;
+    let engine = Engine::start(model_dir, EngineOptions { context: 0, margin, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).map_err(|e| e.to_string())?;
     let tokenizer = SpmTokenizer::load(model_dir).map_err(|e| e.to_string())?;
     let stops = Stops::load(model_dir, &tokenizer).map_err(|e| e.to_string())?;
     let context = engine.info().context;
@@ -660,7 +664,7 @@ fn bench(a: BenchArgs) -> Result<(), String> {
         let log = log_dir.join(format!("oxygen-bench-{}.log", name.replace('.', "_")));
         // one engine at a time: the previous one is gone (its memory returned, its process stopped) before the next starts
         let mut driver: Box<dyn drivers::Driver> = match name.as_str() {
-            "oxygen" => Box::new(drivers::Ours::start(&a.model_dir, a.context, MARGIN)?),
+            "oxygen" => Box::new(drivers::oxygen_serve(&std::env::current_exe().map_err(|e| e.to_string())?, &a.model_dir, a.context, &log)?),
             "llama.cpp" => {
                 let gguf = std::fs::read_dir(&a.model_dir)
                     .map_err(|e| format!("{}: {e}", a.model_dir.display()))?
@@ -737,7 +741,7 @@ fn serve_command(mut a: ServeArgs) -> Result<(), String> {
     let port = port.unwrap_or(settings::DEFAULT_PORT);
     let idle = idle.unwrap_or(settings::DEFAULT_IDLE_UNLOAD_MINUTES);
     let common = Common { model_dir: Some(dir.clone()), config: None, temperature: None, top_k: None, top_p: None, repetition_penalty: None, seed: None, context: a.context, stats: statistics, verbose: 0, log_file: None, comfort_args: ComfortArgs::default(), comfort: Some(comfort) };
-    let (engine, tokenizer, stops) = start_with(&common, (idle > 0).then(|| Duration::from_secs(idle * 60)))?;
+    let (engine, tokenizer, stops) = start_with(&common, (idle > 0).then(|| Duration::from_secs(idle * 60)), !a.no_reuse)?;
     let defaults = GenerationDefaults::load(&dir).map_err(|e| e.to_string())?;
     let name = match dir.file_name().and_then(|n| n.to_str()) {
         Some(n) if n != pin.model.directory => n.to_owned(),

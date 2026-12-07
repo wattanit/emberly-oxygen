@@ -21,7 +21,7 @@ fn dir() -> PathBuf {
 
 fn engine(comfort: Option<Comfort>) -> Option<Engine> {
     gpu()?;
-    Some(Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, comfort }).unwrap())
+    Some(Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, reuse: true, comfort }).unwrap())
 }
 
 fn prompt() -> Vec<u32> {
@@ -103,4 +103,19 @@ fn fr98_a_cancel_during_a_delay_ends_the_request_within_a_slice() {
     assert_eq!(f.reason, emberly_oxygen::engine::StopReason::Cancelled);
     // at 1 token a second, three tokens take two seconds; the cancel comes at the third and nothing waits after it
     assert!(started.elapsed().as_secs_f64() < 3.5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn fr93_with_reuse_off_every_request_is_read_from_its_first_token_and_a_read_ahead_is_skipped() {
+    let _hw = hardware();
+    if gpu().is_none() {
+        return;
+    }
+    let off = Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, reuse: false, comfort: None }).unwrap();
+    let (a, fa) = ask(&off, 12);
+    let (b, fb) = ask(&off, 12);
+    assert_eq!((fa.reused_tokens, fb.reused_tokens), (0, 0));
+    assert_eq!(a, b, "the same tokens as with reuse");
+    let report = off.warm(prompt(), Default::default()).unwrap().recv().unwrap();
+    assert_eq!((report.computed, report.skipped), (0, Some("cache reuse is off")));
 }

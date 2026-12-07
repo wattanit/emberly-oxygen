@@ -50,7 +50,7 @@ fn assert_error(r: &Run, names: &[&str]) {
 
 fn library_engine() -> (Engine, SpmTokenizer, Stops) {
     let dir = PathBuf::from(model());
-    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, comfort: None }).unwrap();
+    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).unwrap();
     let tokenizer = SpmTokenizer::load(&dir).unwrap();
     let stops = Stops::load(&dir, &tokenizer).unwrap();
     (engine, tokenizer, stops)

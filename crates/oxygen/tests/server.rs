@@ -39,7 +39,7 @@ fn serve_on(engine: &Arc<Engine>, tokenizer: &Arc<SpmTokenizer>, stops: &Arc<Sto
 
 fn world(statistics: bool) -> Option<World> {
     gpu()?;
-    let engine = Arc::new(Engine::start(&dir(), EngineOptions { context: CONTEXT, margin: 24, kv_budget: None, idle_unload: None, comfort: None }).unwrap());
+    let engine = Arc::new(Engine::start(&dir(), EngineOptions { context: CONTEXT, margin: 24, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).unwrap());
     let tokenizer = Arc::new(SpmTokenizer::load(&dir()).unwrap());
     let stops = Arc::new(Stops::load(&dir(), &tokenizer).unwrap());
     let server = serve_on(&engine, &tokenizer, &stops, statistics);

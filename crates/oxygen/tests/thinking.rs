@@ -196,6 +196,7 @@ fn engine_with(margin: usize) -> Option<Engine> {
                 margin,
                 kv_budget: None,
                 idle_unload: None,
+                reuse: true,
                 comfort: None,
             },
         )

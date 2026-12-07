@@ -322,7 +322,7 @@ fn smoke_idle_unload_frees_the_real_models_memory_and_the_next_request_reloads_a
     let meta: serde_json::Value = serde_json::from_str(&text).unwrap();
     let entry = meta["prompts"].as_array().unwrap().iter().find(|p| p["id"] == "english-short").unwrap();
     let prompt: Vec<u32> = entry["prompt"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
-    let engine = Engine::start(&dir(), EngineOptions { context: 256, margin: 64, kv_budget: None, idle_unload: Some(Duration::from_millis(1500)), comfort: None }).unwrap();
+    let engine = Engine::start(&dir(), EngineOptions { context: 256, margin: 64, kv_budget: None, idle_unload: Some(Duration::from_millis(1500)), reuse: true, comfort: None }).unwrap();
     let ask = |engine: &Engine| {
         let req = Request { prompt: prompt.clone(), max_new_tokens: 6, sampling: Default::default(), generator: None, stops: vec![], cancel: Arc::new(AtomicBool::new(false)) };
         let mut tokens = Vec::new();
@@ -363,7 +363,7 @@ fn smoke_a_three_turn_chat_reads_each_reply_ahead_and_replies_as_a_cold_one() {
     let Some(_gpu) = gpu() else { return };
     let tokenizer = SpmTokenizer::load(&dir()).unwrap();
     let stops = Stops::load(&dir(), &tokenizer).unwrap();
-    let engine = Engine::start(&dir(), EngineOptions { context: 512, margin: 64, kv_budget: None, idle_unload: None, comfort: None }).unwrap();
+    let engine = Engine::start(&dir(), EngineOptions { context: 512, margin: 64, kv_budget: None, idle_unload: None, reuse: true, comfort: None }).unwrap();
     let users = ["Name one planet.", "And another?", "Which is bigger?"];
     let run = |warm: bool| -> Vec<(String, usize, usize)> {
         let mut s = Session::new(None, SessionOptions { context: 512, max_new_tokens: 10, sampling: Sampling::default(), thinking: false }).unwrap();
