@@ -147,7 +147,23 @@ The 0.x harness judged the engine against a 64-bit reference to a few parts per 
 
 ## 11. Stability and quality
 
-The thresholds of S-17 to S-20 are set by the owner from the first measurement on the real model, by the rule used in 0.x: about twice the worst measured value, so that the worst case uses at most half. Until then, each measure is reported, and a release cannot be called passing (§12). Every change to a threshold is a version bump of this document.
+The thresholds of S-17 to S-20 are set by the owner from the first measurement on the real model, by the rule used in 0.x: about twice the worst measured value, so that the worst case uses at most half. Every change to a threshold is a version bump of this document, except the alpha.1 marks below, which the owner set on 2026-12-07 and which were written into this version in place (owner's decision, 2026-12-07; no version bump, as for the rest of this release). **S-20's threshold is not yet set** (the task check does not exist yet), so until it is, S-20 is reported and a release cannot be called passing on it (§12).
+
+**The alpha.1 marks (owner, 2026-12-07).** Measured on 2026-12-06 on the real model (the sweep of plan §5, Phase 13) and set at about twice the worst measured value; for the share of top tokens that match, the shortfall from 1 is doubled. Source: plan §5, "Phase 13, tasks 13.1 to 13.3". Thai's share floor is the owner's 0.995: the rule alone would give 1.0000, which leaves no room for one position in 214. The harness (`emberly-oxygen quality --marks alpha1`, `emberly-oxygen score`) holds a report against these marks and prints pass or fail for each.
+
+| Category | S-17 top-token share (at least) | Largest logit error (within) | Median logit error (within) | Mean KL (within) | Largest KL (within) |
+|---|---|---|---|---|---|
+| english | 0.9540 | 15.46 | 0.946 | 2.36e-2 | 1.53 |
+| thai | 0.995 | 18.08 | 0.595 | 9.86e-3 | 0.30 |
+| code | 0.9708 | 14.34 | 1.546 | 1.44e-2 | 0.72 |
+| long | 0.9404 | 25.12 | 1.054 | 3.00e-2 | 3.44 |
+| utf8-split | 0.7746 | 55.56 | 2.398 | 1.79e-1 | 23.6 |
+| xlong | 0.8740 | 23.04 | 1.887 | 4.70e-2 | 3.36 |
+
+- **S-18:** a greedy continuation may leave the stored one only where the reference's top two logits are closer than the category's margin, which is twice the category's largest measured error (the margin the harness prints).
+- **S-11:** no conversation may differ, in text or in token IDs.
+- **S-6 and FR-28:** exact: bit-identical logits and byte-identical output on a second run. **Not run in alpha.1:** S-6 on the 32k-token prompt (two passes take about 72 minutes); it is recorded as not run, not as passed.
+- **S-19:** reported only, with no mark.
 
 - **S-5 — Judged per category.** A release passes only if every prompt category (FR-3) passes. Averages are never used, because an aggregate can stay flat while one category fails.
 - **S-6 — Reproducible output.** For identical input, settings and seed, the same build on the same machine produces the same tokens and bit-identical logits from run to run. The engine's own kernels fix their order of additions so that this holds. Without it, a quality result or a measurement cannot be reproduced. Not guaranteed: identity across machines or across releases.
@@ -195,7 +211,7 @@ Hard constraints HC-1 and HC-4 are revised, not withdrawn (§3). FR-8, FR-11 and
 ## 15. Open Questions
 
 - **The bar against the baselines (FR-100).** What a release must show against llama.cpp and MLX before it is 1.0.0. For example, lower energy per token at the same speed, or a lower temperature over a long chat at the same speed. Resolver: owner, after the first baseline measurement.
-- **The thresholds of S-17, S-18 and S-20.** Resolver: owner, from the first measurement on the real model (§11).
+- **The threshold of S-20.** Resolver: owner, from the first measurement of the task check on the real model (§11). The thresholds of S-17 and S-18 are set (alpha.1 marks, owner, 2026-12-07).
 - **The presets' names and values (FR-95), and whether FR-94's default (the fastest pace the machine can sustain without heavy thermal pressure) is the balance the owner wants.** Resolver: Specification proposes initial values; owner tunes with use on the target machine.
 - **The memory budget of FR-91 (initially 16 GB) and the default context length of FR-92.** Resolver: owner, after measurement on the target machine.
 - **When the target machine is available for measurement (S-7).** The development machine cannot show a fanless laptop's heat or a 24 GB machine's memory pressure. Resolver: owner.

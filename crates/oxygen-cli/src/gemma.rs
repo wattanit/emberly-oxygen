@@ -33,6 +33,9 @@ enum Command {
     /// Judge the engine against the stored references and print the quality report (offline, no verdict: the
     /// thresholds are the owner's).
     Quality(QualityArgs),
+    /// Hold a stored quality report against the alpha.1 marks (Requirements §11) without running anything: prints the
+    /// scorecard and exits 1 when a mark is not met.
+    Score(ScoreArgs),
     /// Run the benchmark workloads on our engine and on the llama.cpp and MLX baselines and print the rows; nothing is
     /// recorded unless --record is given. Needs a release build and the repository as the working directory.
     Bench(BenchArgs),
@@ -80,7 +83,20 @@ struct BenchArgs {
 }
 
 #[derive(Args)]
+struct ScoreArgs {
+    /// A report printed by `quality`.
+    report: PathBuf,
+    /// The notes `scripts/sweep.sh` left (S-6 per prompt, FR-28); without them those two are listed as not run.
+    #[arg(long, value_name = "FILE")]
+    sweep_notes: Option<PathBuf>,
+}
+
+#[derive(Args)]
 struct QualityArgs {
+    /// Hold the figures against these marks and end the report with the scorecard; exits 1 when one is not met.
+    /// alpha1 is the owner's table of 2026-12-07, made for the real model.
+    #[arg(long, value_name = "NAME", value_parser = ["alpha1"])]
+    marks: Option<String>,
     /// Model directory the engine loads.
     #[arg(long, value_name = "DIR")]
     model_dir: PathBuf,
@@ -181,6 +197,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Generate(a) => generate(a),
         Command::Chat(a) => chat(a),
         Command::Quality(a) => quality(a),
+        Command::Score(a) => score(a),
         Command::Bench(a) => bench(a),
     }
 }
@@ -321,9 +338,25 @@ fn quality(a: QualityArgs) -> Result<(), String> {
     let longest = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap_or(1);
     let options = Options { context: a.context.unwrap_or(longest), margin: a.margin, bounds: a.position_bound.zip(a.layer_bound).map(|(position, layer)| emberly_oxygen::quality::DivergenceBounds { position, layer }) };
     let inputs = Inputs { model_dir: &a.model_dir, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: a.conversations.as_deref().map(|f| (f, a.conversation_tokenizer.as_deref())) };
-    let report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
+    let mut report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
+    if a.marks.is_some() {
+        report.apply_marks(&emberly_oxygen::quality::Marks::alpha1());
+    }
     print!("{}", report.render());
-    Ok(())
+    match &report.scorecard {
+        Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),
+        _ => Ok(()),
+    }
+}
+
+fn score(a: ScoreArgs) -> Result<(), String> {
+    use emberly_oxygen::quality::{Marks, Observed};
+    let read = |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let report = read(&a.report)?;
+    let notes = a.sweep_notes.as_ref().map(read).transpose()?;
+    let card = Observed::from_text(&report, notes.as_deref()).map_err(|e| format!("{}: {e}", a.report.display()))?.score(&Marks::alpha1());
+    print!("{}", card.render());
+    if card.passed() { Ok(()) } else { Err("the alpha.1 marks are not met (see the scorecard above)".into()) }
 }
 
 fn bench(a: BenchArgs) -> Result<(), String> {

@@ -1,7 +1,7 @@
 //! The quality harness (Phase 11; FR-101, FR-3, FR-4, FR-6, FR-7, FR-13, S-5, S-11, S-17 to S-19, Spec §11): one
 //! offline function, [`evaluate`], judges the engine against the stored references and returns a [`Report`] that
-//! prints every measure per category and **no verdict**: the owner sets the thresholds from the first measurement on
-//! the real model (Requirements §11), so nothing here compares a figure with a bound.
+//! prints every measure per category. It gives **no verdict of its own**: the figures are held against the owner's
+//! alpha.1 marks (Requirements §11, `marks.rs`) only when the caller asks for it ([`Report::apply_marks`]).
 //!
 //! **A flipped expert at a router near-tie is a known source of single-position divergence** (plan §5, Phase 6): in a
 //! mixture of experts a position whose router has two experts almost level can choose the other one under 16-bit
@@ -11,6 +11,7 @@
 //! an average or leaving them out.
 
 pub mod conversations;
+pub mod marks;
 mod measures;
 mod reference;
 mod report;
@@ -18,6 +19,7 @@ mod run;
 
 use std::path::Path;
 
+pub use marks::{Check, CategoryFigures, CategoryMarks, ConversationFigure, GreedyFigure, Marks, Observed, Scorecard, Status};
 pub use measures::{first_layer_beyond, first_position_beyond, greedy_agreement, outlier_positions, perplexity, position_measures, standout_layer, summarize, tensor_error, Difference, Greedy, Measures, PositionMeasure, TensorError, LAYER_FACTOR, OUTLIER_FACTOR};
 pub use reference::{Entry, FileRecord, Manifest, QualityError, ReferenceSet, Verification};
 pub use report::{CategoryRow, DivergenceRow, GreedyRow, OutlierRow, Report, S19Figures, S19Row, TokenCheck};

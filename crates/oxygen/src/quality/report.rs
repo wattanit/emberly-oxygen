@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use super::conversations::ConversationResult;
 use super::measures::{Greedy, Measures, PositionMeasure, TensorError, LAYER_FACTOR, OUTLIER_FACTOR};
+use super::marks::{Marks, Observed, Scorecard};
 use super::reference::FileRecord;
 use super::run::DivergenceBounds;
 
@@ -100,11 +101,18 @@ pub struct Report {
     pub divergence: Vec<DivergenceRow>,
     /// The bounds the caller gave the divergence tool, if any.
     pub bounds: Option<DivergenceBounds>,
+    /// The figures held against the alpha.1 marks, when the caller asked for it.
+    pub scorecard: Option<Scorecard>,
 }
 
 impl Report {
     pub(crate) fn new(engine: String, same_weights: String, unquantized: Option<String>) -> Report {
-        Report { engine, same_weights, unquantized, files: Vec::new(), manifest_checked: false, problems: Vec::new(), prompt_tokens: Vec::new(), categories: Vec::new(), outliers: Vec::new(), greedy: Vec::new(), cost_of_4_bit: None, conversations: None, divergence: Vec::new(), bounds: None }
+        Report { engine, same_weights, unquantized, files: Vec::new(), manifest_checked: false, problems: Vec::new(), prompt_tokens: Vec::new(), categories: Vec::new(), outliers: Vec::new(), greedy: Vec::new(), cost_of_4_bit: None, conversations: None, divergence: Vec::new(), bounds: None, scorecard: None }
+    }
+
+    /// Holds the figures against `marks` (S-17, S-18, S-11); the report then ends with the scorecard.
+    pub fn apply_marks(&mut self, marks: &Marks) {
+        self.scorecard = Some(Observed::from_report(self).score(marks));
     }
 
     /// The report as text, for standard output.
@@ -115,7 +123,11 @@ impl Report {
         let _ = writeln!(w, "  engine files:           {}", self.engine);
         let _ = writeln!(w, "  same-weights reference: {}", self.same_weights);
         let _ = writeln!(w, "  unquantized reference:  {}", self.unquantized.as_deref().unwrap_or("none given"));
-        let _ = writeln!(w, "\nNo threshold is set (Requirements §11). Every figure below is a measurement. This report does not say whether a release meets a standard; the owner sets the thresholds from the first measurement on the real model.");
+        if self.scorecard.is_some() {
+            let _ = writeln!(w, "\nThe alpha.1 marks of Requirements §11 are applied at the end of this report (the owner's decision of 2026-12-07). S-19 has no mark: it is reported, not judged.");
+        } else {
+            let _ = writeln!(w, "\nNo threshold is set (Requirements §11). Every figure below is a measurement. This report does not say whether a release meets a standard; the owner sets the thresholds from the first measurement on the real model.");
+        }
 
         let _ = writeln!(w, "\nThe stored references (FR-4)");
         for f in &self.files {
@@ -230,6 +242,9 @@ impl Report {
                 };
                 let _ = writeln!(w, "  {} ({}): first position {position}; first layer {layer}", d.prompt, d.category);
             }
+        }
+        if let Some(card) = &self.scorecard {
+            let _ = write!(w, "\n{}", card.render());
         }
         o
     }

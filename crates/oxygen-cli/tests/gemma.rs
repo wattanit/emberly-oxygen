@@ -381,3 +381,48 @@ fn real_model_one_chat_turn_through_the_binary_is_greedy_and_equals_the_stored_r
 fn real_model_transcripts_of_a_greedy_and_a_sampled_chat_in_english_and_thai_are_saved_for_the_owner() {
     unreachable!("written when the real model runs: plan task 9.7");
 }
+
+// ---- the alpha.1 marks (Requirements §11, owner's decision of 2026-12-07) ---------------------------------------------
+
+#[test]
+fn s17_the_score_command_re_scores_the_stored_sweep_report_against_the_marks_and_exits_zero() {
+    let report = root().join("docs/references/quality-real-sweep-report.txt");
+    let notes = root().join("docs/references/sweep-s6-fr28.txt");
+    let r = run(&["score", report.to_str().unwrap(), "--sweep-notes", notes.to_str().unwrap()], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let out = String::from_utf8(r.stdout).unwrap();
+    assert!(out.contains("RESULT: PASS"), "{out}");
+    assert!(out.contains("0 failed"), "{out}");
+    assert!(out.contains("long-32k-gemma") && out.contains("not run in alpha.1"), "{out}");
+    assert!(out.contains("S-19") && out.contains("reported only"), "{out}");
+}
+
+#[test]
+fn s17_the_score_command_fails_a_report_whose_figure_crosses_a_mark_and_names_it() {
+    let dir = std::env::temp_dir().join(format!("oxygen-score-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read_to_string(root().join("docs/references/quality-real-sweep-report.txt")).unwrap();
+    let worse = dir.join("worse.txt");
+    std::fs::write(&worse, text.replacen("7.7285", "16.0000", 1)).unwrap();
+    let r = run(&["score", worse.to_str().unwrap()], None);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    let out = String::from_utf8(r.stdout).unwrap();
+    assert!(out.contains("FAIL") && out.contains("english largest error") && out.contains("RESULT: FAIL"), "{out}");
+    assert!(r.stderr.lines().last().unwrap_or_default().starts_with("error: "), "{}", r.stderr);
+    let not_a_report = dir.join("not-a-report.txt");
+    std::fs::write(&not_a_report, "hello").unwrap();
+    assert_error(&run(&["score", not_a_report.to_str().unwrap()], None), &["not a quality report"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn s17_the_quality_command_with_marks_prints_the_scorecard_and_the_tiny_model_does_not_meet_the_real_models_marks() {
+    let _g = one_at_a_time();
+    let model = model();
+    let r = run(&["quality", "--model-dir", &model, "--reference", &model, "--margin", "8", "--context", "160", "--marks", "alpha1"], None);
+    let out = String::from_utf8(r.stdout).unwrap();
+    assert!(out.contains("Marks: the alpha.1 marks") && out.contains("RESULT: FAIL"), "{out}");
+    assert!(!out.contains("No threshold is set"), "{out}");
+    assert_eq!(r.code, 1, "marks not met is an exit status of 1: {}", r.stderr);
+    assert!(r.stderr.contains("marks"), "{}", r.stderr);
+}

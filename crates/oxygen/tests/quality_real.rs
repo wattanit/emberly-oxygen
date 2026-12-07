@@ -3,11 +3,11 @@
 //! `references/` (same-weights/ and unquantized/, each with reference.json and reference.safetensors, and a
 //! manifest.json recorded when they were finished) and about 20 to 45 minutes. It runs once, in Phase 13, with
 //! `scripts/slow-tests.sh` or `cargo test --release --test quality_real -- --ignored --nocapture`. It prints the report
-//! and asserts only that the report is complete and its references are intact: the thresholds are the owner's.
+//! and asserts that the report is complete, its references are intact and the owner's alpha.1 marks are met.
 
 use std::path::{Path, PathBuf};
 
-use emberly_oxygen::quality::{self, Hooks, Inputs, Manifest, Options, ReferenceSet};
+use emberly_oxygen::quality::{self, Hooks, Inputs, Manifest, Marks, Options, ReferenceSet};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -24,12 +24,15 @@ fn s17_to_s19_and_s11_the_real_model_against_both_real_references() {
     let longest = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap();
     let chat = root().join("crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json");
     let inputs = Inputs { model_dir: &model, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: Some((chat.as_path(), Some(Path::new(&model)))) };
-    let report = quality::evaluate(&inputs, &Options { context: longest, margin: 511, bounds: None }, &Hooks::default()).unwrap();
+    let mut report = quality::evaluate(&inputs, &Options { context: longest, margin: 511, bounds: None }, &Hooks::default()).unwrap();
+    report.apply_marks(&Marks::alpha1());
     let text = report.render();
     println!("{text}");
     assert!(report.problems.is_empty(), "the stored references have problems: {:?}", report.problems);
     for category in ["english", "thai", "code", "utf8-split"] {
         assert!(report.categories.iter().any(|c| c.category == category), "category {category} is missing (FR-3)");
     }
-    assert!(text.contains("No threshold is set"));
+    // the owner's alpha.1 marks (Requirements §11, 2026-12-07): the scorecard is part of the report
+    let card = report.scorecard.as_ref().expect("the marks were applied");
+    assert!(card.passed(), "the alpha.1 marks are not met:\n{}", card.render());
 }
