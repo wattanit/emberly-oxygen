@@ -3,7 +3,7 @@
 Dec 7, 2026 · @Wattanit
 
 **Target release:** 1.0.0-alpha.3 (milestone M3, "fast and comfortable for one user")\
-**Status:** draft (awaiting the owner's answers to §7)\
+**Status:** approved (the lead, as delegated document owner, 2026-12-07, with the owner's answers "1a 2a 3a" to the three decisions of §7)\
 **Owner:** Wattanit\
 **Built against:** Emberly Oxygen — Requirements 1.0 (upstream; the alpha.1 marks are in §11) and Emberly Oxygen — Technical Specification 1.0 (upstream), both as of `develop` at `7dfd476`, tagged `v1.0.0-alpha.2`.
 
@@ -213,24 +213,18 @@ Recorded for the upstream owner, who absorbs it at the next bump. The alpha.1 an
 
 ## 7. Open Questions
 
-At most three, each with options and the recommendation. Everything else is decided in the plan as stated.
+**All three were resolved on 2026-12-07** (the owner answered "1a 2a 3a"), so the section is a record. The original options are in the draft, commit `58f3c8f`.
 
-**1. The speed bar for alpha.3 (resolver: owner).**
-- (a) **Recommended:** the plan's goal: decode at least 60 tokens/s and a 512-token prompt at 500 tokens/s or more, with 100 and 1,000 as the aim; phases 21 and 22 stop at the goal or when a lever stops paying, whichever comes first, and §5 says where the engine stands.
-- (b) Match llama.cpp (about 117 tokens/s, about 1,100 prompt tokens/s) before the release: probably 30 to 40 more hours and open-ended, since the last factor needs the fastest kernels.
-- (c) No number: tune for a fixed number of hours (say 30) and report. Cheapest to plan, hardest to judge.
+### Resolved
 
-**2. The scope of the release if it must be shorter (resolver: owner).** What is cut, first to last, is in the plan; the question is whether to cut now.
-- (a) **Recommended:** keep all seven phases and cut only if a phase overruns; the order of cuts is: the optional checks, then Phase 18 (the task check moves to before 1.0.0, saving 5 to 8 hours), then the governor's power limit and speed cap with the `cool` and `battery` presets (keep the thermal limit and `balanced` and `max`, saving 3 to 5 hours), then Phase 23.
-- (b) Cut Phase 18 now: the task check is not needed to measure speed, but S-20 is needed before 1.0.0, so it is only moved.
-- (c) Speed only: phases 20 to 22 and 25 (about 35 to 55 hours); presets and the task check before 1.0.0.
+- **1. The speed bar (owner): option (a).** The goal is decode at least 60 tokens/s and a 512-token prompt at 500 tokens/s or more, with 100 and 1,000 as the aim. Phases 21 and 22 stop at the goal or when a lever stops paying, whichever comes first, and §5 says where the engine stands.
+- **2. Scope (owner): option (a).** All seven phases are kept. Cuts are made only if a phase overruns its hours by more than half, in this order: the optional checks, then Phase 18 (moved to before 1.0.0), then the governor's power limit and speed cap with the `cool` and `battery` presets (the thermal limit, `balanced` and `max` are kept), then Phase 23. The report says what was cut.
+- **3. The MLX baseline (owner): option (a).** The benchmark uses the community 4-bit conversion and the release note labels it as not the same weights as Google's QAT release.
+- **Lead's acceptance of §6 (2026-12-07):** the Phase 20 fast-tier guard; S-21 checked as the same tokens as `balanced`; S-20 reworded for method 1a; Spec §7's long rollback as a pass from 0. The Spec §7 and S-20 wording was applied in place, with no version bump, in the approval commit.
 
-**3. The MLX baseline (resolver: owner).** The benchmark compares with MLX on a community 4-bit conversion that may not hold the same weights as Google's QAT release.
-- (a) **Recommended:** keep the community conversion and label it in the release note (an MLX figure on other weights says what MLX gives a user, not a like-for-like quality).
-- (b) Convert the pinned unquantized model with MLX's own tool (about an hour of work plus the unquantized model's disk space, not measured here; still not the same 4-bit weights as the QAT file).
-- (c) Drop MLX and compare with llama.cpp alone, which runs the identical GGUF.
+**Optional, only if cheap (cut first):** the package-power DRAM check (an owner script; about 1 hour of work); S-6 on the 32k prompt in Phase 25 if the faster prompt pass makes it a matter of minutes.
 
-**Optional, only if cheap (cut first):** the package-power DRAM check (an owner script that adds `powermetrics`' memory sampler to the alpha.1 script; the owner runs it; about 1 hour of work); S-6 on the 32k prompt in Phase 25 if the faster prompt pass makes it a matter of minutes.
+**Still open:** nothing for the owner. Questions that come up in the build go to §6 and here with a recommendation, and the recommended option is taken.
 
 ## 8. Requirement coverage
 
