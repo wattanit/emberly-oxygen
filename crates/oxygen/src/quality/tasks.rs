@@ -1,7 +1,6 @@
 //! S-20, FR-102: the task check. A fixed set of chat tasks with known answers, run by the engine with the chat
 //! template and greedy decoding, scored by an exact match after normalising; no reference run (owner, 2026-12-07).
-//! The share answered correctly is reported and, until the owner sets S-20's threshold from the first measurement on
-//! the real model (Requirements §11), not judged.
+//! The share answered correctly is held against S-20's mark: at least 95% (owner, 2026-12-07; Requirements §11).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -130,7 +129,20 @@ pub fn run(set: &TaskSet, answer: &mut dyn FnMut(&Task) -> Result<Answer, String
     TaskReport { outcomes }
 }
 
+/// S-20's mark: the share of the tasks answered correctly, at least, in per cent (owner, 2026-12-07).
+pub const S20_MARK_PERCENT: usize = 95;
+
+/// Whether `correct` of `total` tasks meets S-20's mark; no task run is no pass.
+pub fn meets_s20(correct: usize, total: usize) -> bool {
+    total > 0 && correct * 100 >= S20_MARK_PERCENT * total
+}
+
 impl TaskReport {
+    /// Whether the share answered correctly meets S-20's mark.
+    pub fn passed(&self) -> bool {
+        meets_s20(self.correct(), self.outcomes.len())
+    }
+
     pub fn correct(&self) -> usize {
         self.outcomes.iter().filter(|o| o.correct).count()
     }
@@ -175,7 +187,7 @@ impl TaskReport {
         }
         let cut = self.outcomes.iter().filter(|o| o.cut).count();
         out.push_str(&format!("  answered correctly: {} of {} ({:.1}%); cut at the token limit: {cut}\n", self.correct(), self.outcomes.len(), 100.0 * self.share()));
-        out.push_str("  No threshold is set: the owner sets S-20's share from this first measurement on the real model (Requirements §11); until then it is reported, not judged.\n");
+        out.push_str(&format!("  {}    S-20  task agreement: {} of {} (mark: at least {S20_MARK_PERCENT}%)\n", if self.passed() { "PASS" } else { "FAIL" }, self.correct(), self.outcomes.len()));
         out
     }
 }

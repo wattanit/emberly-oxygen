@@ -413,7 +413,7 @@ fn fr7_the_quality_command_prints_the_report_offline_with_no_verdict_and_exits_z
 }
 
 #[test]
-fn s20_the_quality_command_with_tasks_runs_the_task_check_on_the_engine_and_reports_the_share_without_a_verdict() {
+fn s20_the_quality_command_with_tasks_runs_the_task_check_on_the_engine_and_reports_the_share_against_the_95_percent_mark() {
     let _g = one_at_a_time();
     let model = model();
     let tasks = root().join("oracle/tasks.json");
@@ -424,7 +424,7 @@ fn s20_the_quality_command_with_tasks_runs_the_task_check_on_the_engine_and_repo
     let section = &out[at..];
     assert!(section.contains("arithmetic-1") && section.contains("thai-6") && section.contains("list-5"), "{section}");
     assert!(section.contains("answered correctly:") && section.contains("of 40"), "{section}");
-    assert!(section.contains("No threshold is set"), "{section}");
+    assert!(section.contains("S-20  task agreement: 0 of 40 (mark: at least 95%)") && section.contains("FAIL"), "{section}");
     let missing = run(&["quality", "--model-dir", &model, "--reference", &model, "--tasks", "/no/such/tasks.json"], None);
     assert_error(&missing, &["/no/such/tasks.json"]);
 }

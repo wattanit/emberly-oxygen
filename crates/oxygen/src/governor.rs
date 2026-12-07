@@ -14,7 +14,8 @@ pub const PRESET_NAMES: [&str; 4] = ["balanced", "cool", "battery", "max"];
 
 /// What `balanced` draws on a short chat: the mean of three 1,800-token replies, whose GPU power read 20.8, 21.2 and
 /// 22.7 W (plan §5, Phase 24). The meter gives no package figure on this machine without root, so the governor's
-/// power is the package power where the meter has it and the GPU's otherwise; `cool` holds half of this, `battery` a third.
+/// power is the package power where the meter has it and the GPU's otherwise; `cool` holds half of this, `battery` a third
+/// (10.75 W and 7.2 W: the owner's decision of 2026-12-07). Their thermal limit stays at *fair*, also the owner's choice.
 pub const BALANCED_WATTS: f64 = 21.5;
 
 /// The values a governor keeps. `None` is no limit.

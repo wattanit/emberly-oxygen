@@ -602,7 +602,12 @@ fn quality(a: QualityArgs) -> Result<(), String> {
     }
     print!("{}", report.render());
     if let Some(set) = &task_set {
-        print!("{}", task_check(set, &a.model_dir, a.margin)?.render());
+        let tasks = task_check(set, &a.model_dir, a.margin)?;
+        print!("{}", tasks.render());
+        // S-20's mark holds the release as the others do, when the marks are asked for
+        if a.marks.is_some() && !tasks.passed() {
+            return Err("S-20 is not met: fewer than 95% of the tasks were answered correctly (see the task check above)".into());
+        }
     }
     match &report.scorecard {
         Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),

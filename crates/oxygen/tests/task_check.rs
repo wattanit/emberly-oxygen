@@ -87,7 +87,7 @@ fn s20_the_matcher_accepts_the_answer_however_it_is_dressed_and_rejects_a_differ
 }
 
 #[test]
-fn s20_a_scripted_run_is_scored_per_task_and_per_kind_and_reports_what_was_cut_and_no_verdict() {
+fn s20_a_scripted_run_is_scored_per_task_and_per_kind_and_reports_what_was_cut_and_the_verdict() {
     let set = TaskSet::load(&file()).unwrap();
     // answer the first half right, the arithmetic ones wrong on purpose, cut one, refuse one
     let n = set.tasks.len();
@@ -112,8 +112,7 @@ fn s20_a_scripted_run_is_scored_per_task_and_per_kind_and_reports_what_was_cut_a
     assert!(text.contains("cut at the token limit: 1"), "{text}");
     assert!(text.contains("WRONG (cut at the token limit)") && text.contains("ERROR") && text.contains("does not fit"), "{text}");
     assert!(text.contains("arithmetic: 0 of 8"), "{text}");
-    assert!(text.contains("No threshold is set"), "{text}");
-    assert!(!text.to_lowercase().contains("pass"), "no verdict: {text}");
+    assert!(text.contains("FAIL    S-20  task agreement: ") && text.contains("(mark: at least 95%)"), "{text}");
 }
 
 #[test]
@@ -121,4 +120,26 @@ fn s17_the_scorecard_names_the_release_a_check_was_not_run_in_and_not_alpha_one(
     let src = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/quality/marks.rs")).unwrap();
     assert!(!src.contains("not run in alpha.1"), "the release is not hard-coded");
     assert!(src.contains("not run in this release ({})"));
+}
+
+#[test]
+fn s20_the_mark_is_95_percent_of_the_tasks_38_of_40_pass_37_fail_and_none_run_is_no_pass() {
+    use emberly_oxygen::quality::tasks::{meets_s20, S20_MARK_PERCENT};
+    assert_eq!(S20_MARK_PERCENT, 95);
+    assert!(meets_s20(40, 40) && meets_s20(39, 40) && meets_s20(38, 40));
+    assert!(!meets_s20(37, 40) && !meets_s20(0, 40) && !meets_s20(0, 0));
+    // other sizes: 19 of 20 is 95%, 18 of 20 is not
+    assert!(meets_s20(19, 20) && !meets_s20(18, 20));
+}
+
+#[test]
+fn s20_a_stored_report_with_the_task_check_gets_an_s20_line_in_its_scorecard() {
+    use emberly_oxygen::quality::{Marks, Observed};
+    let report = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/references/alpha3-quality-report.txt")).unwrap();
+    let card = Observed::from_text(&report, None).unwrap().score(&Marks::alpha1()).render();
+    assert!(card.contains("PASS    S-20  task agreement: 40 of 40 (at least 95%)"), "{card}");
+    // the same report with 3 misses fails the mark and the scorecard
+    let worse = report.replace("answered correctly: 40 of 40", "answered correctly: 37 of 40");
+    let card = Observed::from_text(&worse, None).unwrap().score(&Marks::alpha1());
+    assert!(card.render().contains("FAIL    S-20  task agreement: 37 of 40") && !card.passed());
 }
