@@ -104,6 +104,6 @@ fn fr89_the_pin_file_lists_the_files_in_the_model_directory_with_their_sizes() {
             files += 1;
         }
     }
-    assert_eq!(files, 9, "the six files of the engine and the oracle, and the three of the unquantized weights");
+    assert_eq!(files, 12, "the six files of the engine and the oracle, the three of the unquantized weights and the three of the optional drafter");
     assert!(pin.contains("d1c082be9cf3c8a514acf63b8761f4b41935842e") && pin.contains("4d7ae4984b7db7de8f8457170b3f1a419ee76d52"));
 }

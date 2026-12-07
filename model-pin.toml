@@ -90,5 +90,36 @@ bytes = 103196
 sha256 = "907826a6e46ff454272bd6db1fee629d5531a2303be22986d825a0871d7dc7a7"
 role = "oracle-unquantized"
 
+# The official drafter for speculative decoding (Phase 29 of alpha.4), optional: `download --drafter` fetches it into
+# a directory of its own beside the model's; nothing else reads it. Apache 2.0, 0.4B parameters in BFloat16, 4 layers.
+# Verified on 2026-12-07: the SHA-256 of model.safetensors equals the hash the host publishes. The tokenizer of the
+# repository is not fetched: the drafter reads the target's tokens.
+[[files]]
+repo = "google/gemma-4-26B-A4B-it-assistant"
+revision = "6e5aaaf4c42b98394530b8fda2e95cadd65c151c"
+directory = "gemma-4-26b-a4b-it-assistant"
+path = "model.safetensors"
+bytes = 839427840
+sha256 = "006c8713b29b046e296c0f0b7c524aa9264ae07ae8b0c3888b9bc062242297ff"
+role = "drafter"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it-assistant"
+revision = "6e5aaaf4c42b98394530b8fda2e95cadd65c151c"
+directory = "gemma-4-26b-a4b-it-assistant"
+path = "config.json"
+bytes = 2315
+sha256 = "f393dd4bbdbb1de9bfade9de224493de4e728ba020f9078db8de93cc66a551b2"
+role = "drafter"
+
+[[files]]
+repo = "google/gemma-4-26B-A4B-it-assistant"
+revision = "6e5aaaf4c42b98394530b8fda2e95cadd65c151c"
+directory = "gemma-4-26b-a4b-it-assistant"
+path = "generation_config.json"
+bytes = 307
+sha256 = "8e58004dc0e2407b63410b190bb8470efbdcfeb71533f1770e09c20abe193a6f"
+role = "drafter"
+
 # Not downloaded: the vision projector file `gemma-4-26B-it-mmproj.gguf` of the GGUF repository (the engine
 # never opens it, FR-90).

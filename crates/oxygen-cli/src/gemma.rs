@@ -56,6 +56,40 @@ enum Command {
     /// steps and decode steps timed kernel by kernel (a development measurement: it records nothing).
     #[command(hide = true)]
     Profile(ProfileArgs),
+    /// Write what Google's drafter needs of the target for a set of prompts (greedy chats): the final hidden vectors and
+    /// the keys and values of the last sliding and global layers, to a directory outside the repository (a development
+    /// command of plan task 29.4; it records nothing in the repository).
+    #[command(hide = true)]
+    DumpDrafterInputs(DumpDrafterArgs),
+    /// The time of one decode step against a chunk of 2 to 8 real tokens through the prompt path, at some positions of a
+    /// text read from standard input (a development measurement of plan task 29.3).
+    #[command(hide = true)]
+    VerifyCost(VerifyCostArgs),
+}
+
+#[derive(Args)]
+struct DumpDrafterArgs {
+    /// Model directory.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// A JSON file: a list of {"id", "language", "text"}.
+    #[arg(long, value_name = "FILE")]
+    prompts: PathBuf,
+    /// The directory the dump is written to.
+    #[arg(long, value_name = "DIR")]
+    out: PathBuf,
+    #[arg(long, default_value_t = 128)]
+    max_new_tokens: usize,
+}
+
+#[derive(Args)]
+struct VerifyCostArgs {
+    /// Model directory.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// Positions to measure at, comma separated.
+    #[arg(long, value_delimiter = ',', default_values_t = [200usize, 1000])]
+    positions: Vec<usize>,
 }
 
 #[derive(Args)]
@@ -187,6 +221,10 @@ struct DownloadArgs {
     /// Compare the files already in the directory with the pin and connect to nothing.
     #[arg(long)]
     check: bool,
+    /// Also fetch (or with --check, require) the optional drafter of speculative decoding, about 840 MB, into a
+    /// directory of its own beside the model's.
+    #[arg(long)]
+    drafter: bool,
     /// The host the files are fetched from, as <host>/<repository>/resolve/<revision>/<file>.
     #[arg(long, value_name = "URL", default_value = download::DEFAULT_HOST)]
     host: String,
@@ -365,6 +403,17 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Score(a) => score(a),
         Command::PowerCheck(a) => power_check(a),
         Command::Bench(a) => bench(a),
+        Command::DumpDrafterInputs(a) => {
+            let prompts = emberly_oxygen::drafter_dev::read_prompts(&a.prompts)?;
+            emberly_oxygen::drafter_dev::dump(&emberly_oxygen::drafter_dev::DumpOptions { model_dir: a.model_dir, out: a.out, prompts, max_new_tokens: a.max_new_tokens }, &mut |l| println!("{l}"))
+        }
+        Command::VerifyCost(a) => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| e.to_string())?;
+            let tokenizer = SpmTokenizer::load(&a.model_dir).map_err(|e| e.to_string())?;
+            let ids = tokenizer.encode(&text).map_err(|e| e.to_string())?;
+            emberly_oxygen::drafter_dev::verify_cost(&a.model_dir, &ids, &a.positions, &mut |l| println!("{l}"))
+        }
         Command::Profile(a) => emberly_oxygen::profile::run(&emberly_oxygen::profile::Options { model_dir: a.model_dir, positions: a.positions, steps: 32, profiled_steps: 16 }, &mut |l| println!("{l}")),
     }
 }
@@ -708,13 +757,13 @@ fn download_command(a: DownloadArgs) -> Result<(), String> {
         }
     };
     if a.check {
-        let (lines, all_as_pinned) = download::check(&pin, &dir)?;
+        let (lines, all_as_pinned) = download::check(&pin, &dir, a.drafter)?;
         for l in lines {
             println!("{l}");
         }
         return if all_as_pinned { Ok(()) } else { Err(format!("the files in {} are not all as pinned; `emberly-oxygen download` fetches the missing or different ones", dir.display())) };
     }
-    download::download(&pin, &dir, &a.host, &mut |m| eprintln!("{m}"))
+    download::download(&pin, &dir, &a.host, a.drafter, &mut |m| eprintln!("{m}"))
 }
 
 fn serve_command(mut a: ServeArgs) -> Result<(), String> {

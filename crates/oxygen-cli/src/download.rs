@@ -38,6 +38,8 @@ pub struct PinFile {
     pub path: String,
     pub bytes: u64,
     pub sha256: String,
+    /// What the file is for: `drafter` marks the optional files of speculative decoding.
+    pub role: Option<String>,
 }
 
 impl Pin {
@@ -55,6 +57,16 @@ impl Pin {
     pub fn model_files(&self) -> impl Iterator<Item = &PinFile> {
         self.files.iter().filter(|f| f.directory.is_none())
     }
+
+    /// The optional files of the drafter (plan task 29.1), each in a directory of its own beside the model's.
+    pub fn drafter_files(&self) -> impl Iterator<Item = &PinFile> {
+        self.files.iter().filter(|f| f.role.as_deref() == Some("drafter"))
+    }
+}
+
+/// The directory a drafter file lives in: its own, beside the model's.
+pub fn drafter_dir(model_dir: &Path, f: &PinFile) -> PathBuf {
+    model_dir.parent().unwrap_or(Path::new(".")).join(f.directory.as_deref().unwrap_or("drafter"))
 }
 
 /// What a file on disk is, compared with the pin.
@@ -101,13 +113,15 @@ pub fn check_file(dir: &Path, file: &PinFile) -> Result<Status, String> {
 }
 
 /// `--check`: every file of the model's directory against the pin, with no connection. The lines to print and
-/// whether all files are as pinned.
-pub fn check(pin: &Pin, dir: &Path) -> Result<(Vec<String>, bool), String> {
+/// whether all files are as pinned. The drafter's files are optional: without `with_drafter` one that is not there is
+/// named as OPTIONAL and does not count, but one that is there and wrong does.
+pub fn check(pin: &Pin, dir: &Path, with_drafter: bool) -> Result<(Vec<String>, bool), String> {
     let mut lines = Vec::new();
     let mut all = true;
-    for f in pin.model_files() {
-        let line = match check_file(dir, f)? {
+    let mut one = |f: &PinFile, at: &Path, optional: bool, lines: &mut Vec<String>| -> Result<(), String> {
+        let line = match check_file(at, f)? {
             Status::Ok => format!("ok      {}", f.path),
+            Status::Missing if optional => format!("OPTIONAL {} is not here (the drafter; `emberly-oxygen download --drafter` fetches it)", f.path),
             Status::Missing => {
                 all = false;
                 format!("MISSING {}", f.path)
@@ -122,13 +136,20 @@ pub fn check(pin: &Pin, dir: &Path) -> Result<(Vec<String>, bool), String> {
             }
         };
         lines.push(line);
+        Ok(())
+    };
+    for f in pin.model_files() {
+        one(f, dir, false, &mut lines)?;
+    }
+    for f in pin.drafter_files() {
+        one(f, &drafter_dir(dir, f), !with_drafter, &mut lines)?;
     }
     Ok((lines, all))
 }
 
 /// Fetches every file of the pin's model directory that is not already as pinned into `dir`, reporting progress with
 /// `say` (standard error). Anonymous: no token, no cookie. Stops at the first failure, naming the file.
-pub fn download(pin: &Pin, dir: &Path, host: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub fn download(pin: &Pin, dir: &Path, host: &str, with_drafter: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     say(&format!("model {} into {}", pin.model.name, dir.display()));
     let agent = ureq::AgentBuilder::new().user_agent(concat!("emberly-oxygen/", env!("CARGO_PKG_VERSION"))).build();
@@ -138,6 +159,17 @@ pub fn download(pin: &Pin, dir: &Path, host: &str, say: &mut dyn FnMut(&str)) ->
             continue;
         }
         fetch(&agent, host, dir, f, say)?;
+    }
+    if with_drafter {
+        for f in pin.drafter_files() {
+            let at = drafter_dir(dir, f);
+            std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+            if check_file(&at, f)? == Status::Ok {
+                say(&format!("{}: already here, size and SHA-256 match the pin", f.path));
+                continue;
+            }
+            fetch(&agent, host, &at, f, say)?;
+        }
     }
     Ok(())
 }

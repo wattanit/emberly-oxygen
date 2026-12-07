@@ -333,6 +333,21 @@ impl<'a> Layer<'a> {
         })
     }
 
+    /// The keys and values of positions `from..to` as 16-bit floats, one row of `kv_heads * head_dim` for each
+    /// (development: the drafter's inputs, plan task 29.4). Positions a sliding ring has already overwritten are not
+    /// there: the range must lie in the last `capacity` positions.
+    pub fn read_cache(&self, from: usize, to: usize) -> (Vec<u16>, Vec<u16>) {
+        assert!(self.kind == LayerKind::Global || to <= self.capacity || from + self.capacity >= to, "the ring has overwritten part of the range");
+        let row = self.dims.kv_heads * self.dims.head_dim;
+        let (mut k, mut v) = (Vec::with_capacity((to - from) * row), Vec::with_capacity((to - from) * row));
+        for p in from..to {
+            let at = (p % self.capacity) * row * 2;
+            k.extend(self.k_cache.read_at::<u16>(at, row));
+            v.extend(self.v_cache.read_at::<u16>(at, row));
+        }
+        (k, v)
+    }
+
     /// Bytes of this layer's key and value cache.
     pub fn cache_bytes(&self) -> usize {
         self.k_cache.len() + self.v_cache.len()
