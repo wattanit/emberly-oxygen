@@ -13,6 +13,8 @@ pub struct RunStats {
     pub prompt_tokens: usize,
     /// Of the prompt, positions taken from the cache of the turn before (FR-93, FR-99).
     pub reused_tokens: usize,
+    /// The time to load the model again when the request found it unloaded after an idle period (FR-98, FR-99).
+    pub load_time: Option<Duration>,
     pub generated_tokens: usize,
     /// From receiving the request to choosing the first token: the prompt pass and the first choice.
     pub time_to_first_token: Duration,
@@ -37,6 +39,9 @@ impl RunStats {
         let mut out = format!("stats: {} prompt tokens, {} generated tokens\n", self.prompt_tokens, self.generated_tokens);
         if self.reused_tokens > 0 {
             out += &format!("stats: {} of the prompt tokens reused from the cache\n", self.reused_tokens);
+        }
+        if let Some(t) = self.load_time {
+            out += &format!("stats: the model had been unloaded while idle and was loaded again in {:.3} s\n", t.as_secs_f64());
         }
         out += &format!("stats: time to first token {:.3} s, ", self.time_to_first_token.as_secs_f64());
         out += &match self.tokens_per_second() {

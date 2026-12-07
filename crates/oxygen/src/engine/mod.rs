@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,6 +37,9 @@ pub struct EngineOptions {
     pub margin: usize,
     /// Refuse a context whose cache needs more bytes than this, naming both figures (FR-91).
     pub kv_budget: Option<u64>,
+    /// After this long with no request the engine drops the weights and the cache, and the next request loads them
+    /// again (FR-98); `None` keeps the model loaded.
+    pub idle_unload: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +89,8 @@ pub struct Finish {
     pub prompt_tokens: usize,
     /// Positions of the prompt found in the cache from the turn before and not computed again (FR-93).
     pub reused_tokens: usize,
+    /// When the request found the model unloaded after an idle period: the time it took to load it again (FR-98).
+    pub load_time: Option<Duration>,
     pub generated_tokens: usize,
     pub time_to_first_token: Duration,
     pub decode_time: Duration,
@@ -101,6 +106,7 @@ impl Finish {
         RunStats {
             prompt_tokens: self.prompt_tokens,
             reused_tokens: self.reused_tokens,
+            load_time: self.load_time,
             generated_tokens: self.generated_tokens,
             time_to_first_token: self.time_to_first_token,
             decode_time: self.decode_time,
@@ -128,6 +134,7 @@ pub struct Engine {
     thread: Option<JoinHandle<()>>,
     info: EngineInfo,
     computed: Arc<AtomicUsize>,
+    loaded: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -137,13 +144,19 @@ impl Engine {
         let (tx, rx) = channel();
         let (ready_tx, ready_rx) = channel();
         let computed = Arc::new(AtomicUsize::new(0));
-        let (dir, count) = (dir.to_path_buf(), computed.clone());
+        let loaded = Arc::new(AtomicBool::new(false));
+        let (dir, count, flag) = (dir.to_path_buf(), computed.clone(), loaded.clone());
         let thread = std::thread::Builder::new()
             .name("oxygen-engine".into())
-            .spawn(move || serve(dir, options, rx, ready_tx, count))
+            .spawn(move || serve(dir, options, rx, ready_tx, count, flag))
             .map_err(|e| EngineError::Load(e.to_string()))?;
         let info = ready_rx.recv().map_err(|_| EngineError::Stopped)??;
-        Ok(Engine { tx, thread: Some(thread), info, computed })
+        Ok(Engine { tx, thread: Some(thread), info, computed, loaded })
+    }
+
+    /// Whether the weights and the cache are in memory: false after an idle unload until the next request.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst)
     }
 
     pub fn info(&self) -> &EngineInfo {
@@ -210,43 +223,106 @@ fn check_files(dir: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sender<Result<EngineInfo, EngineError>>, computed: Arc<AtomicUsize>) {
+/// How a loaded period ended.
+enum Next {
+    Shutdown,
+    /// The idle period passed: the weights and the cache were dropped.
+    Unloaded,
+}
+
+fn serve(dir: PathBuf, mut options: EngineOptions, rx: Receiver<Message>, ready: Sender<Result<EngineInfo, EngineError>>, computed: Arc<AtomicUsize>, loaded: Arc<AtomicBool>) {
+    let mut next = loaded_period(&dir, &mut options, &rx, Some(ready), None, &computed, &loaded);
+    // after an unload the thread blocks until a request comes: no timer, no polling (FR-98)
+    while let Next::Unloaded = next {
+        match rx.recv() {
+            Ok(Message::Generate(request, events)) => next = loaded_period(&dir, &mut options, &rx, None, Some((request, events)), &computed, &loaded),
+            Ok(Message::Shutdown) | Err(_) => break,
+        }
+    }
+}
+
+/// Loads the model and serves requests until shutdown or until the idle period passes. `ready` is the first load's
+/// report; `first` is the request that found the model unloaded, served at once with the time the load took.
+fn loaded_period(
+    dir: &Path,
+    options: &mut EngineOptions,
+    rx: &Receiver<Message>,
+    ready: Option<Sender<Result<EngineInfo, EngineError>>>,
+    first: Option<(Request, Sender<Event>)>,
+    computed: &Arc<AtomicUsize>,
+    loaded: &Arc<AtomicBool>,
+) -> Next {
     let started = Instant::now();
+    let fail = |ready: Option<Sender<Result<EngineInfo, EngineError>>>, first: Option<(Request, Sender<Event>)>, e: EngineError| {
+        if let Some(r) = ready {
+            let _ = r.send(Err(e));
+        } else if let Some((_, events)) = first {
+            let _ = events.send(Event::Failed(format!("loading the model again after the idle period failed: {e}")));
+        }
+        Next::Unloaded
+    };
     let load = || -> Result<(Gpu, Kernels, Weights), EngineError> {
         let gpu = Gpu::new().map_err(|e| EngineError::Load(e.to_string()))?;
         let kernels = Kernels::new(&gpu).map_err(|e| EngineError::Load(e.to_string()))?;
-        let weights = Weights::load(&dir, &gpu).map_err(|e| EngineError::Load(e.to_string()))?;
+        let weights = Weights::load(dir, &gpu).map_err(|e| EngineError::Load(e.to_string()))?;
         Ok((gpu, kernels, weights))
     };
     let (gpu, kernels, weights) = match load() {
         Ok(x) => x,
-        Err(e) => return drop(ready.send(Err(e))),
+        Err(e) => return fail(ready, first, e),
     };
     let model_context = weights.config.context_length as usize;
-    let options = EngineOptions { context: if options.context == 0 { model_context.min(DEFAULT_CONTEXT_CAP) } else { options.context }, ..options };
+    options.context = if options.context == 0 { model_context.min(DEFAULT_CONTEXT_CAP) } else { options.context };
     if options.context > model_context {
         let reason = format!("must be from 1 to the model's {model_context}");
-        return drop(ready.send(Err(EngineError::Context { value: options.context, reason })));
+        return fail(ready, first, EngineError::Context { value: options.context, reason });
     }
     let margin = options.margin.max(1);
     let mut decoder = match Decoder::new(&gpu, &kernels, &weights, DecoderOptions { context: options.context, margin, budget: options.kv_budget }) {
         Ok(d) => d,
-        Err(e) => return drop(ready.send(Err(EngineError::Load(e.to_string())))),
+        Err(e) => return fail(ready, first, EngineError::Load(e.to_string())),
     };
-    let info = EngineInfo { context: options.context, vocab: weights.config.vocab as usize, load_time: started.elapsed() };
-    tracing::info!(target: "oxygen::engine", load_ms = info.load_time.as_millis() as u64, context = info.context, vocab = info.vocab, "model loaded");
-    let _ = ready.send(Ok(info));
+    let load_time = started.elapsed();
+    tracing::info!(target: "oxygen::engine", load_ms = load_time.as_millis() as u64, context = options.context, vocab = weights.config.vocab as usize, "model loaded");
+    let mut report_load = ready.is_none(); // a request that found the model unloaded reports the time to load it
+    if let Some(r) = ready {
+        let _ = r.send(Ok(EngineInfo { context: options.context, vocab: weights.config.vocab as usize, load_time }));
+    }
+    loaded.store(true, Ordering::SeqCst);
     let mut meter = Meter::system();
     let chunk = 512.min(margin + 1);
     // the tokens whose keys and values the decoder holds, in order: always as many as `decoder.len()`
     let mut cached: Vec<u32> = Vec::new();
-    // blocks here while idle: no polling
-    while let Ok(message) = rx.recv() {
+    let mut first = first;
+    loop {
+        let message = match first.take() {
+            Some((request, events)) => Message::Generate(request, events),
+            // blocks here while idle: no polling; with an idle period the wait ends after it
+            None => match options.idle_unload {
+                Some(period) => match rx.recv_timeout(period) {
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => {
+                        tracing::info!(target: "oxygen::engine", idle_s = period.as_secs_f64(), "idle: weights and cache dropped");
+                        // the decoder, the weights and the GPU objects go out of scope here
+                        drop(decoder);
+                        drop((weights, kernels, gpu));
+                        loaded.store(false, Ordering::SeqCst);
+                        return Next::Unloaded;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return Next::Shutdown,
+                },
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => return Next::Shutdown,
+                },
+            },
+        };
         match message {
-            Message::Shutdown => break,
+            Message::Shutdown => return Next::Shutdown,
             Message::Generate(request, events) => {
+                let report_here = std::mem::take(&mut report_load);
                 let before = computed.load(Ordering::SeqCst);
-                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, chunk, options.context, request, &events, &computed);
+                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, chunk, options.context, request, &events, computed);
                 if outcome.is_err() && computed.load(Ordering::SeqCst) != before {
                     // a pass that began and failed may leave the cache half written: it is not reused (a request
                     // refused before computing leaves the cache as it was)
@@ -254,7 +330,10 @@ fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sen
                     cached.clear();
                 }
                 match outcome {
-                    Ok(finish) => {
+                    Ok(mut finish) => {
+                        if report_here {
+                            finish.load_time = Some(load_time);
+                        }
                         tracing::info!(target: "oxygen::engine", prompt = finish.prompt_tokens, generated = finish.generated_tokens, first_token_ms = finish.time_to_first_token.as_millis() as u64, "request finished");
                         let _ = events.send(Event::Finished(finish));
                     }
@@ -279,6 +358,23 @@ fn generate(
     events: &Sender<Event>,
     computed: &AtomicUsize,
 ) -> Result<Finish, String> {
+    // a request whose client is gone before its turn is not computed, and the cache stays as it was (FR-103)
+    if request.cancel.load(Ordering::SeqCst) {
+        return Ok(Finish {
+            reason: StopReason::Cancelled,
+            prompt_tokens: request.prompt.len(),
+            reused_tokens: 0,
+            load_time: None,
+            generated_tokens: 0,
+            time_to_first_token: Duration::ZERO,
+            decode_time: Duration::ZERO,
+            generator: request.generator.take(),
+            energy: Err("not computed".into()),
+            thermal_start: thermal_state(),
+            thermal_end: thermal_state(),
+            memory_bytes: None,
+        });
+    }
     // everything that can be refused is refused before anything is computed (FR-18)
     if request.prompt.is_empty() {
         return Err("the prompt is empty".into());
@@ -348,6 +444,7 @@ fn generate(
         reason,
         prompt_tokens: request.prompt.len(),
         reused_tokens: reused,
+        load_time: None,
         generated_tokens: generated,
         time_to_first_token: first.duration_since(started),
         decode_time: end.duration_since(first),

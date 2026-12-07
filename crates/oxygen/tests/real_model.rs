@@ -306,3 +306,45 @@ fn smoke_s22_a_reused_second_turn_gives_the_logits_of_a_cold_pass_on_the_real_mo
     assert_eq!(top(&reused), top(&cold));
     assert!(largest < 14.34, "largest difference {largest}: not within the alpha.1 mark of the tightest category (code, 14.34)");
 }
+
+/// Plan task 17.6 (FR-98, FR-99): on the real model the idle unload frees memory and the next request loads the
+/// model again and answers the same. The footprint figures are printed (plan §5, Phase 17).
+#[test]
+fn smoke_idle_unload_frees_the_real_models_memory_and_the_next_request_reloads_and_answers_the_same() {
+    use emberly_oxygen::engine::{Engine, EngineOptions, Request};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::Duration;
+    let _hw = hardware();
+    let Some(_gpu) = gpu() else { return };
+    let path = references().join("same-weights/reference.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let meta: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entry = meta["prompts"].as_array().unwrap().iter().find(|p| p["id"] == "english-short").unwrap();
+    let prompt: Vec<u32> = entry["prompt"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+    let engine = Engine::start(&dir(), EngineOptions { context: 256, margin: 64, kv_budget: None, idle_unload: Some(Duration::from_millis(1500)) }).unwrap();
+    let ask = |engine: &Engine| {
+        let req = Request { prompt: prompt.clone(), max_new_tokens: 6, sampling: Default::default(), generator: None, stops: vec![], cancel: Arc::new(AtomicBool::new(false)) };
+        let mut tokens = Vec::new();
+        let finish = engine.run(req, &mut |t| {
+            tokens.push(t);
+            true
+        });
+        (tokens, finish.unwrap())
+    };
+    let (first, _) = ask(&engine);
+    let loaded = memory_footprint().unwrap();
+    let start = Instant::now();
+    while engine.is_loaded() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the engine did not unload");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let unloaded = memory_footprint().unwrap();
+    println!("footprint loaded {} MiB, unloaded {} MiB", loaded >> 20, unloaded >> 20);
+    assert!(unloaded < loaded, "the unload frees memory: {} -> {} bytes", loaded, unloaded);
+    let (again, finish) = ask(&engine);
+    assert_eq!(again, first);
+    println!("reload took {:?}", finish.load_time);
+    assert!(finish.load_time.is_some());
+}

@@ -27,6 +27,7 @@ fn finish(prompt: usize, generated: usize) -> Finish {
         reason: StopReason::Stop,
         prompt_tokens: prompt,
         reused_tokens: 0,
+        load_time: None,
         generated_tokens: generated,
         time_to_first_token: Duration::ZERO,
         decode_time: Duration::ZERO,
@@ -191,6 +192,7 @@ fn engine_with(margin: usize) -> Option<Engine> {
                 context: 400,
                 margin,
                 kv_budget: None,
+                idle_unload: None,
             },
         )
         .unwrap(),
