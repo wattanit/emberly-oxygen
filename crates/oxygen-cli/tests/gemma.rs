@@ -388,6 +388,23 @@ fn fr7_the_quality_command_prints_the_report_offline_with_no_verdict_and_exits_z
     assert_error(&missing, &["/no/such/reference", "reference.json"]);
 }
 
+#[test]
+fn s20_the_quality_command_with_tasks_runs_the_task_check_on_the_engine_and_reports_the_share_without_a_verdict() {
+    let _g = one_at_a_time();
+    let model = model();
+    let tasks = root().join("oracle/tasks.json");
+    let r = run(&["quality", "--model-dir", &model, "--reference", &model, "--margin", "8", "--context", "160", "--tasks", tasks.to_str().unwrap()], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let out = String::from_utf8(r.stdout).unwrap();
+    let at = out.find("S-20 the task check").unwrap_or_else(|| panic!("no task check section: {out}"));
+    let section = &out[at..];
+    assert!(section.contains("arithmetic-1") && section.contains("thai-6") && section.contains("list-5"), "{section}");
+    assert!(section.contains("answered correctly:") && section.contains("of 40"), "{section}");
+    assert!(section.contains("No threshold is set"), "{section}");
+    let missing = run(&["quality", "--model-dir", &model, "--reference", &model, "--tasks", "/no/such/tasks.json"], None);
+    assert_error(&missing, &["/no/such/tasks.json"]);
+}
+
 // ---- pending for the real model (Phase 7) ---------------------------------------------------------------------------
 
 #[test]
@@ -413,7 +430,7 @@ fn s17_the_score_command_re_scores_the_stored_sweep_report_against_the_marks_and
     let out = String::from_utf8(r.stdout).unwrap();
     assert!(out.contains("RESULT: PASS"), "{out}");
     assert!(out.contains("0 failed"), "{out}");
-    assert!(out.contains("long-32k-gemma") && out.contains("not run in alpha.1"), "{out}");
+    assert!(out.contains("long-32k-gemma") && out.contains("not run in this release ("), "{out}");
     assert!(out.contains("S-19") && out.contains("reported only"), "{out}");
 }
 

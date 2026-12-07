@@ -258,7 +258,7 @@ impl Observed {
             checks.push(Check { id: "S-6", subject: id.clone(), detail: if *same { "bit-identical on a second run".into() } else { "NOT bit-identical on a second run".into() }, status: if *same { Status::Pass } else { Status::Fail } });
         }
         for id in &self.s6_not_run {
-            checks.push(Check { id: "S-6", subject: id.clone(), detail: "not run in alpha.1".into(), status: Status::NotRun });
+            checks.push(Check { id: "S-6", subject: id.clone(), detail: format!("not run in this release ({})", env!("CARGO_PKG_VERSION")), status: Status::NotRun });
         }
         checks.push(match self.fr28 {
             Some(same) => Check { id: "FR-28", subject: "seeded chat twice".into(), detail: if same { "byte-identical".into() } else { "NOT byte-identical".into() }, status: if same { Status::Pass } else { Status::Fail } },

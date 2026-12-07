@@ -161,6 +161,10 @@ struct QualityArgs {
     /// Also report the first layer whose error, relative to its largest value, is more than this.
     #[arg(long, value_name = "E", requires = "position_bound")]
     layer_bound: Option<f64>,
+    /// The task check (S-20, FR-102): every task of FILE (oracle/tasks.json) on the engine with the chat template and
+    /// greedy decoding, scored against its known answers; reported after the harness, with no threshold.
+    #[arg(long, value_name = "FILE")]
+    tasks: Option<PathBuf>,
     /// Positions the cache holds. Default: the longest stored prompt followed by its continuation.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
@@ -503,8 +507,25 @@ fn chat(mut a: ChatArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// The task check on the engine: each task in a fresh conversation, thinking off, greedy, at most its own limit.
+fn task_check(set: &emberly_oxygen::quality::tasks::TaskSet, model_dir: &std::path::Path, margin: usize) -> Result<emberly_oxygen::quality::tasks::TaskReport, String> {
+    use emberly_oxygen::quality::tasks::{run, Answer};
+    let engine = Engine::start(model_dir, EngineOptions { context: 0, margin, kv_budget: None, idle_unload: None }).map_err(|e| e.to_string())?;
+    let tokenizer = SpmTokenizer::load(model_dir).map_err(|e| e.to_string())?;
+    let stops = Stops::load(model_dir, &tokenizer).map_err(|e| e.to_string())?;
+    let context = engine.info().context;
+    Ok(run(set, &mut |task| {
+        let options = SessionOptions { context, max_new_tokens: task.max_new_tokens, sampling: Sampling::default(), thinking: false };
+        let mut session = Session::new(task.system.as_deref(), options).map_err(|e| e.to_string())?;
+        let turn = session.turn(&engine, &tokenizer, &stops, &task.user, &mut |_| {}).map_err(|e| e.to_string())?;
+        Ok(Answer { text: turn.text, cut: turn.reason == emberly_oxygen::engine::StopReason::Length })
+    }))
+}
+
 fn quality(a: QualityArgs) -> Result<(), String> {
     use emberly_oxygen::quality::{evaluate, Hooks, Inputs, Manifest, Options, ReferenceSet};
+    // a task file that cannot be read is found before the long run
+    let task_set = a.tasks.as_deref().map(emberly_oxygen::quality::tasks::TaskSet::load).transpose().map_err(|e| e.to_string())?;
     let same = ReferenceSet::open(&a.reference).map_err(|e| e.to_string())?;
     let unquantized = a.unquantized.as_deref().map(ReferenceSet::open).transpose().map_err(|e| e.to_string())?;
     let manifest = a.manifest.as_deref().map(Manifest::read).transpose().map_err(|e| e.to_string())?;
@@ -519,6 +540,9 @@ fn quality(a: QualityArgs) -> Result<(), String> {
         report.apply_marks(&emberly_oxygen::quality::Marks::alpha1());
     }
     print!("{}", report.render());
+    if let Some(set) = &task_set {
+        print!("{}", task_check(set, &a.model_dir, a.margin)?.render());
+    }
     match &report.scorecard {
         Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),
         _ => Ok(()),
