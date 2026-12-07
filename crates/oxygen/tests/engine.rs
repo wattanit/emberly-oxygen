@@ -351,6 +351,8 @@ fn stats(energy: Result<Energy, String>) -> RunStats {
         thermal_start: ThermalState::Nominal,
         thermal_end: ThermalState::Fair,
         memory_bytes: Some(3 << 30),
+        idle_prefill: Duration::ZERO,
+        idle_prefill_tokens: 0,
     }
 }
 

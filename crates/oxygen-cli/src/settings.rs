@@ -24,6 +24,9 @@ pub struct FileSettings {
     pub statistics: Option<bool>,
     /// Thinking mode (FR-96).
     pub thinking: Option<bool>,
+    /// Read the last reply into the cache while the user reads and types, so the next turn computes only its new
+    /// message (default on; plan 23.2).
+    pub prefill_reply: Option<bool>,
     pub sampling: Option<SamplingSettings>,
 }
 

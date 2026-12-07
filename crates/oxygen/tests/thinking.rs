@@ -36,6 +36,8 @@ fn finish(prompt: usize, generated: usize) -> Finish {
         thermal_start: ThermalState::Nominal,
         thermal_end: ThermalState::Nominal,
         memory_bytes: None,
+        idle_prefill: Duration::ZERO,
+        idle_prefill_tokens: 0,
     }
 }
 

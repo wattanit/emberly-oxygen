@@ -349,7 +349,7 @@ fn flag(cli: bool, file: Option<bool>) -> (bool, Origin) {
 
 /// Puts the configuration file under the command line (C-1) and logs the settings in effect, each with its source.
 /// `thinking` is chat's flag; the file may switch it on.
-fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<(), String> {
+fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<bool, String> {
     let (file, path) = settings::load(c.config.as_deref())?;
     let mut log: Vec<(&str, String, Origin)> = Vec::new();
     let show = |v: &dyn std::fmt::Display| v.to_string();
@@ -381,8 +381,10 @@ fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<(), Str
     // the server's settings (Phase 17) are read and checked now, so that a wrong value is found at once
     log.push(("idle_unload_minutes", file.idle_unload_minutes.map_or(settings::DEFAULT_IDLE_UNLOAD_MINUTES.to_string(), |v| v.to_string()), if file.idle_unload_minutes.is_some() { Origin::File } else { Origin::Default }));
     log.push(("port", file.port.unwrap_or(settings::DEFAULT_PORT).to_string(), if file.port.is_some() { Origin::File } else { Origin::Default }));
+    let prefill = file.prefill_reply.unwrap_or(true);
+    log.push(("prefill_reply", prefill.to_string(), if file.prefill_reply.is_some() { Origin::File } else { Origin::Default }));
     tracing::info!(target: "oxygen::settings", "settings in effect: {}", settings::in_effect(&log, path.as_deref()));
-    Ok(())
+    Ok(prefill)
 }
 
 fn model_dir(c: &Common) -> &std::path::Path {
@@ -458,7 +460,7 @@ fn write_flush(out: &mut impl Write, text: &str) -> bool {
 
 fn chat(mut a: ChatArgs) -> Result<(), String> {
     init_logging(a.common.verbose, a.common.log_file.as_deref())?;
-    apply_settings(&mut a.common, Some(&mut a.thinking))?;
+    let prefill = apply_settings(&mut a.common, Some(&mut a.thinking))?;
     sampling(&a.common)?; // a value out of range is an error before the model is touched
     let (engine, tokenizer, stops) = start(&a.common)?;
     // FR-37: each control the user gave, else the model's published default
@@ -488,6 +490,9 @@ fn chat(mut a: ChatArgs) -> Result<(), String> {
         }) {
             Ok(result) => {
                 write_flush(&mut out, "\n");
+                if prefill {
+                    let _ = session.warm_next(&engine, &tokenizer); // returns at once; the engine reads the reply while the user types
+                }
                 if a.common.stats {
                     eprint!("{}", result.stats.report());
                 }
@@ -640,6 +645,8 @@ fn serve_command(mut a: ServeArgs) -> Result<(), String> {
     log.push(("statistics", statistics.to_string(), origin));
     let (thinking, origin) = flag(a.thinking, file.thinking);
     log.push(("thinking", thinking.to_string(), origin));
+    let prefill_reply = file.prefill_reply.unwrap_or(true);
+    log.push(("prefill_reply", prefill_reply.to_string(), if file.prefill_reply.is_some() { Origin::File } else { Origin::Default }));
     // the file's sampling values are the defaults of requests that give none
     let s = file.sampling.unwrap_or_default();
     let controls = ChatControls { temperature: s.temperature, top_k: s.top_k, top_p: s.top_p, repetition_penalty: s.repetition_penalty, seed: s.seed };
@@ -654,7 +661,7 @@ fn serve_command(mut a: ServeArgs) -> Result<(), String> {
         Some(n) if n != pin.model.directory => n.to_owned(),
         _ => pin.model.name.clone(),
     };
-    let server = Server::start(Arc::new(engine), Arc::new(tokenizer), Arc::new(stops), defaults, ServerOptions { model_name: name.clone(), statistics, thinking, port, default_controls: controls }).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+    let server = Server::start(Arc::new(engine), Arc::new(tokenizer), Arc::new(stops), defaults, ServerOptions { model_name: name.clone(), statistics, thinking, port, default_controls: controls, prefill_reply }).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     eprintln!("listening on http://{} (model {name}); stop with Ctrl-C", server.local_addr());
     server.wait();
     Ok(())

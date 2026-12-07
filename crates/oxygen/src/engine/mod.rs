@@ -99,6 +99,9 @@ pub struct Finish {
     pub thermal_start: crate::meter::ThermalState,
     pub thermal_end: crate::meter::ThermalState,
     pub memory_bytes: Option<u64>,
+    /// Idle time spent reading the previous reply into the cache since the request before, and the positions (23.2).
+    pub idle_prefill: Duration,
+    pub idle_prefill_tokens: usize,
 }
 
 impl Finish {
@@ -114,8 +117,24 @@ impl Finish {
             thermal_start: self.thermal_start,
             thermal_end: self.thermal_end,
             memory_bytes: self.memory_bytes,
+            idle_prefill: self.idle_prefill,
+            idle_prefill_tokens: self.idle_prefill_tokens,
         }
     }
+}
+
+/// What a warm-up did (plan task 23.2): the cache is read ahead to `tokens`, between requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WarmReport {
+    /// Positions computed.
+    pub computed: usize,
+    /// Positions of the tokens already in the cache.
+    pub reused: usize,
+    /// Why nothing was computed: the rollback is longer than the margin (the next request starts from 0 as it
+    /// would have without the warm-up), the tokens do not fit, or there was nothing to add.
+    pub skipped: Option<&'static str>,
+    /// Stopped before the end because a request arrived or the caller cancelled; the cache holds what was computed.
+    pub cancelled: bool,
 }
 
 pub enum Event {
@@ -126,6 +145,7 @@ pub enum Event {
 
 enum Message {
     Generate(Request, Sender<Event>),
+    Warm(Vec<u32>, Arc<AtomicBool>, Sender<WarmReport>),
     Shutdown,
 }
 
@@ -173,6 +193,16 @@ impl Engine {
     pub fn submit(&self, request: Request) -> Result<Receiver<Event>, EngineError> {
         let (tx, rx) = channel();
         self.tx.send(Message::Generate(request, tx)).map_err(|_| EngineError::Stopped)?;
+        Ok(rx)
+    }
+
+    /// Reads `tokens` into the cache ahead of the next request, on the engine thread between requests: the longest
+    /// prefix the cache shares with them is kept, and the rest is computed a chunk at a time, stopping at once when a
+    /// request arrives or `cancel` is set. Skipped (nothing computed) when more than the margin would be given up or the
+    /// tokens fill the context. The report arrives on the receiver; dropping it is fine.
+    pub fn warm(&self, tokens: Vec<u32>, cancel: Arc<AtomicBool>) -> Result<Receiver<WarmReport>, EngineError> {
+        let (tx, rx) = channel();
+        self.tx.send(Message::Warm(tokens, cancel, tx)).map_err(|_| EngineError::Stopped)?;
         Ok(rx)
     }
 
@@ -236,6 +266,10 @@ fn serve(dir: PathBuf, mut options: EngineOptions, rx: Receiver<Message>, ready:
     while let Next::Unloaded = next {
         match rx.recv() {
             Ok(Message::Generate(request, events)) => next = loaded_period(&dir, &mut options, &rx, None, Some((request, events)), &computed, &loaded),
+            // a warm-up does not wake an unloaded engine
+            Ok(Message::Warm(_, _, report)) => {
+                let _ = report.send(WarmReport { skipped: Some("the model is unloaded"), ..WarmReport::default() });
+            }
             Ok(Message::Shutdown) | Err(_) => break,
         }
     }
@@ -294,9 +328,12 @@ fn loaded_period(
     // the tokens whose keys and values the decoder holds, in order: always as many as `decoder.len()`
     let mut cached: Vec<u32> = Vec::new();
     let mut first = first;
+    // a message that arrived while a warm-up was running, handled next
+    let mut pending: Option<Message> = None;
+    let (mut idle_time, mut idle_tokens) = (Duration::ZERO, 0usize);
     loop {
-        let message = match first.take() {
-            Some((request, events)) => Message::Generate(request, events),
+        let message = match first.take().map(|(request, events)| Message::Generate(request, events)).or_else(|| pending.take()) {
+            Some(m) => m,
             // blocks here while idle: no polling; with an idle period the wait ends after it
             None => match options.idle_unload {
                 Some(period) => match rx.recv_timeout(period) {
@@ -319,6 +356,16 @@ fn loaded_period(
         };
         match message {
             Message::Shutdown => return Next::Shutdown,
+            Message::Warm(tokens, cancel, report) => {
+                let started = Instant::now();
+                let r = warm(&mut decoder, &mut cached, margin, chunk, options.context, &tokens, &cancel, rx, &mut pending);
+                if r.computed > 0 {
+                    idle_time += started.elapsed();
+                    idle_tokens += r.computed;
+                }
+                tracing::info!(target: "oxygen::engine", computed = r.computed, reused = r.reused, cancelled = r.cancelled, skipped = r.skipped.unwrap_or(""), "cache read ahead");
+                let _ = report.send(r);
+            }
             Message::Generate(request, events) => {
                 let report_here = std::mem::take(&mut report_load);
                 let before = computed.load(Ordering::SeqCst);
@@ -334,6 +381,8 @@ fn loaded_period(
                         if report_here {
                             finish.load_time = Some(load_time);
                         }
+                        finish.idle_prefill = std::mem::take(&mut idle_time);
+                        finish.idle_prefill_tokens = std::mem::take(&mut idle_tokens);
                         tracing::info!(target: "oxygen::engine", prompt = finish.prompt_tokens, generated = finish.generated_tokens, first_token_ms = finish.time_to_first_token.as_millis() as u64, "request finished");
                         let _ = events.send(Event::Finished(finish));
                     }
@@ -373,6 +422,8 @@ fn generate(
             thermal_start: thermal_state(),
             thermal_end: thermal_state(),
             memory_bytes: None,
+            idle_prefill: Duration::ZERO,
+            idle_prefill_tokens: 0,
         });
     }
     // everything that can be refused is refused before anything is computed (FR-18)
@@ -453,7 +504,63 @@ fn generate(
         thermal_start,
         thermal_end: thermal_state(),
         memory_bytes: memory_footprint(),
+        idle_prefill: Duration::ZERO,
+        idle_prefill_tokens: 0,
     })
+}
+
+/// Reads `tokens` into the cache between requests (task 23.2). The cache is left holding exactly the positions that
+/// were computed, so a cancel, a failure or a request arriving at any chunk boundary leaves it consistent; a failed
+/// pass drops it (the next request starts from 0).
+#[allow(clippy::too_many_arguments)]
+fn warm(decoder: &mut Decoder<'_>, cached: &mut Vec<u32>, margin: usize, chunk: usize, context: usize, tokens: &[u32], cancel: &AtomicBool, rx: &Receiver<Message>, pending: &mut Option<Message>) -> WarmReport {
+    let skip = |reason| WarmReport { skipped: Some(reason), ..WarmReport::default() };
+    if tokens.is_empty() || tokens.len() >= context {
+        return skip("the tokens do not fit the context");
+    }
+    if tokens.iter().any(|&t| t as usize >= decoder_vocab(decoder)) {
+        return skip("a token is outside the vocabulary");
+    }
+    let common = cached.iter().zip(tokens).take_while(|(a, b)| a == b).count();
+    if common == tokens.len() {
+        return WarmReport { reused: common, skipped: Some("the cache already holds them"), ..WarmReport::default() };
+    }
+    // the same rule as a request: no more than `margin` cached positions given up
+    if cached.len() - common > margin || decoder.rewind(common).is_err() {
+        return skip("the rollback is longer than the margin");
+    }
+    cached.truncate(common);
+    let mut report = WarmReport { reused: common, ..WarmReport::default() };
+    let mut at = common;
+    while at < tokens.len() {
+        if cancel.load(Ordering::SeqCst) {
+            report.cancelled = true;
+            break;
+        }
+        match rx.try_recv() {
+            Ok(m) => {
+                *pending = Some(m);
+                report.cancelled = true;
+                break;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                report.cancelled = true;
+                break;
+            }
+        }
+        let end = (at + chunk).min(tokens.len());
+        if decoder.prefill(&tokens[at..end], chunk, Logits::Last).is_err() {
+            decoder.reset();
+            cached.clear();
+            report.cancelled = true;
+            return report;
+        }
+        cached.extend_from_slice(&tokens[at..end]);
+        report.computed += end - at;
+        at = end;
+    }
+    report
 }
 
 fn decoder_vocab(decoder: &Decoder<'_>) -> usize {

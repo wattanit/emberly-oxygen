@@ -25,6 +25,11 @@ pub struct RunStats {
     pub thermal_start: ThermalState,
     pub thermal_end: ThermalState,
     pub memory_bytes: Option<u64>,
+    /// Time the engine spent, since the request before, reading the previous reply into the cache while idle
+    /// (plan task 23.2), and the positions that took. Not counted in the time to first token: work moved out of the
+    /// request, not speed (FR-99).
+    pub idle_prefill: Duration,
+    pub idle_prefill_tokens: usize,
 }
 
 impl RunStats {
@@ -39,6 +44,9 @@ impl RunStats {
         let mut out = format!("stats: {} prompt tokens, {} generated tokens\n", self.prompt_tokens, self.generated_tokens);
         if self.reused_tokens > 0 {
             out += &format!("stats: {} of the prompt tokens reused from the cache\n", self.reused_tokens);
+        }
+        if self.idle_prefill_tokens > 0 {
+            out += &format!("stats: {} positions of the last reply were read into the cache while idle, in {:.3} s outside this request\n", self.idle_prefill_tokens, self.idle_prefill.as_secs_f64());
         }
         if let Some(t) = self.load_time {
             out += &format!("stats: the model had been unloaded while idle and was loaded again in {:.3} s\n", t.as_secs_f64());

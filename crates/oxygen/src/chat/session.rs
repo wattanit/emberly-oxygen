@@ -107,6 +107,16 @@ impl Session {
         self.system.as_deref()
     }
 
+    /// Asks the engine to read the conversation so far, the last reply included, into its cache now, while the user
+    /// reads and types (plan 23.2): the next turn then computes only its new message. Returns at once; the engine
+    /// stops at the next chunk when a request arrives, skips it when more than the margin would be given up (a long
+    /// reply), and the report arrives on the receiver (which may be dropped). Nothing here changes the history.
+    pub fn warm_next(&self, engine: &Engine, tokenizer: &SpmTokenizer) -> Result<std::sync::mpsc::Receiver<crate::engine::WarmReport>, Error> {
+        let text = self.history.next_prefix().map_err(|e| Error::Rejected(e.to_string()))?;
+        let ids = tokenizer.encode(&text)?;
+        engine.warm(ids, Default::default()).map_err(|e| Error::Rejected(e.to_string()))
+    }
+
     /// One turn: `on_text` receives the reply as it streams, never half a character (FR-15, FR-17).
     pub fn turn(&mut self, engine: &Engine, tokenizer: &SpmTokenizer, stops: &Stops, user: &str, on_text: &mut dyn FnMut(&str)) -> Result<TurnResult, Error> {
         self.turn_with_reasoning(engine, tokenizer, stops, user, on_text, &mut |_| {})

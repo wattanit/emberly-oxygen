@@ -139,6 +139,17 @@ pub fn render(messages: &[Message], options: RenderOptions) -> Result<String, Ch
 }
 
 /// The IDs of the template's text: markers are single tokens, in the template and in the user's own text.
+/// The text the next prompt of this conversation will start with, whatever the next user message is: the
+/// messages as the template renders them once a user message follows, which drops the reasoning of the last reply
+/// (FR-33), cut before that message. Used to read the last reply into the cache while the user types (plan 23.2).
+pub fn prefix_before_next_user(messages: &[Message], thinking: bool) -> Result<String, ChatError> {
+    let mut all = messages.to_vec();
+    all.push(Message { role: Role::User, content: "x".to_owned(), reasoning: None });
+    let text = render(&all, RenderOptions { thinking, generation_prompt: false })?;
+    let at = text.rfind("<|turn>user\n").unwrap_or(text.len());
+    Ok(text[..at].to_owned())
+}
+
 pub fn render_ids(tokenizer: &SpmTokenizer, messages: &[Message], options: RenderOptions) -> Result<Vec<u32>, Error> {
     let text = render(messages, options).map_err(|e| Error::Rejected(e.to_string()))?;
     tokenizer.encode(&text)
@@ -279,6 +290,11 @@ impl History {
     /// The text to generate from: the history and the start of the model's turn.
     pub fn prompt(&self) -> Result<String, ChatError> {
         render(&self.messages, RenderOptions { thinking: self.thinking, generation_prompt: true })
+    }
+
+    /// What the next prompt starts with: see [`prefix_before_next_user`].
+    pub fn next_prefix(&self) -> Result<String, ChatError> {
+        prefix_before_next_user(&self.messages, self.thinking)
     }
 
     /// The history with every turn closed, as the template renders it.

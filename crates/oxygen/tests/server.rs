@@ -34,7 +34,7 @@ struct World {
 
 fn serve_on(engine: &Arc<Engine>, tokenizer: &Arc<SpmTokenizer>, stops: &Arc<Stops>, statistics: bool) -> Server {
     let defaults = GenerationDefaults::load(&dir()).unwrap();
-    Server::start(engine.clone(), tokenizer.clone(), stops.clone(), defaults, ServerOptions { model_name: "tiny".into(), statistics, thinking: false, port: 0, default_controls: Default::default() }).unwrap()
+    Server::start(engine.clone(), tokenizer.clone(), stops.clone(), defaults, ServerOptions { model_name: "tiny".into(), statistics, thinking: false, port: 0, default_controls: Default::default(), prefill_reply: false }).unwrap()
 }
 
 fn world(statistics: bool) -> Option<World> {

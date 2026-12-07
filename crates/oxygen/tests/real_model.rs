@@ -348,3 +348,48 @@ fn smoke_idle_unload_frees_the_real_models_memory_and_the_next_request_reloads_a
     println!("reload took {:?}", finish.load_time);
     assert!(finish.load_time.is_some());
 }
+
+/// Plan task 23.4 (FR-93, S-22): on the real model a three-turn chat with the read-ahead after each reply reuses the
+/// whole earlier conversation from turn 2 on, and replies, greedily, as the same chat with the cache flushed before
+/// every turn.
+#[test]
+fn smoke_a_three_turn_chat_reads_each_reply_ahead_and_replies_as_a_cold_one() {
+    use emberly_oxygen::chat::{Session, SessionOptions};
+    use emberly_oxygen::engine::{Engine, EngineOptions, Request};
+    use emberly_oxygen::Sampling;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    let _hw = hardware();
+    let Some(_gpu) = gpu() else { return };
+    let tokenizer = SpmTokenizer::load(&dir()).unwrap();
+    let stops = Stops::load(&dir(), &tokenizer).unwrap();
+    let engine = Engine::start(&dir(), EngineOptions { context: 512, margin: 64, kv_budget: None, idle_unload: None }).unwrap();
+    let users = ["Name one planet.", "And another?", "Which is bigger?"];
+    let run = |warm: bool| -> Vec<(String, usize, usize)> {
+        let mut s = Session::new(None, SessionOptions { context: 512, max_new_tokens: 10, sampling: Sampling::default(), thinking: false }).unwrap();
+        users
+            .iter()
+            .map(|u| {
+                if !warm {
+                    // an unrelated request: the cache no longer matches the conversation
+                    for _ in 0..2 {
+                        let req = Request { prompt: vec![2, 105, 106], max_new_tokens: 1, sampling: Sampling::default(), generator: None, stops: vec![], cancel: Arc::new(AtomicBool::new(false)) };
+                        engine.run(req, &mut |_| true).unwrap();
+                    }
+                }
+                let t = s.turn(&engine, &tokenizer, &stops, u, &mut |_| {}).unwrap();
+                if warm {
+                    s.warm_next(&engine, &tokenizer).unwrap().recv().unwrap();
+                }
+                (t.text, t.stats.reused_tokens, t.prompt_ids.len())
+            })
+            .collect()
+    };
+    let warm = run(true);
+    let cold = run(false);
+    println!("with the read-ahead (text, reused, prompt tokens): {warm:?}");
+    assert_eq!(warm.iter().map(|x| &x.0).collect::<Vec<_>>(), cold.iter().map(|x| &x.0).collect::<Vec<_>>());
+    for (i, w) in warm.iter().enumerate().skip(1) {
+        assert!(w.2 - w.1 < 25, "turn {}: {} of {} tokens computed; only the new message and the start of the model's turn should be", i + 1, w.2 - w.1, w.2);
+    }
+}
