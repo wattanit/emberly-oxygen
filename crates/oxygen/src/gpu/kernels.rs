@@ -39,6 +39,17 @@ pub const NAMES: &[&str] = &[
     "embed_q6_k",
     "matvec_q6_k_f32",
     "read_probe",
+    "decode_mv_q4_f16",
+    "decode_qkv_f16",
+    "decode_qk_rope_f16",
+    "decode_post_attention_f16",
+    "decode_layer_end_f16",
+    "decode_dense_gate_up_router_f16",
+    "decode_dense_down_select_f16",
+    "attention_decode_simd_64_f16",
+    "attention_decode_simd_128_f16",
+    "attention_decode_simd_256_f16",
+    "attention_decode_simd_512_f16",
 ];
 
 pub struct Kernels {
@@ -76,8 +87,17 @@ pub fn bytes_read(name: &str, args: &[Arg]) -> u64 {
         "experts_gate_up_f16" => u(6) * 2 * u(5) * (u(4) / 32) * 18,
         // hidden (5), moe (6), k (7)
         "experts_down_f16" => u(7) * u(5) * (u(6) / 32) * 18,
+        // rows (3), cols (4)
+        "decode_mv_q4_f16" => u(3) * (u(4) / 32) * 18,
+        // rows_q (8), rows_kv (9), cols (10): the query, key and value matrices (a global layer has no value matrix, so
+        // its figure is counted high by a quarter)
+        "decode_qkv_f16" => (u(8) + 2 * u(9)) * (u(10) / 32) * 18,
+        // rows (7), cols (8), experts (9): gate and up, and the router's 32-bit matrix
+        "decode_dense_gate_up_router_f16" => 2 * u(7) * (u(8) / 32) * 18 + u(9) * u(8) * 4,
+        // rows (3), cols (4)
+        "decode_dense_down_select_f16" => u(3) * (u(4) / 32) * 18,
         // heads (4), kv_heads (5), head_dim (6), position (7), window (8): the keys and values a query may see, once
-        "attention_decode_partial_f16" => {
+        "attention_decode_partial_f16" | "attention_decode_simd_64_f16" | "attention_decode_simd_128_f16" | "attention_decode_simd_256_f16" | "attention_decode_simd_512_f16" => {
             let seen = if u(8) > 0 { (u(7) + 1).min(u(8)) } else { u(7) + 1 };
             seen * u(5) * u(6) * 2 * 2
         }
@@ -91,5 +111,5 @@ pub const ATTENTION_MAX_SPLITS: usize = 64;
 /// How many stretches decode attention cuts `seen` keys into: one per 128 keys, at most 64, so that a long context
 /// fills the GPU and a short one does not pay for empty stretches.
 pub fn attention_splits(seen: usize) -> usize {
-    seen.div_ceil(128).clamp(1, ATTENTION_MAX_SPLITS)
+    seen.div_ceil(32).clamp(1, ATTENTION_MAX_SPLITS)
 }

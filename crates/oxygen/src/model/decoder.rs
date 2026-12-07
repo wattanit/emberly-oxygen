@@ -156,7 +156,7 @@ impl<'a> Decoder<'a> {
         cmds.dispatch(
             k.get(self.project),
             &[Arg::At(w, self.embed_offset), Arg::At(a, self.normed.offset), Arg::At(a, self.logits.offset), Arg::U32(vocab as u32), Arg::U32(h as u32)],
-            Grid::simd_rows(vocab),
+            if self.project == "matvec_q6_k_f32" { Grid::q6k_rows(vocab) } else { Grid::simd_rows(vocab) },
         );
         cmds.dispatch(
             k.get("softcap_f32"),
@@ -236,7 +236,7 @@ impl<'a> Decoder<'a> {
                 cmds.dispatch(
                     k.get(self.project),
                     &[Arg::At(w, self.embed_offset), Arg::At(a, normed.offset + j * h * 2), Arg::At(a, out.offset + j * vocab * 4), Arg::U32(vocab as u32), Arg::U32(h as u32)],
-                    Grid::simd_rows(vocab),
+                    if self.project == "matvec_q6_k_f32" { Grid::q6k_rows(vocab) } else { Grid::simd_rows(vocab) },
                 );
             }
             if !rows.is_empty() {

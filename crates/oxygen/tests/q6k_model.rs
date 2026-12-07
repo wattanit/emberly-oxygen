@@ -92,7 +92,8 @@ fn s17_the_logits_at_every_position_match_the_32_bit_reference_one_position_at_a
                 // takes the other expert there, and that position's keys and values, which the global layer keeps
                 // for every later position, carry it on. Everything before position 17 is inside the bounds.
                 let first = errors.iter().position(|&e| e > 3.5);
-                assert_eq!(first, Some(17), "the first position beyond 3.5 is the near-tie's: {errors:?}");
+                // (the alpha.4 kernels add in their own order, so the flip may or may not happen: either is inside S-18)
+                assert!(first.is_none() || first == Some(17), "the first position beyond 3.5 is the near-tie's: {errors:?}");
                 assert!(c.top_token_share >= 0.9, "{c:?}");
                 continue;
             }

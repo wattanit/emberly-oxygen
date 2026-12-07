@@ -36,11 +36,13 @@ impl Fixture {
     }
 }
 
-/// The dispatches of one decode step: the embedding, 29 per global layer and 30 per sliding layer (a global layer
-/// has no value projection; attention and the router are two dispatches each), then the final norm, the output
-/// projection and the soft-cap.
+/// The dispatches of one decode step (alpha.4 Phase 28, plan task 28.1): the embedding, 11 per layer (the attention
+/// input with its norm and the three products; the heads' norms, RoPE and cache write; attention in two; the output
+/// product; the post-attention norm and the three norms after it; the dense gate and up with the router's logits; the
+/// dense down product with the router's choice; the experts' gate and up; their down; the layer's end), then the final
+/// norm, the output projection and the soft-cap: 334 on the 30-layer model. A fusion that is lost shows here.
 fn expected_dispatches(w: &Weights) -> usize {
-    4 + w.config.layer_kinds.iter().map(|k| if *k == LayerKind::Sliding { 30 } else { 29 }).sum::<usize>()
+    4 + 11 * w.config.layer_kinds.len()
 }
 
 #[test]
@@ -55,12 +57,12 @@ fn fr99_a_profiled_step_times_every_dispatch_under_its_kernels_name() {
     assert_eq!(entries.len(), expected_dispatches(&f.weights), "one entry per dispatch");
     let layers = f.weights.config.layer_kinds.len();
     let count = |name: &str| entries.iter().filter(|e| e.name == name).count();
-    assert_eq!(count("attention_decode_partial_f16"), layers);
+    let attention = ["attention_decode_simd_64_f16", "attention_decode_simd_128_f16", "attention_decode_simd_256_f16", "attention_decode_simd_512_f16"];
+    assert_eq!(attention.iter().map(|n| count(n)).sum::<usize>(), layers);
     assert_eq!(count("attention_decode_merge_f16"), layers);
-    assert_eq!(count("router_input_f16"), layers);
-    assert_eq!(count("router_logits_f16"), layers);
-    assert_eq!(count("router_select_f16"), layers);
-    assert_eq!(count("experts_gate_up_f16"), layers);
+    for fused in ["decode_qkv_f16", "decode_qk_rope_f16", "decode_mv_q4_f16", "decode_post_attention_f16", "decode_dense_gate_up_router_f16", "decode_dense_down_select_f16", "experts_gate_up_f16", "experts_down_f16", "decode_layer_end_f16"] {
+        assert_eq!(count(fused), layers, "{fused}");
+    }
     assert_eq!(count("softcap_f32"), 1);
     assert!(entries.iter().all(|e| e.seconds.is_finite() && e.seconds >= 0.0), "every time is a finite number of seconds");
     assert!(entries.iter().map(|e| e.seconds).sum::<f64>() > 0.0, "the step took some GPU time");

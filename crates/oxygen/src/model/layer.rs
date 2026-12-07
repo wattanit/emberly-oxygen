@@ -363,37 +363,7 @@ impl<'a> Layer<'a> {
         let wt = |offset: usize| Arg::At(w, offset);
         let (h, qd, kvd) = (d.hidden as u32, (d.heads * d.head_dim) as u32, (d.kv_heads * d.head_dim) as u32);
         let hd = d.head_dim as u32;
-        let norm = |cmds: &mut Commands, x: Arg, weight: Option<usize>, out: Arg, n: u32, rows: usize| {
-            let wa = match weight {
-                Some(o) => wt(o),
-                None => wt(0), // never read: has_weight is 0
-            };
-            cmds.dispatch(k.get("rmsnorm_f16"), &[x, wa, out, Arg::U32(n), Arg::F32(d.eps), Arg::U32(weight.is_some() as u32)], Grid::per_row(rows));
-        };
-        let matvec = |cmds: &mut Commands, weight: usize, x: Arg, y: Arg, rows: u32, cols: u32| {
-            cmds.dispatch(k.get("matvec_q4_0_f16"), &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols)], Grid::simd_rows(rows as usize));
-        };
-        let rope = |cmds: &mut Commands, x: Arg, heads: usize| {
-            cmds.dispatch(
-                k.get("rope_f16"),
-                &[x, Arg::Buf(&self.inv_freq), Arg::U32(position as u32), Arg::U32(hd)],
-                Grid { groups: heads * d.head_dim / 2 / 32, threads: 32 },
-            );
-        };
-        // the router for `n` tokens: normalise, project, select (three dispatches whatever the number of tokens)
-        let router = |cmds: &mut Commands, x: Arg, s: &Scratch, n: usize| {
-            cmds.dispatch(k.get("router_input_f16"), &[x, wt(self.off.gate_inp_scale), at(s.router_x), Arg::U32(h), Arg::F32(d.eps)], Grid { groups: n, threads: 128 });
-            cmds.dispatch(
-                k.get("router_logits_f16"),
-                &[at(s.router_x), wt(self.off.gate_inp), at(s.router_logits), Arg::U32(h), Arg::U32(d.experts as u32)],
-                Grid { groups: n * d.experts.div_ceil(8), threads: 8 },
-            );
-            cmds.dispatch(
-                k.get("router_select_f16"),
-                &[at(s.router_logits), wt(self.off.down_exps_scale), at(s.top_index), at(s.top_weight), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32), Arg::U32(n as u32)],
-                Grid::per_simd(n),
-            );
-        };
+        assert!(d.hidden <= 3072 && d.head_dim <= 512, "the decode kernels hold a hidden vector of at most 3,072 values and a head of at most 512");
         #[cfg(feature = "negative-controls")]
         let (write_position, read_capacity) = match self.fault {
             Some(Fault::CachePosition) => (position + 1, self.capacity),
@@ -403,47 +373,60 @@ impl<'a> Layer<'a> {
         #[cfg(not(feature = "negative-controls"))]
         let (write_position, read_capacity) = (position, self.capacity);
         let cache_at = (write_position % self.capacity) * d.kv_heads * d.head_dim * 2;
-
-        // attention
-        norm(cmds, at(input), Some(self.off.attn_norm), at(s.n1), h, 1);
-        matvec(cmds, self.off.attn_q, at(s.n1), at(s.q_raw), qd, h);
-        norm(cmds, at(s.q_raw), Some(self.off.q_norm), at(s.q), hd, d.heads);
-        rope(cmds, at(s.q), d.heads);
-        matvec(cmds, self.off.attn_k, at(s.n1), at(s.k_raw), kvd, h);
-        // sliding layers project values; global layers use the key projection (attention_k_eq_v)
-        let v_src = match self.off.attn_v {
-            Some(o) => {
-                matvec(cmds, o, at(s.n1), at(s.v_raw), kvd, h);
-                s.v_raw
-            }
-            None => s.k_raw,
+        let mv = |cmds: &mut Commands, weight: usize, x: Arg, y: Arg, rows: u32, cols: u32| {
+            cmds.dispatch(k.get("decode_mv_q4_f16"), &[wt(weight), x, y, Arg::U32(rows), Arg::U32(cols)], Grid { groups: (rows as usize).div_ceil(16), threads: 128 });
         };
-        norm(cmds, at(s.k_raw), Some(self.off.k_norm), Arg::At(&self.k_cache, cache_at), hd, d.kv_heads);
-        rope(cmds, Arg::At(&self.k_cache, cache_at), d.kv_heads);
-        norm(cmds, at(v_src), None, Arg::At(&self.v_cache, cache_at), hd, d.kv_heads);
+
+        // attention: the norm of the input and the three products, then the heads' norms and RoPE and the cache write
+        let has_v = self.off.attn_v.is_some();
+        cmds.dispatch(
+            k.get("decode_qkv_f16"),
+            &[at(input), wt(self.off.attn_norm), wt(self.off.attn_q), wt(self.off.attn_k), wt(self.off.attn_v.unwrap_or(self.off.attn_k)), at(s.q_raw), at(s.k_raw), at(s.v_raw), Arg::U32(qd), Arg::U32(kvd), Arg::U32(h), Arg::F32(d.eps)],
+            Grid { groups: (qd as usize).div_ceil(16) + (kvd as usize).div_ceil(16) * (1 + has_v as usize), threads: 128 },
+        );
+        // global layers use the key projection as the value (attention_k_eq_v)
+        let v_src = if has_v { s.v_raw } else { s.k_raw };
+        cmds.dispatch(
+            k.get("decode_qk_rope_f16"),
+            &[at(s.q_raw), at(s.k_raw), at(v_src), wt(self.off.q_norm), wt(self.off.k_norm), Arg::Buf(&self.inv_freq), at(s.q), Arg::At(&self.k_cache, cache_at), Arg::At(&self.v_cache, cache_at), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(position as u32), Arg::F32(d.eps)],
+            Grid { groups: d.heads + 2 * d.kv_heads, threads: 128 },
+        );
         let seen = if d.window > 0 { (position + 1).min(d.window) } else { position + 1 };
         let splits = attention_splits(seen);
         cmds.dispatch(
-            k.get("attention_decode_partial_f16"),
+            k.get(match d.head_dim {
+                64 => "attention_decode_simd_64_f16",
+                128 => "attention_decode_simd_128_f16",
+                256 => "attention_decode_simd_256_f16",
+                512 => "attention_decode_simd_512_f16",
+                other => panic!("decode attention has kernels for head sizes 64, 128, 256 and 512, not {other}"),
+            }),
             &[at(s.q), Arg::Buf(&self.k_cache), Arg::Buf(&self.v_cache), at(s.attn_partial), Arg::U32(d.heads as u32), Arg::U32(d.kv_heads as u32), Arg::U32(hd), Arg::U32(position as u32), Arg::U32(d.window as u32), Arg::U32(read_capacity as u32), Arg::U32(splits as u32)],
-            Grid { groups: d.heads * splits, threads: 128 },
+            Grid { groups: (d.heads * splits).div_ceil(4), threads: 128 },
         );
         cmds.dispatch(k.get("attention_decode_merge_f16"), &[at(s.attn_partial), at(s.attn), Arg::U32(hd), Arg::U32(splits as u32)], Grid { groups: d.heads, threads: 128 });
-        matvec(cmds, self.off.attn_output, at(s.attn), at(s.o), h, qd);
-        norm(cmds, at(s.o), Some(self.off.post_attention_norm), at(s.po), h, 1);
-        cmds.dispatch(k.get("add_f16"), &[at(input), at(s.po), at(s.h1), Arg::U32(h)], Grid::elements(d.hidden));
+        mv(cmds, self.off.attn_output, at(s.attn), at(s.o), h, qd);
+        // the post-attention norm, the residual, and the three norms of the residual that follow
+        cmds.dispatch(
+            k.get("decode_post_attention_f16"),
+            &[at(s.o), at(input), wt(self.off.post_attention_norm), wt(self.off.ffn_norm), wt(self.off.pre_ffw_norm_2), wt(self.off.gate_inp_scale), at(s.h1), at(s.n2), at(s.n3), at(s.router_x), Arg::U32(h), Arg::F32(d.eps)],
+            Grid { groups: 1, threads: 1024 },
+        );
 
-        // the dense path
-        norm(cmds, at(s.h1), Some(self.off.ffn_norm), at(s.n2), h, 1);
-        matvec(cmds, self.off.ffn_gate, at(s.n2), at(s.gate), d.dense as u32, h);
-        matvec(cmds, self.off.ffn_up, at(s.n2), at(s.up), d.dense as u32, h);
-        cmds.dispatch(k.get("geglu_f16"), &[at(s.gate), at(s.up), at(s.act), Arg::U32(d.dense as u32)], Grid::elements(d.dense));
-        matvec(cmds, self.off.ffn_down, at(s.act), at(s.down), h, d.dense as u32);
-        norm(cmds, at(s.down), Some(self.off.post_ffw_norm_1), at(s.d1), h, 1);
+        // the dense path (gate, up and GeGLU) beside the router's logits, then the dense down product
+        cmds.dispatch(
+            k.get("decode_dense_gate_up_router_f16"),
+            &[wt(self.off.ffn_gate), wt(self.off.ffn_up), at(s.n2), at(s.act), at(s.router_x), wt(self.off.gate_inp), at(s.router_logits), Arg::U32(d.dense as u32), Arg::U32(h), Arg::U32(d.experts as u32)],
+            Grid { groups: d.dense.div_ceil(16) + d.experts.div_ceil(4), threads: 128 },
+        );
+        // the dense down product, and beside it the router's choice of experts
+        cmds.dispatch(
+            k.get("decode_dense_down_select_f16"),
+            &[wt(self.off.ffn_down), at(s.act), at(s.down), Arg::U32(h), Arg::U32(d.dense as u32), at(s.router_logits), wt(self.off.down_exps_scale), at(s.top_index), at(s.top_weight), Arg::U32(d.experts as u32), Arg::U32(d.top_k as u32)],
+            Grid { groups: (h as usize).div_ceil(16) + 1, threads: 128 },
+        );
 
-        // the routed experts, from the residual before the dense path's norm
-        router(cmds, at(s.h1), s, 1);
-        norm(cmds, at(s.h1), Some(self.off.pre_ffw_norm_2), at(s.n3), h, 1);
+        // the routed experts: the gate/up products, the down products weighted and summed
         #[cfg(feature = "negative-controls")]
         let top_k = if self.fault == Some(Fault::SkipExpert) { d.top_k - 1 } else { d.top_k };
         #[cfg(not(feature = "negative-controls"))]
@@ -458,13 +441,13 @@ impl<'a> Layer<'a> {
             &[wt(self.off.down_exps), at(s.top_index), at(s.top_weight), at(s.expert_act), at(s.experts_out), Arg::U32(h), Arg::U32(d.moe as u32), Arg::U32(top_k as u32)],
             Grid::simd_rows(d.hidden),
         );
-        norm(cmds, at(s.experts_out), Some(self.off.post_ffw_norm_2), at(s.e2), h, 1);
 
-        // the sum, its norm, the residual and the layer's scalar
-        cmds.dispatch(k.get("add_f16"), &[at(s.d1), at(s.e2), at(s.sum), Arg::U32(h)], Grid::elements(d.hidden));
-        norm(cmds, at(s.sum), Some(self.off.post_ffw_norm), at(s.s2), h, 1);
-        cmds.dispatch(k.get("add_scale_f16"), &[at(s.h1), at(s.s2), at(output), Arg::U32(h), wt(self.off.layer_output_scale)], Grid::elements(d.hidden));
-        let _ = output;
+        // the norms of the two paths, their sum, its norm, the residual and the layer's scalar
+        cmds.dispatch(
+            k.get("decode_layer_end_f16"),
+            &[at(s.down), at(s.experts_out), at(s.h1), wt(self.off.post_ffw_norm_1), wt(self.off.post_ffw_norm_2), wt(self.off.post_ffw_norm), wt(self.off.layer_output_scale), at(output), Arg::U32(h), Arg::F32(d.eps)],
+            Grid { groups: 1, threads: 1024 },
+        );
     }
 
     /// Add this layer's kernels for the `n` tokens at positions `start ... start + n - 1`, reading `input` and writing

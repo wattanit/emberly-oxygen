@@ -41,13 +41,9 @@ impl Sampling {
 
 /// The token with the highest score, the lowest ID on an exact tie (FR-16).
 pub fn greedy(logits: &[f32]) -> u32 {
-    let mut best = 0;
-    for (i, &l) in logits.iter().enumerate() {
-        if l > logits[best] {
-            best = i;
-        }
-    }
-    best as u32
+    // the highest value, then the first place it stands at (the lowest id on a tie); the first pass vectorises
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    logits.iter().position(|&l| l == max).unwrap_or(0) as u32
 }
 
 /// A seeded generator of draws (FR-28). One generator can serve a whole conversation: it is passed to the engine with
@@ -80,10 +76,92 @@ impl Generator {
         if sampling.temperature == 0.0 {
             return Ok(greedy(logits));
         }
+        let draw = self.rng.next_f64();
+        if sampling.top_k > 0 && sampling.top_k < logits.len() {
+            return Ok(choose_among_top_k(logits, context, sampling, draw));
+        }
         let distribution = distribution(logits, context, sampling)?;
-        let (token, _) = pick(&distribution, self.rng.next_f64());
+        let (token, _) = pick(&distribution, draw);
         Ok(token as u32)
     }
+}
+
+/// The token `draw` selects, looking only at the tokens that survive top-k (alpha.4 task 28.5: the full-vocabulary
+/// path sorts 262,144 logits and costs 2.4 ms a token). Everything it computes is what `distribution` and `pick`
+/// compute: the same f32 scores, the same survivors (ties with the k-th stay), the same stable order, the same f64
+/// sums in token-ID order (the tokens left out add exact zeros), so it picks the same token for the same draw.
+fn choose_among_top_k(logits: &[f32], context: &[u32], sampling: &Sampling, draw: f64) -> u32 {
+    let penalised;
+    let logits = if sampling.repetition_penalty != 1.0 {
+        let mut copy = logits.to_vec();
+        apply_repetition_penalty(&mut copy, context, sampling.repetition_penalty);
+        penalised = copy;
+        &penalised[..]
+    } else {
+        logits
+    };
+    let k = sampling.top_k;
+    let score = |l: f32| if sampling.temperature != 1.0 { l / sampling.temperature } else { l };
+    // A positive temperature keeps the order of the logits, so the k-th highest score is the score of the k-th
+    // highest logit: found on the raw logits, a block of 64 at a time (a block whose largest is below the floor is
+    // skipped without looking at its members; the floor rises as the buffer is cut back).
+    let mut buffer: Vec<f32> = Vec::with_capacity(4 * k + 128);
+    let mut floor = f32::NEG_INFINITY;
+    for block in logits.chunks(64) {
+        if block.iter().copied().fold(f32::NEG_INFINITY, f32::max) < floor {
+            continue;
+        }
+        for &l in block {
+            if l >= floor {
+                buffer.push(l);
+            }
+        }
+        if buffer.len() >= 4 * k {
+            let (_, &mut kth, _) = buffer.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
+            floor = kth;
+            buffer.retain(|&x| x >= floor);
+        }
+    }
+    let (_, &mut raw_kth, _) = buffer.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
+    let kth = score(raw_kth);
+    // the survivors: every token whose score reaches the k-th (a division can make neighbouring logits equal, so the
+    // blocks are searched from a few steps below the raw k-th and each candidate's score is checked)
+    let mut low = raw_kth;
+    for _ in 0..4 {
+        low = low.next_down();
+    }
+    let mut tokens: Vec<u32> = Vec::new();
+    let mut scores: Vec<f32> = Vec::new();
+    for (b, block) in logits.chunks(64).enumerate() {
+        if block.iter().copied().fold(f32::NEG_INFINITY, f32::max) < low {
+            continue;
+        }
+        for (j, &l) in block.iter().enumerate() {
+            if l >= low {
+                let v = score(l);
+                if v >= kth {
+                    tokens.push((b * 64 + j) as u32);
+                    scores.push(v);
+                }
+            }
+        }
+    }
+    if sampling.top_p < 1.0 {
+        let probs = softmax_f64(&scores);
+        let mut ascending: Vec<usize> = (0..scores.len()).collect();
+        ascending.sort_by(|&a, &b| scores[a].total_cmp(&scores[b]));
+        let threshold = 1.0 - f64::from(sampling.top_p);
+        let mut cumulative = 0.0f64;
+        let last = ascending.len() - 1;
+        for (rank, &i) in ascending.iter().enumerate() {
+            cumulative += probs[i];
+            if rank < last && cumulative <= threshold {
+                scores[i] = f32::NEG_INFINITY;
+            }
+        }
+    }
+    let (at, _) = pick(&softmax_f64(&scores), draw);
+    tokens[at]
 }
 
 /// The token a uniform `draw` in `[0, 1)` selects from `distribution`, and how many tokens have a
@@ -219,6 +297,43 @@ mod tests {
         match s.validate() {
             Err(Error::Rejected(message)) => message,
             other => panic!("expected a rejected request, got {other:?}"),
+        }
+    }
+
+    // alpha.4 Phase 28 (task 28.5): the draw's fast path (only the tokens that survive top-k are looked at) picks the
+    // same token as the full-vocabulary reference for the same draw, ties and all.
+    #[test]
+    fn s6_the_fast_draw_picks_the_token_the_full_distribution_picks() {
+        let mut state = 0x9e3779b97f4a7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..400 {
+            let n = [50usize, 1000, 4097][round % 3];
+            // coarse values, so that ties at the k-th place occur
+            let coarse = round % 2 == 0;
+            let logits: Vec<f32> = (0..n).map(|_| { let v = (next() % 2000) as f32 / 100.0 - 10.0; if coarse { (v * 2.0).round() / 2.0 } else { v } }).collect();
+            let context: Vec<u32> = (0..5).map(|_| (next() % n as u64) as u32).collect();
+            for sampling in [
+                Sampling { temperature: 1.0, top_k: 64, top_p: 0.95, ..Sampling::default() },
+                Sampling { temperature: 0.7, top_k: 5, top_p: 1.0, ..Sampling::default() },
+                Sampling { temperature: 1.3, top_k: 1, top_p: 0.5, ..Sampling::default() },
+                Sampling { temperature: 1.0, top_k: 40, top_p: 0.3, repetition_penalty: 1.2, ..Sampling::default() },
+                Sampling { temperature: 1.0, top_k: 0, top_p: 0.9, ..Sampling::default() },
+                Sampling { temperature: 100.0, top_k: 7, top_p: 0.95, ..Sampling::default() },
+                Sampling { temperature: 0.01, top_k: 7, top_p: 0.95, ..Sampling::default() },
+                Sampling { temperature: 0.9, top_k: n + 3, top_p: 0.8, ..Sampling::default() },
+            ] {
+                let seed = next();
+                let mut generator = Generator::new(seed);
+                let got = generator.choose(&logits, &context, &sampling).unwrap();
+                let mut rng = Rng::new(seed);
+                let want = pick(&distribution(&logits, &context, &sampling).unwrap(), rng.next_f64()).0 as u32;
+                assert_eq!(got, want, "round {round} {sampling:?}");
+            }
         }
     }
 

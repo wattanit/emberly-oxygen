@@ -69,6 +69,10 @@ impl Grid {
     pub fn simd_rows(rows: usize) -> Grid {
         Grid { groups: rows.div_ceil(4), threads: 128 }
     }
+    /// The Q6_K matrix-vector product: two rows to a SIMD group, four SIMD groups to a threadgroup.
+    pub fn q6k_rows(rows: usize) -> Grid {
+        Grid { groups: rows.div_ceil(8), threads: 128 }
+    }
     /// One threadgroup of 256 threads per row (RMSNorm).
     pub fn per_row(rows: usize) -> Grid {
         Grid { groups: rows, threads: 256 }
