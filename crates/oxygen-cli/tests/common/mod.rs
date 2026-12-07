@@ -20,9 +20,15 @@ pub fn root() -> PathBuf {
 
 /// Runs the binary with `args`, giving it `stdin` (empty when `None`).
 pub fn run(args: &[&str], stdin: Option<&[u8]>) -> Run {
+    run_env(args, stdin, &[])
+}
+
+/// As [`run`], with environment variables set (the home directory, for the default configuration and model paths).
+pub fn run_env(args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) -> Run {
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_emberly-oxygen"))
         .args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
