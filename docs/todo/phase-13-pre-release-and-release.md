@@ -22,15 +22,15 @@ Out of scope: cache reuse across turns, thinking behaviour, the HTTP API, preset
 
 ## 13.4
 
-- [ ] Benchmarks, once, on a quiet machine, engines one at a time with cool-down between them: ours, llama.cpp, MLX; both workloads; rows appended from the clean tree of Phase 12. Cites: FR-8, FR-9, FR-100, S-7, Spec §10, §12. Full text: the plan's task 13.4.
+- [~] **Moved to alpha.3 by the owner (2026-12-07); not run in alpha.1.** Benchmarks, once, on a quiet machine, engines one at a time with cool-down between them: ours, llama.cpp, MLX; both workloads; rows appended from the clean tree of Phase 12. Cites: FR-8, FR-9, FR-100, S-7, Spec §10, §12. Full text: the plan's task 13.4.
 
 ## 13.5
 
-- [ ] Release note `docs/releases/1.0.0-alpha.1.md` and the README: what changed, what was measured and against what, what was learned, and plainly that alpha.1 has no cache reuse, API, presets or sustained run; the first bar against the baselines posed as the owner's open question (Requirements §15). Cites: Req §12, FR-100. Full text: the plan's task 13.5.
+- [x] Release note `docs/releases/1.0.0-alpha.1.md` and the README: what changed, what was measured and against what, what was learned, and plainly that alpha.1 has no cache reuse, API, presets or sustained run; the first bar against the baselines posed as the owner's open question (Requirements §15). Cites: Req §12, FR-100. Full text: the plan's task 13.5.
 
 ## 13.6
 
-- [ ] Settle the SFD: this plan's §6 rows are the owner's to absorb by a bump (the owner decides the statuses); compliance review of the pins here and in the note. Cites: SFD, Spec §19. Full text: the plan's task 13.6.
+- [x] Settle the SFD: this plan's §6 rows are the owner's to absorb by a bump (the owner decides the statuses); compliance review of the pins here and in the note. Cites: SFD, Spec §19. Full text: the plan's task 13.6.
 
 ## 13.7
 

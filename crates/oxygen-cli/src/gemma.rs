@@ -36,6 +36,9 @@ enum Command {
     /// Hold a stored quality report against the alpha.1 marks (Requirements §11) without running anything: prints the
     /// scorecard and exits 1 when a mark is not met.
     Score(ScoreArgs),
+    /// Set the output of `powermetrics` beside the engine's own power figures for the same runs, as written by
+    /// `sudo scripts/powermetrics-check.sh` (offline; needs no rights).
+    PowerCheck(PowerCheckArgs),
     /// Run the benchmark workloads on our engine and on the llama.cpp and MLX baselines and print the rows; nothing is
     /// recorded unless --record is given. Needs a release build and the repository as the working directory.
     Bench(BenchArgs),
@@ -80,6 +83,16 @@ struct BenchArgs {
     /// Where the servers' logs go.
     #[arg(long, value_name = "DIR")]
     log_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct PowerCheckArgs {
+    /// The output of `powermetrics --samplers cpu_power,gpu_power -i 1000`.
+    #[arg(long, value_name = "FILE")]
+    powermetrics: PathBuf,
+    /// The engine's file: a `window:` line (start and end, seconds since the epoch) and the `stats:` lines of each run.
+    #[arg(long, value_name = "FILE")]
+    engine_stats: PathBuf,
 }
 
 #[derive(Args)]
@@ -198,6 +211,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Chat(a) => chat(a),
         Command::Quality(a) => quality(a),
         Command::Score(a) => score(a),
+        Command::PowerCheck(a) => power_check(a),
         Command::Bench(a) => bench(a),
     }
 }
@@ -347,6 +361,15 @@ fn quality(a: QualityArgs) -> Result<(), String> {
         Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),
         _ => Ok(()),
     }
+}
+
+fn power_check(a: PowerCheckArgs) -> Result<(), String> {
+    use emberly_oxygen::meter::powercheck::{compare, parse_engine_stats, parse_powermetrics, render};
+    let read = |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
+    let samples = parse_powermetrics(&read(&a.powermetrics)?).map_err(|e| format!("{}: {e}", a.powermetrics.display()))?;
+    let runs = parse_engine_stats(&read(&a.engine_stats)?).map_err(|e| format!("{}: {e}", a.engine_stats.display()))?;
+    print!("{}", render(&compare(&samples, &runs)));
+    Ok(())
 }
 
 fn score(a: ScoreArgs) -> Result<(), String> {

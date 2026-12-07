@@ -426,3 +426,18 @@ fn s17_the_quality_command_with_marks_prints_the_scorecard_and_the_tiny_model_do
     assert_eq!(r.code, 1, "marks not met is an exit status of 1: {}", r.stderr);
     assert!(r.stderr.contains("marks"), "{}", r.stderr);
 }
+
+// ---- the power cross-check's reader (plan task 13.4) -------------------------------------------------------------
+
+#[test]
+fn fr99_the_power_check_command_sets_powermetrics_beside_the_engines_own_figures_and_refuses_a_wrong_file() {
+    let d = root().join("scripts/testdata");
+    let (pm, eng) = (d.join("powermetrics-sample.txt"), d.join("power-engine-stats-sample.txt"));
+    let r = run(&["power-check", "--powermetrics", pm.to_str().unwrap(), "--engine-stats", eng.to_str().unwrap()], None);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let out = String::from_utf8(r.stdout).unwrap();
+    assert!(out.contains("run 1") && out.contains("10.50 W") && out.contains("3 samples"), "{out}");
+    assert_error(&run(&["power-check", "--powermetrics", eng.to_str().unwrap(), "--engine-stats", eng.to_str().unwrap()], None), &["no powermetrics samples"]);
+    assert_error(&run(&["power-check", "--powermetrics", pm.to_str().unwrap(), "--engine-stats", pm.to_str().unwrap()], None), &["no window line"]);
+    assert_error(&run(&["power-check", "--powermetrics", "/no/such/file", "--engine-stats", eng.to_str().unwrap()], None), &["/no/such/file"]);
+}

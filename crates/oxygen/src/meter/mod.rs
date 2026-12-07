@@ -9,6 +9,7 @@
 //! `PSTR` (watts for the whole machine, refreshed about once a second with a lag of a second or two).
 
 mod ioreport;
+pub mod powercheck;
 mod smc;
 mod system;
 
