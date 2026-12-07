@@ -27,6 +27,14 @@ pub struct FileSettings {
     /// Read the last reply into the cache while the user reads and types, so the next turn computes only its new
     /// message (default on; plan 23.2).
     pub prefill_reply: Option<bool>,
+    /// The comfort preset: balanced (default), cool, battery or max (Spec §9; FR-94).
+    pub preset: Option<String>,
+    /// Slow down at this thermal state or above: nominal, fair, serious or critical.
+    pub thermal_limit: Option<String>,
+    /// Hold the power, averaged over a few seconds, to this many watts.
+    pub power_limit_watts: Option<f64>,
+    /// Hold a reply's average speed to this many tokens per second.
+    pub speed_cap_tokens_per_second: Option<f64>,
     pub sampling: Option<SamplingSettings>,
 }
 
@@ -88,6 +96,21 @@ pub fn parse(text: &str, path: &Path) -> Result<FileSettings, String> {
     }
     if settings.port == Some(0) {
         return bad("port", "0".into(), "must be from 1 to 65535");
+    }
+    if let Some(name) = &settings.preset {
+        if let Err(e) = emberly_oxygen::governor::Comfort::preset(name) {
+            return bad("preset", format!("\"{name}\""), &e);
+        }
+    }
+    if let Some(name) = &settings.thermal_limit {
+        if let Err(e) = emberly_oxygen::governor::Comfort::thermal_from_name(name) {
+            return bad("thermal_limit", format!("\"{name}\""), &e);
+        }
+    }
+    for (key, v) in [("power_limit_watts", settings.power_limit_watts), ("speed_cap_tokens_per_second", settings.speed_cap_tokens_per_second)] {
+        if let Some(v) = v.filter(|v| !(v.is_finite() && *v > 0.0)) {
+            return bad(key, v.to_string(), "must be a finite number greater than 0");
+        }
     }
     if settings.model_dir.as_ref().is_some_and(|d| d.as_os_str().is_empty()) {
         return bad("model_dir", "\"\"".into(), "must name a directory");

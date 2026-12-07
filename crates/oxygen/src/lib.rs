@@ -16,6 +16,7 @@ pub mod bench;
 pub mod chat;
 pub mod engine;
 pub mod gguf;
+pub mod governor;
 pub mod gpu;
 pub mod kv;
 pub mod meter;

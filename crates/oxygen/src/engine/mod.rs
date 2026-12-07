@@ -40,6 +40,8 @@ pub struct EngineOptions {
     /// After this long with no request the engine drops the weights and the cache, and the next request loads them
     /// again (FR-98); `None` keeps the model loaded.
     pub idle_unload: Option<Duration>,
+    /// The comfort settings (Spec §9); `None` is the `balanced` preset.
+    pub comfort: Option<crate::governor::Comfort>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +104,8 @@ pub struct Finish {
     /// Idle time spent reading the previous reply into the cache since the request before, and the positions (23.2).
     pub idle_prefill: Duration,
     pub idle_prefill_tokens: usize,
+    /// The preset, the limits and what they cost this request.
+    pub governor: crate::governor::Report,
 }
 
 impl Finish {
@@ -119,6 +123,7 @@ impl Finish {
             memory_bytes: self.memory_bytes,
             idle_prefill: self.idle_prefill,
             idle_prefill_tokens: self.idle_prefill_tokens,
+            governor: Some(self.governor.clone()),
         }
     }
 }
@@ -324,6 +329,7 @@ fn loaded_period(
     }
     loaded.store(true, Ordering::SeqCst);
     let mut meter = Meter::system();
+    let comfort = options.comfort.unwrap_or_default();
     let chunk = 512.min(margin + 1);
     // the tokens whose keys and values the decoder holds, in order: always as many as `decoder.len()`
     let mut cached: Vec<u32> = Vec::new();
@@ -369,7 +375,7 @@ fn loaded_period(
             Message::Generate(request, events) => {
                 let report_here = std::mem::take(&mut report_load);
                 let before = computed.load(Ordering::SeqCst);
-                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, chunk, options.context, request, &events, computed);
+                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, &comfort, chunk, options.context, request, &events, computed);
                 if outcome.is_err() && computed.load(Ordering::SeqCst) != before {
                     // a pass that began and failed may leave the cache half written: it is not reused (a request
                     // refused before computing leaves the cache as it was)
@@ -401,6 +407,7 @@ fn generate(
     cached: &mut Vec<u32>,
     margin: usize,
     meter: &mut Meter,
+    comfort: &crate::governor::Comfort,
     chunk: usize,
     context: usize,
     mut request: Request,
@@ -424,6 +431,7 @@ fn generate(
             memory_bytes: None,
             idle_prefill: Duration::ZERO,
             idle_prefill_tokens: 0,
+            governor: crate::governor::Report { preset: comfort.preset.to_owned(), limits: comfort.limits, binding: Default::default() },
         });
     }
     // everything that can be refused is refused before anything is computed (FR-18)
@@ -459,6 +467,13 @@ fn generate(
     let mut history = request.prompt.clone();
     let (mut generated, mut first_at) = (0usize, None);
     let mut reason = StopReason::Length;
+    let mut gov = crate::governor::Governor::new(comfort.limits, crate::governor::Params::default());
+    // the power over each interval comes from a meter of its own, so the reply's own interval is not cut
+    let mut power_meter = comfort.limits.power_watts.map(|_| Meter::system());
+    if let Some(m) = power_meter.as_mut() {
+        m.start();
+    }
+    let gov_clock = Instant::now();
     while generated < request.max_new_tokens {
         let token = match generator.as_mut() {
             Some(g) => g.choose(&logits, &history, &request.sampling).map_err(|e| e.to_string())?,
@@ -482,6 +497,24 @@ fn generate(
             break;
         }
         if generated < request.max_new_tokens {
+            let now = gov_clock.elapsed();
+            if gov.due(now) {
+                let watts = power_meter.as_mut().and_then(|m| {
+                    let e = m.stop().ok();
+                    m.start();
+                    e.and_then(|e| e.package_watts().or(e.gpu_watts()))
+                });
+                gov.sample(crate::governor::Sample { at: now, thermal: thermal_state(), watts });
+            }
+            let since_first = first_at.map_or(Duration::ZERO, |t| t.elapsed());
+            let delay = gov.next_delay(generated, since_first);
+            if !delay.is_zero() {
+                crate::governor::wait(delay, &|| request.cancel.load(Ordering::SeqCst));
+                if request.cancel.load(Ordering::SeqCst) {
+                    reason = StopReason::Cancelled;
+                    break;
+                }
+            }
             logits = decoder.step(token).map_err(step_failed)?;
         }
     }
@@ -506,6 +539,7 @@ fn generate(
         memory_bytes: memory_footprint(),
         idle_prefill: Duration::ZERO,
         idle_prefill_tokens: 0,
+        governor: crate::governor::Report { preset: comfort.preset.to_owned(), limits: comfort.limits, binding: gov.binding(generated, end.duration_since(first)) },
     })
 }
 

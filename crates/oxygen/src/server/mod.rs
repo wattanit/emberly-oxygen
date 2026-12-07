@@ -364,6 +364,10 @@ fn statistics(f: &Finish, seed: Option<u64>) -> Value {
         "thermal_state_end": format!("{:?}", f.thermal_end).to_lowercase(),
         "memory_bytes": f.memory_bytes,
         "seed": seed,
+        "preset": f.governor.preset,
+        "binding_limit": f.governor.binding.limit.map(|l| l.to_string()),
+        "delay_s": f.governor.binding.delay.as_secs_f64(),
+        "tokens_per_second_lost": f.governor.binding.speed_lost,
     });
     if let Some(t) = f.load_time {
         v["load_time_s"] = json!(t.as_secs_f64());

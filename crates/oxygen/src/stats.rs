@@ -2,7 +2,7 @@
 //!
 //! Power and energy come from the meter. Package power needs the CPU and the GPU readings, which the operating system
 //! gives an ordinary user only for the GPU (plan §5, Phase 1), so it is reported as unavailable, with the GPU's
-//! energy and the whole machine's power beside it. No governor exists before M3, so the binding limit is none.
+//! energy and the whole machine's power beside it. The governor's preset and binding limit close the report.
 
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ pub struct RunStats {
     /// request, not speed (FR-99).
     pub idle_prefill: Duration,
     pub idle_prefill_tokens: usize,
+    /// The preset and what its limits cost (FR-97, FR-99).
+    pub governor: Option<crate::governor::Report>,
 }
 
 impl RunStats {
@@ -80,7 +82,13 @@ impl RunStats {
             self.thermal_end,
             self.memory_bytes.map_or("unavailable".to_owned(), |b| format!("{:.2} GiB", b as f64 / (1u64 << 30) as f64)),
         );
-        out += "stats: binding limit: none\n";
+        out += &match &self.governor {
+            Some(g) => match g.binding.limit {
+                Some(l) => format!("stats: preset {}; binding limit: {} held the reply back by {:.2} s in all, which cost {:.1} tokens/s\n", g.preset, l, g.binding.delay.as_secs_f64(), g.binding.speed_lost),
+                None => format!("stats: preset {}; binding limit: none\n", g.preset),
+            },
+            None => "stats: binding limit: none\n".to_owned(),
+        };
         out
     }
 }

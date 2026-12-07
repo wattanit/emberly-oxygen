@@ -50,7 +50,7 @@ fn assert_error(r: &Run, names: &[&str]) {
 
 fn library_engine() -> (Engine, SpmTokenizer, Stops) {
     let dir = PathBuf::from(model());
-    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None }).unwrap();
+    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, comfort: None }).unwrap();
     let tokenizer = SpmTokenizer::load(&dir).unwrap();
     let stops = Stops::load(&dir, &tokenizer).unwrap();
     (engine, tokenizer, stops)
@@ -198,6 +198,30 @@ fn fr21_stats_go_to_standard_error_after_the_reply_and_say_what_the_system_canno
         assert!(r.stderr.contains(needle), "{needle}: {}", r.stderr);
     }
     assert!(!String::from_utf8_lossy(&r.stdout).contains("stats:"), "statistics never reach standard output");
+}
+
+// FR-94, FR-95: the presets and the limits on the command line; the preset and the binding limit in the statistics.
+#[test]
+fn fr94_fr97_the_comfort_options_are_checked_change_no_token_and_the_statistics_name_the_preset_and_the_limit() {
+    let _g = one_at_a_time();
+    let base = generate(&["hello world"]);
+    assert_eq!(base.code, 0, "{}", base.stderr);
+    for preset in ["balanced", "cool", "battery", "max"] {
+        let r = generate(&["--preset", preset, "--stats", "hello world"]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+        assert_eq!(r.stdout, base.stdout, "preset {preset}: the same text");
+        assert!(r.stderr.contains(&format!("preset {preset}; binding limit: ")), "{}", r.stderr);
+    }
+    let e = generate(&["--preset", "turbo", "hi"]);
+    assert_error(&e, &["--preset", "turbo", "balanced", "cool", "battery", "max"]);
+    assert_error(&generate(&["--thermal-limit", "hot", "hi"]), &["--thermal-limit", "hot", "serious"]);
+    assert_error(&generate(&["--power-limit", "0", "hi"]), &["--power-limit", "0"]);
+    assert_error(&generate(&["--speed-cap", "-3", "hi"]), &["--speed-cap", "-3"]);
+    // a cap binds, is named, and the text is the same
+    let r = generate(&["--speed-cap", "30", "--stats", "hello world"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, base.stdout);
+    assert!(r.stderr.contains("binding limit: speed cap held the reply back"), "{}", r.stderr);
 }
 
 // FR-28: a sampled run without a seed takes one and prints it; the same seed replays.

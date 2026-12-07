@@ -31,7 +31,7 @@ struct World {
 
 fn world() -> Option<World> {
     gpu()?; // visible skip, or a failure when Metal is required
-    let engine = Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None }).unwrap();
+    let engine = Engine::start(&dir(), EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, comfort: None }).unwrap();
     let tokenizer = SpmTokenizer::load(&dir()).unwrap();
     let stops = Stops::load(&dir(), &tokenizer).unwrap();
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir().join("reference.json")).unwrap()).unwrap();
@@ -71,7 +71,7 @@ fn fr11_the_engine_runs_the_q6_k_model_and_its_greedy_generation_equals_the_refe
     let _hw = hardware();
     let Some(_) = gpu() else { return };
     let q6k = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/tiny/tiny-q6k");
-    let engine = Engine::start(&q6k, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None }).unwrap();
+    let engine = Engine::start(&q6k, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None, comfort: None }).unwrap();
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(q6k.join("reference.json")).unwrap()).unwrap();
     let ids = |v: &Value| v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect::<Vec<_>>();
     for (k, p) in meta["prompts"].as_array().unwrap().iter().enumerate() {
@@ -353,6 +353,7 @@ fn stats(energy: Result<Energy, String>) -> RunStats {
         memory_bytes: Some(3 << 30),
         idle_prefill: Duration::ZERO,
         idle_prefill_tokens: 0,
+        governor: None,
     }
 }
 

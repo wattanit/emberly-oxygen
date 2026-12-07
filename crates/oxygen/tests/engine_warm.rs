@@ -19,7 +19,7 @@ fn dir() -> PathBuf {
 
 fn engine_with(margin: usize) -> Option<Engine> {
     gpu()?;
-    Some(Engine::start(&dir(), EngineOptions { context: 160, margin, kv_budget: None, idle_unload: None }).unwrap())
+    Some(Engine::start(&dir(), EngineOptions { context: 160, margin, kv_budget: None, idle_unload: None, comfort: None }).unwrap())
 }
 
 fn stream() -> Vec<u32> {
