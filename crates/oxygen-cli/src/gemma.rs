@@ -11,9 +11,12 @@ use emberly_oxygen::engine::{Engine, EngineError, EngineOptions, Request};
 use emberly_oxygen::{Generator, Sampling, SpmTokenizer};
 
 use crate::cli::{clock_seed, init_logging, read_stdin};
+use crate::download::{self, Pin};
+use crate::settings::{self, Origin};
 
-/// The sliding layers' ring margin, which is also the longest chunk of the prompt pass minus one (Spec §3.2).
-const MARGIN: usize = 511;
+/// Extra slots of the sliding layers' ring (Spec §3.2): the most positions a next turn may give up and still reuse the
+/// cache (FR-93); the owner's decision for M2 (plan §7).
+const MARGIN: usize = 1024;
 
 #[derive(Parser)]
 #[command(name = "emberly-oxygen", version)]
@@ -33,6 +36,13 @@ enum Command {
     /// Judge the engine against the stored references and print the quality report (offline, no verdict: the
     /// thresholds are the owner's).
     Quality(QualityArgs),
+    /// Download the pinned model files into the model directory and check them against their sizes and SHA-256
+    /// hashes (the only command that connects to the network), or with --check only compare the files already there.
+    Download(DownloadArgs),
+    /// Serve the local HTTP API on 127.0.0.1 (OpenAI chat completions, whole or streamed): requests queue in arrival
+    /// order, the cache of the last conversation is reused, and after the idle period the model is unloaded until the
+    /// next request. Runs until it is stopped (Ctrl-C).
+    Serve(ServeArgs),
     /// Hold a stored quality report against the alpha.1 marks (Requirements §11) without running anything: prints the
     /// scorecard and exits 1 when a mark is not met.
     Score(ScoreArgs),
@@ -146,11 +156,66 @@ struct QualityArgs {
 }
 
 #[derive(Args)]
+struct DownloadArgs {
+    /// The configuration file (C-1); default ~/.config/emberly-oxygen/config.toml.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// Where the files go. Default: `model_dir` of the configuration file, else ~/.cache/emberly-oxygen/models/<name>.
+    #[arg(long, value_name = "DIR")]
+    dir: Option<PathBuf>,
+    /// Compare the files already in the directory with the pin and connect to nothing.
+    #[arg(long)]
+    check: bool,
+    /// The host the files are fetched from, as <host>/<repository>/resolve/<revision>/<file>.
+    #[arg(long, value_name = "URL", default_value = download::DEFAULT_HOST)]
+    host: String,
+    /// A pin file in the format of model-pin.toml, instead of the one built into the binary.
+    #[arg(long, value_name = "FILE")]
+    pin: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    /// Model directory. Default: `model_dir` of the configuration file, else ~/.cache/emberly-oxygen/models/<name>.
+    #[arg(long, value_name = "DIR")]
+    model_dir: Option<PathBuf>,
+    /// The configuration file (C-1); default ~/.config/emberly-oxygen/config.toml.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// The port on 127.0.0.1 (the server has no other address, HC-5); 0 takes a free one. Default 8484.
+    #[arg(long, value_name = "PORT")]
+    port: Option<u16>,
+    /// Minutes of idleness after which the model is unloaded until the next request; 0 never unloads. Default 15.
+    #[arg(long, value_name = "MINUTES")]
+    idle_unload: Option<u64>,
+    /// Positions the cache holds. Default: the model's, at most 32,768.
+    #[arg(long, value_name = "N")]
+    context: Option<usize>,
+    /// Add the run statistics to each reply as `x_oxygen` (FR-99).
+    #[arg(long)]
+    stats: bool,
+    /// Think before answering unless a request says otherwise (FR-96).
+    #[arg(long)]
+    thinking: bool,
+    /// Log more, to standard error: -v run summary, -vv each step, -vvv each layer.
+    #[arg(short, long, action = ArgAction::Count)]
+    verbose: u8,
+    /// Write the log to this file instead of standard error.
+    #[arg(long, value_name = "PATH")]
+    log_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
 struct Common {
     /// Model directory: a .gguf weights file with config.json, tokenizer.json, tokenizer_config.json and
-    /// generation_config.json.
+    /// generation_config.json. Default: `model_dir` of the configuration file, else
+    /// ~/.cache/emberly-oxygen/models/gemma-4-26b-a4b-it (made by `emberly-oxygen download`).
     #[arg(long, value_name = "DIR")]
-    model_dir: PathBuf,
+    model_dir: Option<PathBuf>,
+    /// The configuration file (C-1): TOML, by default ~/.config/emberly-oxygen/config.toml. The command line
+    /// overrides it and it overrides the built-in defaults; the settings in effect are logged with -v.
+    #[arg(long, value_name = "PATH")]
+    config: Option<PathBuf>,
     /// Temperature; 0 is greedy. Above 0 the run is sampled, and a seed it took from the clock is printed. Default:
     /// greedy for `generate`, the model's published value for `chat`.
     #[arg(long, value_name = "T", allow_negative_numbers = true)]
@@ -168,7 +233,7 @@ struct Common {
     /// Seed of the random number generator; the same seed and settings replay the text.
     #[arg(long, value_name = "N")]
     seed: Option<u64>,
-    /// Positions the cache holds: the prompt plus the new tokens. Default: the model's, at most 8192.
+    /// Positions the cache holds: the prompt plus the new tokens. Default: the model's, at most 32,768.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
     /// Print run statistics to standard error after each reply.
@@ -203,6 +268,10 @@ struct ChatArgs {
     /// A system message that opens the conversation.
     #[arg(long, value_name = "TEXT")]
     system: Option<String>,
+    /// Let the model reason before it answers (FR-96): the reasoning goes to standard error, the reply to standard
+    /// output. Costs many more tokens per reply, so it is off by default.
+    #[arg(long)]
+    thinking: bool,
 }
 
 pub fn run(cli: Cli) -> Result<(), String> {
@@ -210,6 +279,8 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Generate(a) => generate(a),
         Command::Chat(a) => chat(a),
         Command::Quality(a) => quality(a),
+        Command::Download(a) => download_command(a),
+        Command::Serve(a) => serve_command(a),
         Command::Score(a) => score(a),
         Command::PowerCheck(a) => power_check(a),
         Command::Bench(a) => bench(a),
@@ -243,19 +314,87 @@ fn context(c: &Common) -> Result<usize, String> {
     }
 }
 
+type SettingsLog = Vec<(&'static str, String, Origin)>;
+
+/// One setting: the command line's value, else the file's, else none (the default, described by `none`).
+fn merge<T: std::fmt::Display + Copy>(cli: &mut Option<T>, file: Option<T>, key: &'static str, log: &mut SettingsLog, none: &str) {
+    let (value, origin) = Origin::pick(cli.take(), file);
+    log.push((key, value.map_or(none.to_owned(), |v| v.to_string()), origin));
+    *cli = value;
+}
+
+/// A switch the command line can only turn on: on from the command line, else the file's, else off.
+fn flag(cli: bool, file: Option<bool>) -> (bool, Origin) {
+    match (cli, file) {
+        (true, _) => (true, Origin::CommandLine),
+        (false, Some(v)) => (v, Origin::File),
+        (false, None) => (false, Origin::Default),
+    }
+}
+
+/// Puts the configuration file under the command line (C-1) and logs the settings in effect, each with its source.
+/// `thinking` is chat's flag; the file may switch it on.
+fn apply_settings(c: &mut Common, thinking: Option<&mut bool>) -> Result<(), String> {
+    let (file, path) = settings::load(c.config.as_deref())?;
+    let mut log: Vec<(&str, String, Origin)> = Vec::new();
+    let show = |v: &dyn std::fmt::Display| v.to_string();
+    let sampling = file.sampling.unwrap_or_default();
+    let (dir, origin) = Origin::pick(c.model_dir.take(), file.model_dir);
+    let dir = match dir {
+        Some(d) => d,
+        None => {
+            let name = Pin::embedded().model.directory;
+            settings::default_model_dir(&name).ok_or("no model directory: give --model-dir or set model_dir in the configuration file (the home directory is unknown)")?
+        }
+    };
+    log.push(("model_dir", show(&dir.display()), origin));
+    c.model_dir = Some(dir);
+    merge(&mut c.context, file.context, "context", &mut log, "model's, at most 32768");
+    merge(&mut c.temperature, sampling.temperature, "sampling.temperature", &mut log, "greedy for generate, published for chat");
+    merge(&mut c.top_k, sampling.top_k, "sampling.top_k", &mut log, "off for generate, published for chat");
+    merge(&mut c.top_p, sampling.top_p, "sampling.top_p", &mut log, "1 for generate, published for chat");
+    merge(&mut c.repetition_penalty, sampling.repetition_penalty, "sampling.repetition_penalty", &mut log, "1");
+    merge(&mut c.seed, sampling.seed, "sampling.seed", &mut log, "none");
+    let (stats, origin) = flag(c.stats, file.statistics);
+    log.push(("statistics", stats.to_string(), origin));
+    c.stats = stats;
+    if let Some(t) = thinking {
+        let (on, origin) = flag(*t, file.thinking);
+        log.push(("thinking", on.to_string(), origin));
+        *t = on;
+    }
+    // the server's settings (Phase 17) are read and checked now, so that a wrong value is found at once
+    log.push(("idle_unload_minutes", file.idle_unload_minutes.map_or(settings::DEFAULT_IDLE_UNLOAD_MINUTES.to_string(), |v| v.to_string()), if file.idle_unload_minutes.is_some() { Origin::File } else { Origin::Default }));
+    log.push(("port", file.port.unwrap_or(settings::DEFAULT_PORT).to_string(), if file.port.is_some() { Origin::File } else { Origin::Default }));
+    tracing::info!(target: "oxygen::settings", "settings in effect: {}", settings::in_effect(&log, path.as_deref()));
+    Ok(())
+}
+
+fn model_dir(c: &Common) -> &std::path::Path {
+    c.model_dir.as_deref().expect("apply_settings fills the model directory")
+}
+
 fn start(c: &Common) -> Result<(Engine, SpmTokenizer, Stops), String> {
+    start_with(c, None)
+}
+
+fn start_with(c: &Common, idle_unload: Option<std::time::Duration>) -> Result<(Engine, SpmTokenizer, Stops), String> {
     let context = context(c)?;
-    let engine = Engine::start(&c.model_dir, EngineOptions { context, margin: MARGIN, kv_budget: None }).map_err(|e| match e {
+    let dir = model_dir(c);
+    let engine = Engine::start(dir, EngineOptions { context, margin: MARGIN, kv_budget: None, idle_unload }).map_err(|e| match e {
         EngineError::Context { value, reason } => format!("invalid --context {value}: {reason}"),
+        // FR-106: a missing model is an error that names the command that fetches it
+        e @ EngineError::Files { .. } => format!("{e}; fetch the pinned model with `emberly-oxygen download`"),
         other => other.to_string(),
     })?;
-    let tokenizer = SpmTokenizer::load(&c.model_dir).map_err(|e| e.to_string())?;
-    let stops = Stops::load(&c.model_dir, &tokenizer).map_err(|e| e.to_string())?;
+    let tokenizer = SpmTokenizer::load(dir).map_err(|e| e.to_string())?;
+    let stops = Stops::load(dir, &tokenizer).map_err(|e| e.to_string())?;
     Ok((engine, tokenizer, stops))
 }
 
-fn generate(a: GenerateArgs) -> Result<(), String> {
+fn generate(mut a: GenerateArgs) -> Result<(), String> {
     init_logging(a.common.verbose, a.common.log_file.as_deref())?;
+    apply_settings(&mut a.common, None)?;
     let sampling = sampling(&a.common)?;
     let prompt = match a.prompt {
         Some(p) => p,
@@ -302,15 +441,16 @@ fn write_flush(out: &mut impl Write, text: &str) -> bool {
     text.is_empty() || (out.write_all(text.as_bytes()).is_ok() && out.flush().is_ok())
 }
 
-fn chat(a: ChatArgs) -> Result<(), String> {
+fn chat(mut a: ChatArgs) -> Result<(), String> {
     init_logging(a.common.verbose, a.common.log_file.as_deref())?;
+    apply_settings(&mut a.common, Some(&mut a.thinking))?;
     sampling(&a.common)?; // a value out of range is an error before the model is touched
     let (engine, tokenizer, stops) = start(&a.common)?;
     // FR-37: each control the user gave, else the model's published default
-    let sampling = GenerationDefaults::load(&a.common.model_dir).map_err(|e| e.to_string())?.chat_sampling(&controls(&a.common));
+    let sampling = GenerationDefaults::load(model_dir(&a.common)).map_err(|e| e.to_string())?.chat_sampling(&controls(&a.common));
     sampling.validate().map_err(|e| e.to_string())?;
     let context = engine.info().context;
-    let options = SessionOptions { context, max_new_tokens: a.max_new_tokens, sampling, thinking: false };
+    let options = SessionOptions { context, max_new_tokens: a.max_new_tokens, sampling, thinking: a.thinking };
     let mut session = Session::new(a.system.as_deref(), options).map_err(|e| e.to_string())?;
     if a.common.seed.is_none() {
         if let Some(seed) = session.seed() {
@@ -326,8 +466,10 @@ fn chat(a: ChatArgs) -> Result<(), String> {
         if line.is_empty() {
             continue;
         }
-        match session.turn(&engine, &tokenizer, &stops, &line, &mut |piece| {
+        match session.turn_with_reasoning(&engine, &tokenizer, &stops, &line, &mut |piece| {
             write_flush(&mut out, piece);
+        }, &mut |piece| {
+            write_flush(&mut io::stderr(), piece); // not a held lock: the engine's log lines go to standard error too
         }) {
             Ok(result) => {
                 write_flush(&mut out, "\n");
@@ -436,5 +578,69 @@ fn bench(a: BenchArgs) -> Result<(), String> {
     }
     let path = root.join("results/benchmarks.jsonl");
     print!("{}", run::write_rows(&rows, &path, !a.record)?);
+    Ok(())
+}
+
+fn download_command(a: DownloadArgs) -> Result<(), String> {
+    let pin = match &a.pin {
+        Some(p) => Pin::read(p)?,
+        None => Pin::embedded(),
+    };
+    let dir = match a.dir {
+        Some(d) => d,
+        None => {
+            let (file, _) = settings::load(a.config.as_deref())?;
+            file.model_dir.or_else(|| settings::default_model_dir(&pin.model.directory)).ok_or("no model directory: give --dir or set model_dir in the configuration file")?
+        }
+    };
+    if a.check {
+        let (lines, all_as_pinned) = download::check(&pin, &dir)?;
+        for l in lines {
+            println!("{l}");
+        }
+        return if all_as_pinned { Ok(()) } else { Err(format!("the files in {} are not all as pinned; `emberly-oxygen download` fetches the missing or different ones", dir.display())) };
+    }
+    download::download(&pin, &dir, &a.host, &mut |m| eprintln!("{m}"))
+}
+
+fn serve_command(mut a: ServeArgs) -> Result<(), String> {
+    use emberly_oxygen::server::{Server, ServerOptions};
+    use std::sync::Arc;
+    use std::time::Duration;
+    init_logging(a.verbose, a.log_file.as_deref())?;
+    let (file, path) = settings::load(a.config.as_deref())?;
+    let mut log: SettingsLog = Vec::new();
+    let pin = Pin::embedded();
+    let (dir, origin) = Origin::pick(a.model_dir.take(), file.model_dir.clone());
+    let dir = match dir {
+        Some(d) => d,
+        None => settings::default_model_dir(&pin.model.directory).ok_or("no model directory: give --model-dir or set model_dir in the configuration file (the home directory is unknown)")?,
+    };
+    log.push(("model_dir", dir.display().to_string(), origin));
+    merge(&mut a.context, file.context, "context", &mut log, "model's, at most 32768");
+    let (mut port, mut idle) = (a.port, a.idle_unload);
+    merge(&mut port, file.port, "port", &mut log, &settings::DEFAULT_PORT.to_string());
+    merge(&mut idle, file.idle_unload_minutes, "idle_unload_minutes", &mut log, &settings::DEFAULT_IDLE_UNLOAD_MINUTES.to_string());
+    let (statistics, origin) = flag(a.stats, file.statistics);
+    log.push(("statistics", statistics.to_string(), origin));
+    let (thinking, origin) = flag(a.thinking, file.thinking);
+    log.push(("thinking", thinking.to_string(), origin));
+    // the file's sampling values are the defaults of requests that give none
+    let s = file.sampling.unwrap_or_default();
+    let controls = ChatControls { temperature: s.temperature, top_k: s.top_k, top_p: s.top_p, repetition_penalty: s.repetition_penalty, seed: s.seed };
+    log.push(("sampling (default for requests)", format!("{controls:?}"), if s == Default::default() { Origin::Default } else { Origin::File }));
+    tracing::info!(target: "oxygen::settings", "settings in effect: {}", settings::in_effect(&log, path.as_deref()));
+    let port = port.unwrap_or(settings::DEFAULT_PORT);
+    let idle = idle.unwrap_or(settings::DEFAULT_IDLE_UNLOAD_MINUTES);
+    let common = Common { model_dir: Some(dir.clone()), config: None, temperature: None, top_k: None, top_p: None, repetition_penalty: None, seed: None, context: a.context, stats: statistics, verbose: 0, log_file: None };
+    let (engine, tokenizer, stops) = start_with(&common, (idle > 0).then(|| Duration::from_secs(idle * 60)))?;
+    let defaults = GenerationDefaults::load(&dir).map_err(|e| e.to_string())?;
+    let name = match dir.file_name().and_then(|n| n.to_str()) {
+        Some(n) if n != pin.model.directory => n.to_owned(),
+        _ => pin.model.name.clone(),
+    };
+    let server = Server::start(Arc::new(engine), Arc::new(tokenizer), Arc::new(stops), defaults, ServerOptions { model_name: name.clone(), statistics, thinking, port, default_controls: controls }).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+    eprintln!("listening on http://{} (model {name}); stop with Ctrl-C", server.local_addr());
+    server.wait();
     Ok(())
 }

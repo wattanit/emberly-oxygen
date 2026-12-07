@@ -4,7 +4,9 @@
 //! itself. Text already streamed stays printed and the error follows it.
 
 mod cli;
+mod download;
 mod gemma;
+mod settings;
 
 use std::io::Write;
 

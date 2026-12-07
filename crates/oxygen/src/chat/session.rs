@@ -1,15 +1,15 @@
 //! The session of one conversation (Spec §3.3, §7; FR-18, FR-35, FR-36, FR-28): the history, the settings and the
 //! generator that serves every turn. A turn is rendered from the whole history, checked against the context before
-//! anything is computed, run on the engine from an empty cache, and added to the history only when it has succeeded;
+//! anything is computed, run on the engine (which reuses the cache of the turn before as far as the prompts agree, FR-93), and added to the history only when it has succeeded;
 //! a refused or failed turn leaves the history and the generator as they were.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::{Engine, Request};
+use crate::engine::{Engine, EngineError, Finish, Request};
 use crate::stats::RunStats;
 use crate::{Error, Generator, Sampling, SpmTokenizer};
 
-use super::{History, Stops};
+use super::{History, Piece, Splitter, Stops};
 
 #[derive(Debug, Clone, Copy)]
 pub struct SessionOptions {
@@ -34,6 +34,51 @@ pub struct TurnResult {
     pub prompt_ids: Vec<u32>,
     pub stats: RunStats,
     pub reason: crate::engine::StopReason,
+    /// With thinking on, the reasoning that came before the reply (also kept in the history, FR-96); else `None`.
+    pub reasoning: Option<String>,
+}
+
+/// What a turn's decoded text becomes: without thinking all of it is the reply; with thinking the splitter gives
+/// the reasoning to one callback and the reply to another, and both are kept for the history (FR-96).
+struct TurnText {
+    splitter: Option<Splitter>,
+    reply: String,
+    reasoning: String,
+}
+
+impl TurnText {
+    fn new(thinking: bool) -> Self {
+        TurnText { splitter: thinking.then(Splitter::new), reply: String::new(), reasoning: String::new() }
+    }
+
+    fn feed(&mut self, text: &str, on_text: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str)) {
+        let pieces = match self.splitter.as_mut() {
+            Some(s) => s.push(text),
+            None if text.is_empty() => Vec::new(),
+            None => vec![Piece::Reply(text.to_owned())],
+        };
+        self.deliver(pieces, on_text, on_reasoning);
+    }
+
+    fn finish(&mut self, on_text: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str)) {
+        let pieces = self.splitter.take().map(Splitter::finish).unwrap_or_default();
+        self.deliver(pieces, on_text, on_reasoning);
+    }
+
+    fn deliver(&mut self, pieces: Vec<Piece>, on_text: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str)) {
+        for piece in pieces {
+            match piece {
+                Piece::Reply(t) => {
+                    on_text(&t);
+                    self.reply.push_str(&t);
+                }
+                Piece::Reasoning(t) => {
+                    on_reasoning(&t);
+                    self.reasoning.push_str(&t);
+                }
+            }
+        }
+    }
 }
 
 impl Session {
@@ -64,6 +109,36 @@ impl Session {
 
     /// One turn: `on_text` receives the reply as it streams, never half a character (FR-15, FR-17).
     pub fn turn(&mut self, engine: &Engine, tokenizer: &SpmTokenizer, stops: &Stops, user: &str, on_text: &mut dyn FnMut(&str)) -> Result<TurnResult, Error> {
+        self.turn_with_reasoning(engine, tokenizer, stops, user, on_text, &mut |_| {})
+    }
+
+    /// As [`Session::turn`], with the reasoning of a thinking turn (FR-96) going to `on_reasoning`, never half a
+    /// character, and never into `on_text`. The history keeps the reply as the user saw it and the reasoning beside
+    /// it, which the template renders only for a reply after the last user message (FR-33).
+    pub fn turn_with_reasoning(
+        &mut self,
+        engine: &Engine,
+        tokenizer: &SpmTokenizer,
+        stops: &Stops,
+        user: &str,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+    ) -> Result<TurnResult, Error> {
+        self.turn_on(&mut |request, on_token| engine.run(request, on_token), tokenizer, stops, user, on_text, on_reasoning)
+    }
+
+    /// The turn with the engine replaced by `run`, which computes a request and passes each token to its callback
+    /// (returning false cancels). `turn_with_reasoning` gives it the engine; tests give it a scripted token sequence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn_on(
+        &mut self,
+        run: &mut dyn FnMut(Request, &mut dyn FnMut(u32) -> bool) -> Result<Finish, EngineError>,
+        tokenizer: &SpmTokenizer,
+        stops: &Stops,
+        user: &str,
+        on_text: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+    ) -> Result<TurnResult, Error> {
         let mut next = self.history.clone();
         next.push_user(user);
         let prompt = next.prompt().map_err(|e| Error::Rejected(e.to_string()))?;
@@ -76,7 +151,7 @@ impl Session {
             )));
         }
         let mut stream = tokenizer.stream_decoder();
-        let mut text = String::new();
+        let mut turn_text = TurnText::new(self.options.thinking);
         let mut failure = None;
         let request = Request {
             prompt: prompt_ids.clone(),
@@ -86,12 +161,9 @@ impl Session {
             stops: stops.stop_ids(),
             cancel: Default::default(),
         };
-        let finish = engine.run(request, &mut |id| match stream.push(id) {
+        let finish = run(request, &mut |id| match stream.push(id) {
             Ok(piece) => {
-                if !piece.is_empty() {
-                    on_text(&piece);
-                    text.push_str(&piece);
-                }
+                turn_text.feed(&piece, on_text, on_reasoning);
                 true
             }
             Err(e) => {
@@ -104,16 +176,95 @@ impl Session {
             return Err(e);
         }
         let tail = stream.finish();
-        if !tail.is_empty() {
-            on_text(&tail);
-            text.push_str(&tail);
-        }
-        next.push_reply(&text, None);
+        turn_text.feed(&tail, on_text, on_reasoning);
+        turn_text.finish(on_text, on_reasoning);
+        let reasoning = self.options.thinking.then(|| turn_text.reasoning.trim().to_owned());
+        let text = turn_text.reply;
+        next.push_reply(&text, reasoning.as_deref());
         // the turn succeeded: now the conversation and the generator move
         self.history = next;
         if let Some(g) = finish.generator.clone() {
             self.generator = Some(g);
         }
-        Ok(TurnResult { text, prompt_ids, stats: finish.run_stats(), reason: finish.reason })
+        Ok(TurnResult { text, prompt_ids, stats: finish.run_stats(), reason: finish.reason, reasoning })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Feeds `text` in chunks of `size` characters; the streams the callbacks saw, and what was kept.
+    fn run(thinking: bool, text: &str, size: usize) -> (String, String, TurnText) {
+        let mut t = TurnText::new(thinking);
+        let (mut seen, mut thought) = (String::new(), String::new());
+        let chars: Vec<char> = text.chars().collect();
+        for c in chars.chunks(size) {
+            t.feed(
+                &c.iter().collect::<String>(),
+                &mut |p| seen.push_str(p),
+                &mut |p| thought.push_str(p),
+            );
+        }
+        t.finish(&mut |p| seen.push_str(p), &mut |p| thought.push_str(p));
+        (seen, thought, t)
+    }
+
+    #[test]
+    fn with_thinking_the_reasoning_goes_to_its_callback_and_only_the_reply_to_the_text_and_the_history()
+     {
+        for size in [1, 2, 7, 1000] {
+            let (seen, thought, t) = run(
+                true,
+                "<|channel>thought\nLet me see.\n<channel|>Four.",
+                size,
+            );
+            assert_eq!(
+                (seen.as_str(), thought.as_str()),
+                ("Four.", "Let me see.\n"),
+                "{size}"
+            );
+            assert_eq!(
+                (t.reply.as_str(), t.reasoning.as_str()),
+                ("Four.", "Let me see.\n")
+            );
+        }
+    }
+
+    #[test]
+    fn without_thinking_the_text_is_untouched_and_a_turn_cut_in_its_thinking_keeps_the_reasoning_only()
+     {
+        let (seen, thought, _) = run(false, "<|channel>thought\nx<channel|>y", 3);
+        assert_eq!(
+            (seen.as_str(), thought.as_str()),
+            ("<|channel>thought\nx<channel|>y", "")
+        );
+        let (seen, thought, t) = run(true, "<|channel>thought\nstill going", 4);
+        assert_eq!(
+            (seen.as_str(), thought.as_str(), t.reply.as_str()),
+            ("", "still going", "")
+        );
+    }
+
+    #[test]
+    fn the_history_renders_the_reasoning_only_for_a_reply_after_the_last_user_message() {
+        let mut h = History::new(None, true);
+        h.push_user("2+2?");
+        h.push_reply("Four.", Some("Let me see."));
+        assert!(
+            h.clone()
+                .prompt()
+                .unwrap()
+                .contains("<|channel>thought\nLet me see.\n<channel|>Four."),
+            "kept until the next user message"
+        );
+        h.push_user("and 3+3?");
+        let next = h.prompt().unwrap();
+        assert!(!next.contains("Let me see."), "dropped after it: {next}");
+        assert!(next.contains("<|turn>model\nFour.<turn|>"), "{next}");
+        assert!(
+            next.ends_with("<|turn>model\n"),
+            "with thinking on, the generation prompt has no empty thought: {next}"
+        );
     }
 }

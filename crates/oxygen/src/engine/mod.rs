@@ -1,13 +1,15 @@
 //! The engine thread (Spec §2, §14; A-2, FR-98): one thread owns the GPU, the weights, the key/value cache and the
 //! queue of requests. Requests and tokens pass over channels; the thread blocks while it has nothing to do, so an
-//! idle engine uses no CPU. Each request is computed from an empty cache: reuse across turns is M2 (FR-93).
+//! idle engine uses no CPU. The cache keeps the tokens of the last request, and the next one computes only the
+//! positions after the longest prefix it shares with them (FR-93, Spec §7), when the rollback is within the sliding
+//! ring's margin; else it starts again from position 0 (plan §5, Phase 14: recomputing a stretch is not exact).
 //!
 //! A request ends at a stop ID (not delivered), at its token limit, when the consumer cancels or goes away (checked
 //! at every token), or on an error, which is reported and leaves the engine ready for the next request.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,8 +24,9 @@ use crate::{Generator, Sampling};
 /// The files a model directory must hold, named in the error when one is missing (FR-12, Spec §8.1).
 pub const EXPECTED_FILES: &str = "a .gguf weights file, config.json, tokenizer.json, tokenizer_config.json and generation_config.json";
 
-/// The most positions the default context holds, so that the cache of a long-context model stays modest (FR-92).
-pub const DEFAULT_CONTEXT_CAP: usize = 8192;
+/// The most positions the default context holds, so that the cache of a long-context model stays modest (FR-92):
+/// the owner's decision for M2 (plan §7), 1.091 GB of cache with the default margin on the 2B model.
+pub const DEFAULT_CONTEXT_CAP: usize = 32_768;
 
 #[derive(Debug, Clone, Copy)]
 pub struct EngineOptions {
@@ -34,6 +37,9 @@ pub struct EngineOptions {
     pub margin: usize,
     /// Refuse a context whose cache needs more bytes than this, naming both figures (FR-91).
     pub kv_budget: Option<u64>,
+    /// After this long with no request the engine drops the weights and the cache, and the next request loads them
+    /// again (FR-98); `None` keeps the model loaded.
+    pub idle_unload: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +87,10 @@ pub enum StopReason {
 pub struct Finish {
     pub reason: StopReason,
     pub prompt_tokens: usize,
+    /// Positions of the prompt found in the cache from the turn before and not computed again (FR-93).
+    pub reused_tokens: usize,
+    /// When the request found the model unloaded after an idle period: the time it took to load it again (FR-98).
+    pub load_time: Option<Duration>,
     pub generated_tokens: usize,
     pub time_to_first_token: Duration,
     pub decode_time: Duration,
@@ -95,6 +105,8 @@ impl Finish {
     pub fn run_stats(&self) -> RunStats {
         RunStats {
             prompt_tokens: self.prompt_tokens,
+            reused_tokens: self.reused_tokens,
+            load_time: self.load_time,
             generated_tokens: self.generated_tokens,
             time_to_first_token: self.time_to_first_token,
             decode_time: self.decode_time,
@@ -122,6 +134,7 @@ pub struct Engine {
     thread: Option<JoinHandle<()>>,
     info: EngineInfo,
     computed: Arc<AtomicUsize>,
+    loaded: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -131,13 +144,19 @@ impl Engine {
         let (tx, rx) = channel();
         let (ready_tx, ready_rx) = channel();
         let computed = Arc::new(AtomicUsize::new(0));
-        let (dir, count) = (dir.to_path_buf(), computed.clone());
+        let loaded = Arc::new(AtomicBool::new(false));
+        let (dir, count, flag) = (dir.to_path_buf(), computed.clone(), loaded.clone());
         let thread = std::thread::Builder::new()
             .name("oxygen-engine".into())
-            .spawn(move || serve(dir, options, rx, ready_tx, count))
+            .spawn(move || serve(dir, options, rx, ready_tx, count, flag))
             .map_err(|e| EngineError::Load(e.to_string()))?;
         let info = ready_rx.recv().map_err(|_| EngineError::Stopped)??;
-        Ok(Engine { tx, thread: Some(thread), info, computed })
+        Ok(Engine { tx, thread: Some(thread), info, computed, loaded })
+    }
+
+    /// Whether the weights and the cache are in memory: false after an idle unload until the next request.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst)
     }
 
     pub fn info(&self) -> &EngineInfo {
@@ -204,42 +223,117 @@ fn check_files(dir: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sender<Result<EngineInfo, EngineError>>, computed: Arc<AtomicUsize>) {
+/// How a loaded period ended.
+enum Next {
+    Shutdown,
+    /// The idle period passed: the weights and the cache were dropped.
+    Unloaded,
+}
+
+fn serve(dir: PathBuf, mut options: EngineOptions, rx: Receiver<Message>, ready: Sender<Result<EngineInfo, EngineError>>, computed: Arc<AtomicUsize>, loaded: Arc<AtomicBool>) {
+    let mut next = loaded_period(&dir, &mut options, &rx, Some(ready), None, &computed, &loaded);
+    // after an unload the thread blocks until a request comes: no timer, no polling (FR-98)
+    while let Next::Unloaded = next {
+        match rx.recv() {
+            Ok(Message::Generate(request, events)) => next = loaded_period(&dir, &mut options, &rx, None, Some((request, events)), &computed, &loaded),
+            Ok(Message::Shutdown) | Err(_) => break,
+        }
+    }
+}
+
+/// Loads the model and serves requests until shutdown or until the idle period passes. `ready` is the first load's
+/// report; `first` is the request that found the model unloaded, served at once with the time the load took.
+fn loaded_period(
+    dir: &Path,
+    options: &mut EngineOptions,
+    rx: &Receiver<Message>,
+    ready: Option<Sender<Result<EngineInfo, EngineError>>>,
+    first: Option<(Request, Sender<Event>)>,
+    computed: &Arc<AtomicUsize>,
+    loaded: &Arc<AtomicBool>,
+) -> Next {
     let started = Instant::now();
+    let fail = |ready: Option<Sender<Result<EngineInfo, EngineError>>>, first: Option<(Request, Sender<Event>)>, e: EngineError| {
+        if let Some(r) = ready {
+            let _ = r.send(Err(e));
+        } else if let Some((_, events)) = first {
+            let _ = events.send(Event::Failed(format!("loading the model again after the idle period failed: {e}")));
+        }
+        Next::Unloaded
+    };
     let load = || -> Result<(Gpu, Kernels, Weights), EngineError> {
         let gpu = Gpu::new().map_err(|e| EngineError::Load(e.to_string()))?;
         let kernels = Kernels::new(&gpu).map_err(|e| EngineError::Load(e.to_string()))?;
-        let weights = Weights::load(&dir, &gpu).map_err(|e| EngineError::Load(e.to_string()))?;
+        let weights = Weights::load(dir, &gpu).map_err(|e| EngineError::Load(e.to_string()))?;
         Ok((gpu, kernels, weights))
     };
     let (gpu, kernels, weights) = match load() {
         Ok(x) => x,
-        Err(e) => return drop(ready.send(Err(e))),
+        Err(e) => return fail(ready, first, e),
     };
     let model_context = weights.config.context_length as usize;
-    let options = EngineOptions { context: if options.context == 0 { model_context.min(DEFAULT_CONTEXT_CAP) } else { options.context }, ..options };
+    options.context = if options.context == 0 { model_context.min(DEFAULT_CONTEXT_CAP) } else { options.context };
     if options.context > model_context {
         let reason = format!("must be from 1 to the model's {model_context}");
-        return drop(ready.send(Err(EngineError::Context { value: options.context, reason })));
+        return fail(ready, first, EngineError::Context { value: options.context, reason });
     }
     let margin = options.margin.max(1);
     let mut decoder = match Decoder::new(&gpu, &kernels, &weights, DecoderOptions { context: options.context, margin, budget: options.kv_budget }) {
         Ok(d) => d,
-        Err(e) => return drop(ready.send(Err(EngineError::Load(e.to_string())))),
+        Err(e) => return fail(ready, first, EngineError::Load(e.to_string())),
     };
-    let info = EngineInfo { context: options.context, vocab: weights.config.vocab as usize, load_time: started.elapsed() };
-    tracing::info!(target: "oxygen::engine", load_ms = info.load_time.as_millis() as u64, context = info.context, vocab = info.vocab, "model loaded");
-    let _ = ready.send(Ok(info));
+    let load_time = started.elapsed();
+    tracing::info!(target: "oxygen::engine", load_ms = load_time.as_millis() as u64, context = options.context, vocab = weights.config.vocab as usize, "model loaded");
+    let mut report_load = ready.is_none(); // a request that found the model unloaded reports the time to load it
+    if let Some(r) = ready {
+        let _ = r.send(Ok(EngineInfo { context: options.context, vocab: weights.config.vocab as usize, load_time }));
+    }
+    loaded.store(true, Ordering::SeqCst);
     let mut meter = Meter::system();
     let chunk = 512.min(margin + 1);
-    // blocks here while idle: no polling
-    while let Ok(message) = rx.recv() {
+    // the tokens whose keys and values the decoder holds, in order: always as many as `decoder.len()`
+    let mut cached: Vec<u32> = Vec::new();
+    let mut first = first;
+    loop {
+        let message = match first.take() {
+            Some((request, events)) => Message::Generate(request, events),
+            // blocks here while idle: no polling; with an idle period the wait ends after it
+            None => match options.idle_unload {
+                Some(period) => match rx.recv_timeout(period) {
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => {
+                        tracing::info!(target: "oxygen::engine", idle_s = period.as_secs_f64(), "idle: weights and cache dropped");
+                        // the decoder, the weights and the GPU objects go out of scope here
+                        drop(decoder);
+                        drop((weights, kernels, gpu));
+                        loaded.store(false, Ordering::SeqCst);
+                        return Next::Unloaded;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return Next::Shutdown,
+                },
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => return Next::Shutdown,
+                },
+            },
+        };
         match message {
-            Message::Shutdown => break,
+            Message::Shutdown => return Next::Shutdown,
             Message::Generate(request, events) => {
-                let outcome = generate(&mut decoder, &mut meter, chunk, options.context, request, &events, &computed);
+                let report_here = std::mem::take(&mut report_load);
+                let before = computed.load(Ordering::SeqCst);
+                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, chunk, options.context, request, &events, computed);
+                if outcome.is_err() && computed.load(Ordering::SeqCst) != before {
+                    // a pass that began and failed may leave the cache half written: it is not reused (a request
+                    // refused before computing leaves the cache as it was)
+                    decoder.reset();
+                    cached.clear();
+                }
                 match outcome {
-                    Ok(finish) => {
+                    Ok(mut finish) => {
+                        if report_here {
+                            finish.load_time = Some(load_time);
+                        }
                         tracing::info!(target: "oxygen::engine", prompt = finish.prompt_tokens, generated = finish.generated_tokens, first_token_ms = finish.time_to_first_token.as_millis() as u64, "request finished");
                         let _ = events.send(Event::Finished(finish));
                     }
@@ -255,6 +349,8 @@ fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sen
 
 fn generate(
     decoder: &mut Decoder<'_>,
+    cached: &mut Vec<u32>,
+    margin: usize,
     meter: &mut Meter,
     chunk: usize,
     context: usize,
@@ -262,6 +358,23 @@ fn generate(
     events: &Sender<Event>,
     computed: &AtomicUsize,
 ) -> Result<Finish, String> {
+    // a request whose client is gone before its turn is not computed, and the cache stays as it was (FR-103)
+    if request.cancel.load(Ordering::SeqCst) {
+        return Ok(Finish {
+            reason: StopReason::Cancelled,
+            prompt_tokens: request.prompt.len(),
+            reused_tokens: 0,
+            load_time: None,
+            generated_tokens: 0,
+            time_to_first_token: Duration::ZERO,
+            decode_time: Duration::ZERO,
+            generator: request.generator.take(),
+            energy: Err("not computed".into()),
+            thermal_start: thermal_state(),
+            thermal_end: thermal_state(),
+            memory_bytes: None,
+        });
+    }
     // everything that can be refused is refused before anything is computed (FR-18)
     if request.prompt.is_empty() {
         return Err("the prompt is empty".into());
@@ -281,9 +394,16 @@ fn generate(
     let started = Instant::now();
     let thermal_start = thermal_state();
     meter.start();
-    decoder.reset();
+    // the longest common prefix with the cache, leaving the last prompt position to compute (its logits start the
+    // reply); used when no more than `margin` cached positions are given up, else from 0
+    let common = cached.iter().zip(&request.prompt).take_while(|(a, b)| a == b).count().min(request.prompt.len() - 1);
+    let reused = if cached.len() - common <= margin && decoder.rewind(common).is_ok() { common } else { 0 };
+    if reused == 0 {
+        decoder.reset();
+    }
+    cached.clear(); // from here the cache is rewritten: a failure leaves it unused
     let step_failed = |e: crate::model::StepError| e.to_string();
-    let mut logits = decoder.prefill(&request.prompt, chunk, Logits::Last).map_err(step_failed)?.pop().ok_or("the prompt pass returned no logits")?;
+    let mut logits = decoder.prefill(&request.prompt[reused..], chunk, Logits::Last).map_err(step_failed)?.pop().ok_or("the prompt pass returned no logits")?;
     let mut generator = request.generator.take();
     let mut history = request.prompt.clone();
     let (mut generated, mut first_at) = (0usize, None);
@@ -314,12 +434,17 @@ fn generate(
             logits = decoder.step(token).map_err(step_failed)?;
         }
     }
+    // the keys and values of the prompt and of every token that was fed (the last one chosen was not)
+    history.truncate(decoder.len());
+    *cached = history;
     let end = Instant::now();
     let energy = meter.stop().map_err(|e| e.to_string());
     let first = first_at.unwrap_or(end);
     Ok(Finish {
         reason,
         prompt_tokens: request.prompt.len(),
+        reused_tokens: reused,
+        load_time: None,
         generated_tokens: generated,
         time_to_first_token: first.duration_since(started),
         decode_time: end.duration_since(first),

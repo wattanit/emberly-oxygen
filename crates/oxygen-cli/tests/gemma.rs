@@ -50,7 +50,7 @@ fn assert_error(r: &Run, names: &[&str]) {
 
 fn library_engine() -> (Engine, SpmTokenizer, Stops) {
     let dir = PathBuf::from(model());
-    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None }).unwrap();
+    let engine = Engine::start(&dir, EngineOptions { context: 160, margin: 8, kv_budget: None, idle_unload: None }).unwrap();
     let tokenizer = SpmTokenizer::load(&dir).unwrap();
     let stops = Stops::load(&dir, &tokenizer).unwrap();
     (engine, tokenizer, stops)
@@ -275,6 +275,26 @@ fn fr38_chat_reads_one_message_per_line_streams_each_reply_and_ends_at_slash_exi
     // end of input also ends it
     let r = chat(&["--temperature", "0", "--context", "160"], "hello world\n");
     assert_eq!(String::from_utf8(r.stdout).unwrap(), library_chat(&["hello world"], 12));
+}
+
+#[test]
+fn fr96_chat_thinking_runs_the_thinking_conversation_with_the_reply_on_standard_output_and_no_marker_text_in_it() {
+    let _g = one_at_a_time();
+    // the tiny model never writes a thought, so its reply is all reply: standard output is the library's thinking
+    // session turn for turn and standard error is empty; the splitting itself is tested on scripted turns
+    // (crates/oxygen/tests/thinking.rs)
+    let r = chat(&["--temperature", "0", "--context", "160", "--thinking"], "hello world\nand more\n");
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stderr, "");
+    let (engine, tokenizer, stops) = library_engine();
+    let mut session = Session::new(None, SessionOptions { context: 160, max_new_tokens: 12, sampling: Sampling::default(), thinking: true }).unwrap();
+    let mut expected = String::new();
+    for line in ["hello world", "and more"] {
+        session.turn(&engine, &tokenizer, &stops, line, &mut |t| expected.push_str(t)).unwrap();
+        expected.push('\n');
+    }
+    assert_eq!(String::from_utf8(r.stdout).unwrap(), expected);
+    assert!(session.history().prompt().unwrap().contains("<|think|>"), "the conversation is the thinking one");
 }
 
 #[test]

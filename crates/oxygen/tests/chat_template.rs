@@ -70,6 +70,20 @@ fn s11_every_reference_rendering_is_reproduced_character_for_character() {
     assert!(wrong.is_empty(), "{} of {} differ; first:\n{}", wrong.len(), records.len(), wrong[..wrong.len().min(2)].join("\n"));
 }
 
+/// Plan task 15.3: the stored set holds thinking-on conversations, with reasoning kept and dropped, and they are
+/// reproduced character for character (and by ID in the next test) like the rest.
+#[test]
+fn s11_the_thinking_conversations_of_the_stored_set_are_reproduced_and_some_carry_reasoning() {
+    let thinking: Vec<&Value> = reference()["records"].as_array().unwrap().iter().filter(|r| r["thinking"].as_bool().unwrap()).collect();
+    assert!(thinking.len() >= 10, "{} thinking-on renderings", thinking.len());
+    let mut with_reasoning = 0;
+    for r in &thinking {
+        assert_eq!(render(&messages_of(&r["messages"]), options(r)).unwrap(), r["text"].as_str().unwrap(), "{}", r["id"]);
+        with_reasoning += r["text"].as_str().unwrap().contains("<|channel>thought\n") as usize;
+    }
+    assert!(with_reasoning > 0, "no stored thinking rendering carries a reasoning");
+}
+
 #[test]
 fn s11_every_reference_rendering_encodes_to_the_reference_ids_with_markers_as_single_tokens() {
     let t = tokenizer();

@@ -22,6 +22,7 @@ pub mod meter;
 pub mod model;
 pub mod quality;
 pub mod safetensors;
+pub mod server;
 pub mod stats;
 
 pub use error::Error;

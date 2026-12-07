@@ -12,6 +12,11 @@ path = "src/main.rs"
 emberly-oxygen = { path = "../oxygen" }
 clap = { version = "4", features = ["derive"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+ureq = "2"
+sha2 = "0.10"
 
 [dev-dependencies]
 # Reads the fixture manifest for the expected text; tests only.

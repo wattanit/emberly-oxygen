@@ -14,6 +14,8 @@
 use std::path::Path;
 
 mod session;
+mod split;
+pub use split::{Piece, Splitter};
 pub use session::{Session, SessionOptions, TurnResult};
 
 use serde_json::Value;

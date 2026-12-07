@@ -74,7 +74,7 @@ fn s6_every_stored_prompt_run_twice_gives_bit_identical_logits_on_the_real_model
     let limit: usize = std::env::var("OXYGEN_S6_MAX_TOKENS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
     let weights = Weights::load(&root.join("models/gemma-4-26b-a4b-it"), &gpu).expect("the pinned model");
     let kernels = Kernels::new(&gpu).unwrap();
-    let margin = 511;
+    let margin = 1024;
     let context = same.entries().iter().map(|e| e.prompt.len() + e.continuation.len()).max().unwrap();
     let (mut ran, mut failed) = (0, Vec::new());
     for e in same.entries() {

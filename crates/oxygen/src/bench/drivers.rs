@@ -113,7 +113,7 @@ pub struct Ours {
 
 impl Ours {
     pub fn start(dir: &Path, context: usize, margin: usize) -> Result<Self, String> {
-        let engine = Engine::start(dir, EngineOptions { context, margin, kv_budget: None }).map_err(|e| e.to_string())?;
+        let engine = Engine::start(dir, EngineOptions { context, margin, kv_budget: None, idle_unload: None }).map_err(|e| e.to_string())?;
         let tokenizer = SpmTokenizer::load(dir).map_err(|e| e.to_string())?;
         let stops = Stops::load(dir, &tokenizer).map_err(|e| e.to_string())?;
         let gguf = std::fs::read_dir(dir)
