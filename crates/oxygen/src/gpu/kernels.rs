@@ -19,10 +19,13 @@ pub const NAMES: &[&str] = &[
     "softcap_f32",
     "matvec_q4_0_f16",
     "matvec_q4_0_f32",
-    "router_f16",
+    "router_input_f16",
+    "router_logits_f16",
+    "router_select_f16",
     "experts_gate_up_f16",
     "experts_down_f16",
-    "attention_decode_f16",
+    "attention_decode_partial_f16",
+    "attention_decode_merge_f16",
     "attention_prompt_f16",
     "rope_span_f16",
     "matmul_q4_0_f16",
@@ -67,10 +70,19 @@ pub fn bytes_read(name: &str, args: &[Arg]) -> u64 {
         // hidden (5), moe (6), k (7)
         "experts_down_f16" => u(7) * u(5) * (u(6) / 32) * 18,
         // heads (4), kv_heads (5), head_dim (6), position (7), window (8): the keys and values a query may see, once
-        "attention_decode_f16" => {
+        "attention_decode_partial_f16" => {
             let seen = if u(8) > 0 { (u(7) + 1).min(u(8)) } else { u(7) + 1 };
             seen * u(5) * u(6) * 2 * 2
         }
         _ => 0,
     }
+}
+
+/// The most stretches decode attention is cut into.
+pub const ATTENTION_MAX_SPLITS: usize = 64;
+
+/// How many stretches decode attention cuts `seen` keys into: one per 128 keys, at most 64, so that a long context
+/// fills the GPU and a short one does not pay for empty stretches.
+pub fn attention_splits(seen: usize) -> usize {
+    seen.div_ceil(128).clamp(1, ATTENTION_MAX_SPLITS)
 }

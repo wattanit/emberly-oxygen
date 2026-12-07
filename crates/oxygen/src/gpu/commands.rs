@@ -69,6 +69,10 @@ impl Grid {
     pub fn simd_rows(rows: usize) -> Grid {
         Grid { groups: rows.div_ceil(4), threads: 128 }
     }
+    /// One threadgroup of 256 threads per row (RMSNorm).
+    pub fn per_row(rows: usize) -> Grid {
+        Grid { groups: rows, threads: 256 }
+    }
     /// One 32-lane SIMD group per item (a norm row, an attention head).
     pub fn per_simd(items: usize) -> Grid {
         Grid { groups: items, threads: 32 }

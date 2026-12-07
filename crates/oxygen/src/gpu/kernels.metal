@@ -79,19 +79,34 @@ kernel void embed_q6_k(device const uchar* table [[buffer(0)]], constant uint& t
     out[i] = half(q6_k_unit(blk, i % Q6_BLOCK) * d * scale);
 }
 
-// RMSNorm over rows of n values, one SIMD group per row: x * (mean(x^2) + eps)^-0.5, times the weight if any.
+// RMSNorm over rows of n values (n at most 4096), one threadgroup of 256 threads per row: x * (mean(x^2) + eps)^-0.5,
+// times the weight if any. The row is staged in threadgroup memory by all 256 threads (one coalesced pass), then the
+// first SIMD group forms the sum of squares exactly as the 32-thread kernel of alpha.1 and alpha.2 did, lane l adding
+// elements l, l + 32, ... in order and `simd_sum` over the lanes, so the result is bit for bit the same (the stored
+// quality figures depend on it) and the other threads apply the scale. No atomics: a run is repeatable (S-6).
+constant uint NORM_THREADS = 256;
+constant uint NORM_MAX_N = 4096;
 kernel void rmsnorm_f16(device const half* x [[buffer(0)]], device const float* w [[buffer(1)]],
                         device half* out [[buffer(2)]], constant uint& n [[buffer(3)]],
                         constant float& eps [[buffer(4)]], constant uint& has_weight [[buffer(5)]],
-                        uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+                        uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                        uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float xs[NORM_MAX_N];
+    threadgroup float scale_shared;
     device const half* xr = x + ulong(row) * n;
-    float s = 0.0f;
-    for (uint i = lane; i < n; i += 32) { float v = float(xr[i]); s += v * v; }
-    s = simd_sum(s);
-    float scale = 1.0f / precise::sqrt(s / float(n) + eps);
+    for (uint i = tid; i < n; i += NORM_THREADS) { xs[i] = float(xr[i]); }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {
+        float s = 0.0f;
+        for (uint i = lane; i < n; i += 32) { float v = xs[i]; s += v * v; }
+        s = simd_sum(s);
+        if (lane == 0) { scale_shared = 1.0f / precise::sqrt(s / float(n) + eps); }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float scale = scale_shared;
     device half* o = out + ulong(row) * n;
-    for (uint i = lane; i < n; i += 32) {
-        float v = float(xr[i]) * scale;
+    for (uint i = tid; i < n; i += NORM_THREADS) {
+        float v = xs[i] * scale;
         o[i] = half(has_weight != 0 ? v * w[i] : v);
     }
 }
@@ -246,24 +261,29 @@ kernel void matmul_q4_0_f16(device const uchar* w [[buffer(0)]], device const ha
 
 // ---- router and experts ----------------------------------------------------------------------------------
 
+// The router, in three kernels that keep the arithmetic of the one-threadgroup kernel of alpha.1 and alpha.2 bit for
+// bit (the stored quality figures depend on it) and change only how many cores read the 1.4 MB of weights.
+//
+// 1. router_input_f16: one threadgroup of 128 threads per token: RMSNorm without scale (thread t adds elements t,
+//    t + 128, ..., `simd_sum`, then the four SIMD groups' sums in order), times `scale` and hidden^-1/2, written as
+//    32-bit values xs[token, hidden].
+// 2. router_logits_f16: one thread per (token, expert), 8 experts to a threadgroup: the dot product of the expert's
+//    row of 32-bit weights with xs, added in index order, one thread per dot product, so the 128 rows are read by 16 groups of cores instead of one.
+// 3. router_select_f16: one thread per token: softmax, top-k (the lowest index wins a tie), renormalised, times the
+//    per-expert scale.
 constant uint ROUTER_MAX_HIDDEN = 4096;
 constant uint ROUTER_MAX_EXPERTS = 256;
-
-// One threadgroup (128 threads). RMSNorm without scale, times `scale` and hidden^-1/2, projection to the experts
-// (32-bit weights), softmax, top-k (the lowest index wins a tie), renormalised, times the per-expert scale.
-kernel void router_f16(device const half* x [[buffer(0)]], device const float* scale [[buffer(1)]],
-                       device const float* proj [[buffer(2)]], device const float* per_expert [[buffer(3)]],
-                       device uint* top_index [[buffer(4)]], device float* top_weight [[buffer(5)]],
-                       constant uint& hidden [[buffer(6)]], constant uint& experts [[buffer(7)]],
-                       constant uint& k [[buffer(8)]], constant float& eps [[buffer(9)]],
-                       uint tid [[thread_position_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
-                       uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup float xs[ROUTER_MAX_HIDDEN];
-    threadgroup float logits[ROUTER_MAX_EXPERTS];
+constant uint ROUTER_EXPERTS_PER_GROUP = 8;
+kernel void router_input_f16(device const half* x [[buffer(0)]], device const float* scale [[buffer(1)]],
+                             device float* xs [[buffer(2)]], constant uint& hidden [[buffer(3)]],
+                             constant float& eps [[buffer(4)]], uint token [[threadgroup_position_in_grid]],
+                             uint tid [[thread_position_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                             uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float partial[4];
     threadgroup float rs_shared;
+    device const half* xt = x + ulong(token) * hidden;
     float s = 0.0f;
-    for (uint i = tid; i < hidden; i += 128) { float v = float(x[i]); s += v * v; }
+    for (uint i = tid; i < hidden; i += 128) { float v = float(xt[i]); s += v * v; }
     s = simd_sum(s);
     if (lane == 0) { partial[sg] = s; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -271,31 +291,62 @@ kernel void router_f16(device const half* x [[buffer(0)]], device const float* s
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float rs = rs_shared;
     float root = 1.0f / precise::sqrt(float(hidden));
-    for (uint i = tid; i < hidden; i += 128) { xs[i] = float(x[i]) * rs * scale[i] * root; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint e = tid; e < experts; e += 128) {
-        float acc = 0.0f;
-        device const float* row = proj + ulong(e) * hidden;
-        for (uint i = 0; i < hidden; i++) { acc += row[i] * xs[i]; }
-        logits[e] = acc;
+    for (uint i = tid; i < hidden; i += 128) { xs[ulong(token) * hidden + i] = float(xt[i]) * rs * scale[i] * root; }
+}
+
+kernel void router_logits_f16(device const float* xs [[buffer(0)]], device const float* proj [[buffer(1)]],
+                              device float* logits [[buffer(2)]], constant uint& hidden [[buffer(3)]],
+                              constant uint& experts [[buffer(4)]], uint group [[threadgroup_position_in_grid]],
+                              uint tid [[thread_position_in_threadgroup]]) {
+    uint blocks = (experts + ROUTER_EXPERTS_PER_GROUP - 1) / ROUTER_EXPERTS_PER_GROUP;
+    uint token = group / blocks, e = (group % blocks) * ROUTER_EXPERTS_PER_GROUP + tid;
+    if (e >= experts) { return; }
+    device const float* row = proj + ulong(e) * hidden;
+    device const float* xt = xs + ulong(token) * hidden;
+    float acc = 0.0f;
+    uint i = 0;
+    for (; i + 8 <= hidden; i += 8) {
+        float r0 = row[i], r1 = row[i + 1], r2 = row[i + 2], r3 = row[i + 3], r4 = row[i + 4], r5 = row[i + 5], r6 = row[i + 6], r7 = row[i + 7];
+        float x0 = xt[i], x1 = xt[i + 1], x2 = xt[i + 2], x3 = xt[i + 3], x4 = xt[i + 4], x5 = xt[i + 5], x6 = xt[i + 6], x7 = xt[i + 7];
+        acc += r0 * x0; acc += r1 * x1; acc += r2 * x2; acc += r3 * x3;
+        acc += r4 * x4; acc += r5 * x5; acc += r6 * x6; acc += r7 * x7;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid == 0) {
-        float m = logits[0];
-        for (uint e = 1; e < experts; e++) { m = max(m, logits[e]); }
-        float sum = 0.0f;
-        for (uint e = 0; e < experts; e++) { float p = precise::exp(logits[e] - m); logits[e] = p; sum += p; }
-        for (uint e = 0; e < experts; e++) { logits[e] = logits[e] / sum; }
-        float chosen[16];
-        uint idx[16];
-        float total = 0.0f;
-        for (uint r = 0; r < k; r++) {
-            uint best = 0; float bp = -1.0f;
-            for (uint e = 0; e < experts; e++) { if (logits[e] > bp) { bp = logits[e]; best = e; } }
-            idx[r] = best; chosen[r] = bp; total += bp; logits[best] = -2.0f;   // used
-        }
-        for (uint r = 0; r < k; r++) { top_index[r] = idx[r]; top_weight[r] = chosen[r] / total * per_expert[idx[r]]; }
+    for (; i < hidden; i++) { acc += row[i] * xt[i]; }
+    logits[ulong(token) * experts + e] = acc;
+}
+
+kernel void router_select_f16(device const float* logits [[buffer(0)]], device const float* per_expert [[buffer(1)]],
+                              device uint* top_index [[buffer(2)]], device float* top_weight [[buffer(3)]],
+                              constant uint& experts [[buffer(4)]], constant uint& k [[buffer(5)]],
+                              constant uint& tokens [[buffer(6)]], uint token [[threadgroup_position_in_grid]],
+                              uint lane [[thread_index_in_simdgroup]]) {
+    if (token >= tokens) { return; }
+    threadgroup float p[ROUTER_MAX_EXPERTS];
+    threadgroup float chosen[16];
+    threadgroup uint idx[16];
+    device const float* lg = logits + ulong(token) * experts;
+    float m = -INFINITY;
+    for (uint e = lane; e < experts; e += 32) { m = max(m, lg[e]); }
+    m = simd_max(m);                                   // the largest is the same whatever the order
+    for (uint e = lane; e < experts; e += 32) { p[e] = precise::exp(lg[e] - m); }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    float sum = 0.0f;                                  // the sum in index order, as the serial kernel of alpha.2 did
+    if (lane == 0) { for (uint e = 0; e < experts; e++) { sum += p[e]; } }
+    sum = simd_broadcast_first(sum);
+    for (uint e = lane; e < experts; e += 32) { p[e] = p[e] / sum; }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    float total = 0.0f;
+    for (uint r = 0; r < k; r++) {
+        float bp = -1.0f; uint best = 0xffffffffu;
+        for (uint e = lane; e < experts; e += 32) { if (p[e] > bp) { bp = p[e]; best = e; } }
+        float top = simd_max(bp);
+        best = simd_min(bp == top ? best : 0xffffffffu);   // the lowest index wins a tie
+        total += top;
+        if (lane == 0) { idx[r] = best; chosen[r] = top; }
+        if (lane == 0) { p[best] = -2.0f; }                // used
+        simdgroup_barrier(mem_flags::mem_threadgroup);
     }
+    if (lane < k) { top_index[token * k + lane] = idx[lane]; top_weight[token * k + lane] = chosen[lane] / total * per_expert[idx[lane]]; }
 }
 
 // The chosen experts' gate and up products and the GeGLU: act[slot, r] = gelu(gate_r) * up_r, one SIMD group per
@@ -368,13 +419,105 @@ inline void attend_head(device const half* q, device const half* kc, device cons
     for (uint m = 0; m < per_lane; m++) { out[head * head_dim + lane + 32 * m] = half(acc[m] / run_sum); }
 }
 
-kernel void attention_decode_f16(device const half* q [[buffer(0)]], device const half* kc [[buffer(1)]],
-                                 device const half* vc [[buffer(2)]], device half* out [[buffer(3)]],
-                                 constant uint& heads [[buffer(4)]], constant uint& kv_heads [[buffer(5)]],
-                                 constant uint& head_dim [[buffer(6)]], constant uint& position [[buffer(7)]],
-                                 constant uint& window [[buffer(8)]], constant uint& capacity [[buffer(9)]],
-                                 uint head [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-    attend_head(q, kc, vc, out, head, heads, kv_heads, head_dim, position, window, capacity, lane);
+// Decode attention for one query token, in two kernels (flash-decoding). The positions the query may see are cut into
+// `splits` stretches; the partial kernel handles one (head, stretch) per threadgroup of 128 threads, 128 positions at
+// a time: thread t takes position base + t, scores it against the query (kept in threadgroup memory) reading its own
+// key row with 8-byte loads, the block's probabilities go to threadgroup memory, and thread t takes dimensions
+// t, t + 128, ... of the weighted sum of the values. The running maximum, sum and accumulators are kept online across
+// the blocks. It writes (accumulators[head_dim], max, sum) for its stretch. The merge kernel combines a head's
+// stretches in order. Every order is fixed, so a run is repeatable (S-6). head_dim is a multiple of 4 and at most 512.
+constant uint ATTN_THREADS = 128;
+constant uint ATTN_MAX_DIMS = 512;
+kernel void attention_decode_partial_f16(device const half* q [[buffer(0)]], device const half* kc [[buffer(1)]],
+                                         device const half* vc [[buffer(2)]], device float* partial [[buffer(3)]],
+                                         constant uint& heads [[buffer(4)]], constant uint& kv_heads [[buffer(5)]],
+                                         constant uint& head_dim [[buffer(6)]], constant uint& position [[buffer(7)]],
+                                         constant uint& window [[buffer(8)]], constant uint& capacity [[buffer(9)]],
+                                         constant uint& splits [[buffer(10)]], uint group [[threadgroup_position_in_grid]],
+                                         uint tid [[thread_position_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                                         uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float qs[ATTN_MAX_DIMS];
+    threadgroup float ps[ATTN_THREADS];
+    threadgroup float red_max[4];
+    threadgroup float red_sum[4];
+    uint head = group / splits, split = group % splits;
+    uint kvh = head / (heads / kv_heads);
+    uint first = (window > 0 && position + 1 > window) ? position + 1 - window : 0;
+    uint seen = position + 1 - first;
+    uint per_split = (seen + splits - 1) / splits;
+    uint lo = min(first + split * per_split, position + 1);
+    uint hi = min(lo + per_split, position + 1);
+    for (uint i = tid; i < head_dim; i += ATTN_THREADS) { qs[i] = float(q[head * head_dim + i]); }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint per_thread = (head_dim + ATTN_THREADS - 1) / ATTN_THREADS;   // dimensions per thread: 2 for 256, 4 for 512
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float run_max = -INFINITY, run_sum = 0.0f;
+    for (uint base = lo; base < hi; base += ATTN_THREADS) {
+        uint p = base + tid;
+        float score = -INFINITY;
+        if (p < hi) {
+            device const half4* kr = (device const half4*)(kc + (ulong(p % capacity) * kv_heads + kvh) * head_dim);
+            float dot = 0.0f;
+            for (uint i = 0; i < head_dim / 4; i++) {
+                float4 kv4 = float4(kr[i]);
+                dot += qs[4 * i] * kv4.x + qs[4 * i + 1] * kv4.y + qs[4 * i + 2] * kv4.z + qs[4 * i + 3] * kv4.w;
+            }
+            score = dot;
+        }
+        float block_max = simd_max(score);
+        if (lane == 0) { red_max[sg] = block_max; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        block_max = max(max(red_max[0], red_max[1]), max(red_max[2], red_max[3]));
+        float new_max = max(run_max, block_max);
+        float alpha = precise::exp(run_max - new_max);   // exp(-inf) = 0 on the first block
+        float prob = (p < hi) ? precise::exp(score - new_max) : 0.0f;
+        ps[tid] = prob;
+        float block_sum = simd_sum(prob);
+        if (lane == 0) { red_sum[sg] = block_sum; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        run_sum = run_sum * alpha + (red_sum[0] + red_sum[1] + red_sum[2] + red_sum[3]);
+        uint count = min(ATTN_THREADS, hi - base);
+        for (uint j = 0; j < per_thread; j++) {
+            uint d = tid + ATTN_THREADS * j;
+            if (d < head_dim) {
+                float a = acc[j] * alpha;
+                for (uint t = 0; t < count; t++) {
+                    a += ps[t] * float(vc[(ulong((base + t) % capacity) * kv_heads + kvh) * head_dim + d]);
+                }
+                acc[j] = a;
+            }
+        }
+        run_max = new_max;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    device float* out = partial + ulong(group) * (head_dim + 2);
+    for (uint j = 0; j < per_thread; j++) {
+        uint d = tid + ATTN_THREADS * j;
+        if (d < head_dim) { out[d] = acc[j]; }
+    }
+    if (tid == 0) { out[head_dim] = run_max; out[head_dim + 1] = run_sum; }
+}
+
+// Combine a head's stretches in order: out = sum_s exp(m_s - M) acc_s / sum_s exp(m_s - M) l_s.
+kernel void attention_decode_merge_f16(device const float* partial [[buffer(0)]], device half* out [[buffer(1)]],
+                                       constant uint& head_dim [[buffer(2)]], constant uint& splits [[buffer(3)]],
+                                       uint head [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]]) {
+    device const float* base = partial + ulong(head) * splits * (head_dim + 2);
+    float top = -INFINITY;
+    for (uint s = 0; s < splits; s++) { top = max(top, base[s * (head_dim + 2) + head_dim]); }
+    float total = 0.0f;
+    for (uint s = 0; s < splits; s++) {
+        device const float* part = base + s * (head_dim + 2);
+        total += precise::exp(part[head_dim] - top) * part[head_dim + 1];
+    }
+    for (uint d = tid; d < head_dim; d += ATTN_THREADS) {
+        float a = 0.0f;
+        for (uint s = 0; s < splits; s++) {
+            device const float* part = base + s * (head_dim + 2);
+            a += precise::exp(part[head_dim] - top) * part[d];
+        }
+        out[head * head_dim + d] = half(a / total);
+    }
 }
 
 // Attention for a chunk of queries at positions start ... start + n - 1 (q and out are [n, heads, head_dim]),

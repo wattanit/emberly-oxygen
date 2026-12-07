@@ -36,10 +36,11 @@ impl Fixture {
     }
 }
 
-/// The dispatches of one decode step: the embedding, 26 per global layer and 27 per sliding layer (a global layer
-/// has no value projection), then the final norm, the output projection and the soft-cap.
+/// The dispatches of one decode step: the embedding, 29 per global layer and 30 per sliding layer (a global layer
+/// has no value projection; attention and the router are two dispatches each), then the final norm, the output
+/// projection and the soft-cap.
 fn expected_dispatches(w: &Weights) -> usize {
-    4 + w.config.layer_kinds.iter().map(|k| if *k == LayerKind::Sliding { 27 } else { 26 }).sum::<usize>()
+    4 + w.config.layer_kinds.iter().map(|k| if *k == LayerKind::Sliding { 30 } else { 29 }).sum::<usize>()
 }
 
 #[test]
@@ -54,8 +55,11 @@ fn fr99_a_profiled_step_times_every_dispatch_under_its_kernels_name() {
     assert_eq!(entries.len(), expected_dispatches(&f.weights), "one entry per dispatch");
     let layers = f.weights.config.layer_kinds.len();
     let count = |name: &str| entries.iter().filter(|e| e.name == name).count();
-    assert_eq!(count("attention_decode_f16"), layers);
-    assert_eq!(count("router_f16"), layers);
+    assert_eq!(count("attention_decode_partial_f16"), layers);
+    assert_eq!(count("attention_decode_merge_f16"), layers);
+    assert_eq!(count("router_input_f16"), layers);
+    assert_eq!(count("router_logits_f16"), layers);
+    assert_eq!(count("router_select_f16"), layers);
     assert_eq!(count("experts_gate_up_f16"), layers);
     assert_eq!(count("softcap_f32"), 1);
     assert!(entries.iter().all(|e| e.seconds.is_finite() && e.seconds >= 0.0), "every time is a finite number of seconds");
@@ -101,8 +105,8 @@ fn fr99_bytes_read_follow_the_shapes_in_the_kernels_arguments() {
     let dn = [Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::U32(64), Arg::U32(32), Arg::U32(8)];
     assert_eq!(bytes_read("experts_down_f16", &dn), 8 * 64 * 18);
     // decode attention at position 99 on a sliding layer of window 16, 2 kv heads of 8: 16 keys and 16 values
-    let at = [Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::U32(4), Arg::U32(2), Arg::U32(8), Arg::U32(99), Arg::U32(16), Arg::U32(24)];
-    assert_eq!(bytes_read("attention_decode_f16", &at), 16 * 2 * 8 * 2 * 2);
+    let at = [Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::Buf(&b), Arg::U32(4), Arg::U32(2), Arg::U32(8), Arg::U32(99), Arg::U32(16), Arg::U32(24), Arg::U32(4)];
+    assert_eq!(bytes_read("attention_decode_partial_f16", &at), 16 * 2 * 8 * 2 * 2);
     // a kernel whose reads are not counted says 0, not a guess
     assert_eq!(bytes_read("add_f16", &[Arg::Buf(&b)]), 0);
 }
