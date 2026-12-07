@@ -52,6 +52,20 @@ enum Command {
     /// Run the benchmark workloads on our engine and on the llama.cpp and MLX baselines and print the rows; nothing is
     /// recorded unless --record is given. Needs a release build and the repository as the working directory.
     Bench(BenchArgs),
+    /// Where a token's time goes on the real model: a bandwidth probe, then per position the prompt pass, plain decode
+    /// steps and decode steps timed kernel by kernel (a development measurement: it records nothing).
+    #[command(hide = true)]
+    Profile(ProfileArgs),
+}
+
+#[derive(Args)]
+struct ProfileArgs {
+    /// Model directory.
+    #[arg(long, value_name = "DIR")]
+    model_dir: PathBuf,
+    /// Positions to profile decode at, comma separated.
+    #[arg(long, value_delimiter = ',', default_values_t = [32usize, 512, 4096])]
+    positions: Vec<usize>,
 }
 
 #[derive(Args)]
@@ -284,6 +298,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         Command::Score(a) => score(a),
         Command::PowerCheck(a) => power_check(a),
         Command::Bench(a) => bench(a),
+        Command::Profile(a) => emberly_oxygen::profile::run(&emberly_oxygen::profile::Options { model_dir: a.model_dir, positions: a.positions, steps: 32, profiled_steps: 16 }, &mut |l| println!("{l}")),
     }
 }
 

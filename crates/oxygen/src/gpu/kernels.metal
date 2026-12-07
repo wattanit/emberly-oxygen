@@ -390,3 +390,15 @@ kernel void attention_prompt_f16(device const half* q [[buffer(0)]], device cons
     ulong row = ulong(query) * heads * head_dim;
     attend_head(q + row, kc, vc, out + row, head, heads, kv_heads, head_dim, start + query, window, capacity, lane);
 }
+
+// ---- measurement ------------------------------------------------------------------------------------------
+
+// Read bandwidth probe (the `profile` command): thread t reads 16-byte words t, t + count, t + 2 count, ... so that
+// neighbouring threads read neighbouring words, and writes one word so that the reads cannot be dropped.
+kernel void read_probe(device const uint4* src [[buffer(0)]], device uint* out [[buffer(1)]],
+                       constant uint& iterations [[buffer(2)]], uint t [[thread_position_in_grid]],
+                       uint count [[threads_per_grid]]) {
+    uint4 acc = uint4(0);
+    for (uint i = 0; i < iterations; i++) { acc ^= src[ulong(i) * count + t]; }
+    out[t] = acc.x ^ acc.y ^ acc.z ^ acc.w;
+}

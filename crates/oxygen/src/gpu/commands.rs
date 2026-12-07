@@ -7,7 +7,39 @@ use objc2_metal::{
     MTLComputePipelineState, MTLSize,
 };
 
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
 use super::{Buffer, Gpu, GpuError, Kernel};
+
+/// One dispatch timed on the GPU in profile mode.
+#[derive(Debug, Clone)]
+pub struct KernelTime {
+    pub name: String,
+    /// GPU seconds from the command buffer's own start and end times.
+    pub seconds: f64,
+    /// Bytes the kernel read, counted from its arguments (0 when the kernel's reads are not counted).
+    pub bytes: u64,
+}
+
+/// Where one command buffer's wall time went (always recorded; cheap).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommandTiming {
+    pub dispatches: usize,
+    /// CPU seconds from creating the command buffer to committing it (encoding).
+    pub encode_seconds: f64,
+    /// GPU seconds from the command buffer's start to its end.
+    pub gpu_seconds: f64,
+    /// Seconds from creating the command buffer to its completion.
+    pub wall_seconds: f64,
+}
+
+#[derive(Default)]
+pub(super) struct ProfileState {
+    on: bool,
+    entries: Vec<KernelTime>,
+    last: Option<CommandTiming>,
+}
 
 /// One argument of a kernel, in the order of its `[[buffer(n)]]` slots.
 pub enum Arg<'a> {
@@ -53,6 +85,10 @@ pub struct Commands {
     command_buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
     encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
     names: Vec<String>,
+    started: Instant,
+    state: Arc<Mutex<ProfileState>>,
+    /// In profile mode: the queue each dispatch gets its own command buffer from, and the first failure.
+    profile: Option<(Retained<ProtocolObject<dyn MTLCommandQueue>>, Option<GpuError>)>,
 }
 
 impl Gpu {
@@ -60,32 +96,54 @@ impl Gpu {
         let fail = |m: &str| GpuError::Failed { kernel: "(command buffer)".into(), message: m.into() };
         let command_buffer = self.queue.commandBuffer().ok_or_else(|| fail("no command buffer"))?;
         let encoder = command_buffer.computeCommandEncoder().ok_or_else(|| fail("no encoder"))?;
-        Ok(Commands { command_buffer, encoder, names: Vec::new() })
+        let profile = self.profile.lock().unwrap().on.then(|| (self.queue.clone(), None));
+        Ok(Commands { command_buffer, encoder, names: Vec::new(), started: Instant::now(), state: self.profile.clone(), profile })
+    }
+
+    /// Switch profile mode on or off. While on, every dispatch of a [`Commands`] runs in a command buffer of its
+    /// own and is timed on the GPU; the results wait in [`Gpu::take_profile`]. The arithmetic is the same.
+    pub fn set_profile(&self, on: bool) {
+        self.profile.lock().unwrap().on = on;
+    }
+
+    /// The dispatches timed since the last call, in order.
+    pub fn take_profile(&self) -> Vec<KernelTime> {
+        std::mem::take(&mut self.profile.lock().unwrap().entries)
+    }
+
+    /// The timing of the last command buffer that finished.
+    pub fn last_timing(&self) -> Option<CommandTiming> {
+        self.profile.lock().unwrap().last
     }
 }
 
 impl Commands {
     /// Add one launch of `kernel`.
     pub fn dispatch(&mut self, kernel: &Kernel, args: &[Arg], grid: Grid) {
-        let e = &self.encoder;
-        e.setComputePipelineState(&kernel.pipeline);
-        for (i, a) in args.iter().enumerate() {
-            // SAFETY: each buffer outlives the command buffer's completion (the caller keeps it until `finish`
-            // returns), and `i` is the kernel's own argument slot. Constants are copied by `setBytes`.
-            unsafe {
-                match a {
-                    Arg::Buf(b) => e.setBuffer_offset_atIndex(Some(&b.buffer), 0, i),
-                    Arg::At(b, off) => e.setBuffer_offset_atIndex(Some(&b.buffer), *off, i),
-                    Arg::U32(v) => e.setBytes_length_atIndex(std::ptr::NonNull::from(v).cast(), 4, i),
-                    Arg::F32(v) => e.setBytes_length_atIndex(std::ptr::NonNull::from(v).cast(), 4, i),
+        if let Some((queue, failure)) = &mut self.profile {
+            // profile mode: a command buffer of its own, run and timed now
+            let fail = |m: &str| GpuError::Failed { kernel: kernel.name.clone(), message: m.into() };
+            let outcome = (|| {
+                let cb = queue.commandBuffer().ok_or_else(|| fail("no command buffer"))?;
+                let enc = cb.computeCommandEncoder().ok_or_else(|| fail("no encoder"))?;
+                encode(&enc, kernel, args, grid);
+                enc.endEncoding();
+                cb.commit();
+                cb.waitUntilCompleted();
+                if cb.status() == MTLCommandBufferStatus::Error {
+                    return Err(fail(&cb.error().map_or("unknown error".to_owned(), |e| e.localizedDescription().to_string())));
+                }
+                Ok(cb.GPUEndTime() - cb.GPUStartTime())
+            })();
+            match outcome {
+                Ok(seconds) => self.state.lock().unwrap().entries.push(KernelTime { name: kernel.name.clone(), seconds, bytes: super::kernels::bytes_read(&kernel.name, args) }),
+                Err(e) => {
+                    failure.get_or_insert(e);
                 }
             }
+        } else {
+            encode(&self.encoder, kernel, args, grid);
         }
-        let threads = grid.threads.min(kernel.pipeline.maxTotalThreadsPerThreadgroup()).max(1);
-        e.dispatchThreadgroups_threadsPerThreadgroup(
-            MTLSize { width: grid.groups, height: 1, depth: 1 },
-            MTLSize { width: threads, height: 1, depth: 1 },
-        );
         self.names.push(kernel.name.clone());
     }
 
@@ -96,13 +154,43 @@ impl Commands {
 
     /// Run everything and wait. An error names the kernels in the command buffer.
     pub fn finish(self) -> Result<(), GpuError> {
+        if let Some((_, Some(error))) = self.profile {
+            self.encoder.endEncoding();
+            return Err(error);
+        }
         self.encoder.endEncoding();
+        let encode_seconds = self.started.elapsed().as_secs_f64();
         self.command_buffer.commit();
         self.command_buffer.waitUntilCompleted();
         if self.command_buffer.status() == MTLCommandBufferStatus::Error {
             let message = self.command_buffer.error().map_or("unknown error".to_owned(), |e| e.localizedDescription().to_string());
             return Err(GpuError::Failed { kernel: self.names.join(", "), message });
         }
+        let gpu_seconds = self.command_buffer.GPUEndTime() - self.command_buffer.GPUStartTime();
+        let timing = CommandTiming { dispatches: self.names.len(), encode_seconds, gpu_seconds, wall_seconds: self.started.elapsed().as_secs_f64() };
+        self.state.lock().unwrap().last = Some(timing);
         Ok(())
     }
+}
+
+/// Set `kernel`'s pipeline and arguments on `e` and dispatch it.
+fn encode(e: &Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>, kernel: &Kernel, args: &[Arg], grid: Grid) {
+    e.setComputePipelineState(&kernel.pipeline);
+    for (i, a) in args.iter().enumerate() {
+        // SAFETY: each buffer outlives the command buffer's completion (the caller keeps it until `finish`
+        // returns), and `i` is the kernel's own argument slot. Constants are copied by `setBytes`.
+        unsafe {
+            match a {
+                Arg::Buf(b) => e.setBuffer_offset_atIndex(Some(&b.buffer), 0, i),
+                Arg::At(b, off) => e.setBuffer_offset_atIndex(Some(&b.buffer), *off, i),
+                Arg::U32(v) => e.setBytes_length_atIndex(std::ptr::NonNull::from(v).cast(), 4, i),
+                Arg::F32(v) => e.setBytes_length_atIndex(std::ptr::NonNull::from(v).cast(), 4, i),
+            }
+        }
+    }
+    let threads = grid.threads.min(kernel.pipeline.maxTotalThreadsPerThreadgroup()).max(1);
+    e.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize { width: grid.groups, height: 1, depth: 1 },
+        MTLSize { width: threads, height: 1, depth: 1 },
+    );
 }

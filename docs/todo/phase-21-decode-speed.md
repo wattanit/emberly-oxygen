@@ -8,7 +8,7 @@ Satisfies: FR-8 (the engine's speed side), FR-94, S-6, S-17, Spec §5.1, §14.
 
 Out of scope: prompt-pass kernels (Phase 22), the governor (Phase 24), speculation, any change to the weights as published (FR-11).
 
-Effort: 14 to 22 agent-hours. Gate: the fast tier only.
+Effort: 10 to 16 agent-hours. Gate: the fast tier only.
 
 ## 21.1
 
@@ -16,27 +16,27 @@ Effort: 14 to 22 agent-hours. Gate: the fast tier only.
 
 ## 21.2
 
-- [ ] Q4_0 matrix-vector product (the dense layers): wide aligned loads of the 18-byte blocks, more rows or more bytes in flight per SIMD group, the activation vector kept in registers or threadgroup memory, a fixed reduction order. Target: at least 70% of the measured copy bandwidth on the dense layers. Cites: Spec §5.1. Full text: the plan's task 21.2.
+- [ ] The router (profile of 20.2: 9.3 ms per token, 23% at position 32, 0.31 ms per layer): one threadgroup of 128 threads reads 128 rows of 2,816 32-bit weights one thread per row, uncoalesced. Several SIMD groups, each taking experts with lane-strided coalesced reads and `simd_sum`; the selection stays exact (the lowest index wins a tie). The same kernel is 63% of the 512-token prompt pass, so 22.2 batches it. Target: under 1 ms per token. Cites: Spec §5.1, §14. Full text: the plan's task 21.2.
 
 ## 21.3
 
-- [ ] Q6_K output projection (tied table, 262,144 rows, about 0.6 GB read per token, the largest single read): the same treatment. Target: at least 70% of the measured bandwidth. The logits stay whole and in 32-bit (S-17 needs them); only how they are computed and read back changes. Cites: Spec §5.1, FR-8. Full text: the plan's task 21.3.
+- [ ] RMSNorm (301 dispatches, 11.7 ms per token, 28%: 39 microseconds each, one SIMD group per row of 2,816): a threadgroup per row with several SIMD groups and wide loads, the fixed reduction order kept. Target: under 2 ms per token. Cites: Spec §5.1, §14. Full text: the plan's task 21.3.
 
 ## 21.4
 
-- [ ] Expert kernels (gate and up, then down, for the 8 chosen experts; one launch each): more threads per expert, the router's indices read once, GeGLU fused into the down product's input. Target: at least 60% of the measured bandwidth. Cites: Spec §5.1, §14. Full text: the plan's task 21.4.
+- [ ] Decode attention, both shapes (12.5 ms per token at position 32, 95 ms at 512, 331 ms at 4,096: one SIMD group per head runs the positions one after another, 16 of them on the whole GPU): split the positions across SIMD groups and threadgroups with online-softmax partials merged in a fixed order. Target: at most 3 ms per token at position 32 and at most 4 ms at 512 and at 4,096 (the cache read per token is 16, 124 and 294 MB). Cites: Spec §5.1, §14. Full text: the plan's task 21.4.
 
 ## 21.5
 
-- [ ] Decode attention, both shapes: split the positions across SIMD groups with online-softmax partials merged in a fixed order, so long context does not collapse the speed (the alpha.1 dry run went from 24 to 8 tokens/s between 32 and 512 prompt tokens). Target: speed at 4,096 positions within 20% of the speed at 32. Cites: Spec §5.1, §14. Full text: the plan's task 21.5.
+- [ ] The matrix-vector kernels (Q4_0 dense 59 to 63% of the measured 477 GB/s, Q6_K output projection 70%, expert gate-up 83% and down 65%): the profile leaves under 2 ms per token to gain. Taken only if, after 21.2 to 21.4, they are 15% or more of a token; then wider loads of the 18-byte blocks and more rows in flight. Target: at least 80% of the measured bandwidth. Cites: Spec §5.1, §14. Full text: the plan's task 21.5.
 
 ## 21.6
 
-- [ ] Fuse the small operations (RMSNorm with RoPE, the residual add with the next RMSNorm, the softcap with the readback), so a token has far fewer dispatches. Target: below 300 dispatches per token (the count is in the profile). Only if 20.2 shows the dispatch gaps matter. Cites: Spec §14. Full text: the plan's task 21.6.
+- [ ] Fuse the small operations (RMSNorm with RoPE, the residual add with the next RMSNorm, GeGLU into the down product's input), only if the profile after 21.2 to 21.4 shows the 809 dispatches and their gaps are 10% or more of a token. Target: fewer than 400 dispatches per token. Cites: Spec §14. Full text: the plan's task 21.6.
 
 ## 21.7
 
-- [ ] Per-token overhead, only what 20.2 shows: the command-buffer commit and wait gap, the CPU encoding (encode once and patch the token and position, if encoding is over 1 ms), the 1 MB readback. Skipped with its figure in §5 if the profile shows less than 1 ms. Cites: Spec §14. Full text: the plan's task 21.7.
+- [ ] Per-token overhead: the profile shows 0.4 ms outside the GPU (0.16 ms encoding, 0.05 ms read-back), so this is skipped unless the profile after the levers shows 5% or more of a token outside the GPU; the figure goes to §5 either way. Cites: Spec §14. Full text: the plan's task 21.7.
 
 ## 21.8
 

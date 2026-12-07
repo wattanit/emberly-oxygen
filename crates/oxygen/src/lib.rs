@@ -20,6 +20,7 @@ pub mod gpu;
 pub mod kv;
 pub mod meter;
 pub mod model;
+pub mod profile;
 pub mod quality;
 pub mod safetensors;
 pub mod server;
