@@ -136,10 +136,10 @@ fn s20_the_mark_is_95_percent_of_the_tasks_38_of_40_pass_37_fail_and_none_run_is
 fn s20_a_stored_report_with_the_task_check_gets_an_s20_line_in_its_scorecard() {
     use emberly_oxygen::quality::{Marks, Observed};
     let report = std::fs::read_to_string(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/references/alpha3-quality-report.txt")).unwrap();
-    let card = Observed::from_text(&report, None).unwrap().score(&Marks::alpha1()).render();
+    let card = Observed::from_text(&report, None).unwrap().score(&Marks::alpha4()).render();
     assert!(card.contains("PASS    S-20  task agreement: 40 of 40 (at least 95%)"), "{card}");
     // the same report with 3 misses fails the mark and the scorecard
     let worse = report.replace("answered correctly: 40 of 40", "answered correctly: 37 of 40");
-    let card = Observed::from_text(&worse, None).unwrap().score(&Marks::alpha1());
+    let card = Observed::from_text(&worse, None).unwrap().score(&Marks::alpha4());
     assert!(card.render().contains("FAIL    S-20  task agreement: 37 of 40") && !card.passed());
 }

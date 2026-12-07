@@ -26,6 +26,7 @@ pub struct CategoryMarks {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Marks {
+    name: &'static str,
     categories: &'static [CategoryMarks],
 }
 
@@ -44,9 +45,37 @@ static ALPHA1: [CategoryMarks; 6] = [
     row("xlong", 0.8740, 23.04, 1.887, 4.70e-2, 3.36),
 ];
 
+/// The alpha.4 marks (plan §7, Phase 26): the owner accepted a speed-for-exactness trade, so the English top-token share
+/// is at least 0.93 and Thai's at least 0.95. Every other figure is alpha.1's.
+static ALPHA4: [CategoryMarks; 6] = [
+    row("english", 0.93, 15.46, 0.946, 2.36e-2, 1.53),
+    row("thai", 0.95, 18.08, 0.595, 9.86e-3, 0.30),
+    row("code", 0.9708, 14.34, 1.546, 1.44e-2, 0.72),
+    row("long", 0.9404, 25.12, 1.054, 3.00e-2, 3.44),
+    row("utf8-split", 0.7746, 55.56, 2.398, 1.79e-1, 23.6),
+    row("xlong", 0.8740, 23.04, 1.887, 4.70e-2, 3.36),
+];
+
 impl Marks {
+    pub fn alpha4() -> Marks {
+        Marks { name: "alpha4", categories: &ALPHA4 }
+    }
+
+    /// The marks called `name` (`alpha1`, `alpha4`).
+    pub fn named(name: &str) -> Option<Marks> {
+        match name {
+            "alpha1" => Some(Marks::alpha1()),
+            "alpha4" => Some(Marks::alpha4()),
+            _ => None,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     pub fn alpha1() -> Marks {
-        Marks { categories: &ALPHA1 }
+        Marks { name: "alpha1", categories: &ALPHA1 }
     }
 
     pub fn categories(&self) -> &'static [CategoryMarks] {
@@ -123,6 +152,7 @@ pub struct Check {
 #[derive(Debug, Clone)]
 pub struct Scorecard {
     checks: Vec<Check>,
+    marks: &'static str,
 }
 
 impl Observed {
@@ -278,11 +308,16 @@ impl Observed {
             let pass = super::tasks::meets_s20(correct, total);
             checks.push(Check { id: "S-20", subject: "task agreement".into(), detail: format!("{correct} of {total} (at least {}%)", super::tasks::S20_MARK_PERCENT), status: if pass { Status::Pass } else { Status::Fail } });
         }
-        Scorecard { checks }
+        Scorecard { checks, marks: marks.name() }
     }
 }
 
 impl Scorecard {
+    /// "alpha.1" or "alpha.4": the marks this card was scored against.
+    pub fn marks_label(&self) -> &'static str {
+        if self.marks == "alpha4" { "alpha.4" } else { "alpha.1" }
+    }
+
     pub fn checks(&self) -> &[Check] {
         &self.checks
     }
@@ -294,7 +329,11 @@ impl Scorecard {
 
     pub fn render(&self) -> String {
         let mut o = String::new();
-        let _ = writeln!(o, "Marks: the alpha.1 marks of Requirements §11 (the owner's decision of 2026-12-07; about twice the worst value measured on 2026-12-06)");
+        if self.marks == "alpha4" {
+            let _ = writeln!(o, "Marks: the alpha.4 marks of Requirements §11 (the owner's decision of 2026-12-07: the alpha.1 table with the English top-token share at least 0.93 and Thai at least 0.95)");
+        } else {
+            let _ = writeln!(o, "Marks: the alpha.1 marks of Requirements §11 (the owner's decision of 2026-12-07; about twice the worst value measured on 2026-12-06)");
+        }
         for c in &self.checks {
             let s = match c.status {
                 Status::Pass => "PASS   ",

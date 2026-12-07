@@ -1,6 +1,6 @@
 #!/bin/bash
 # The quality harness (Phase 11; FR-7: one command, offline, no Python). It judges the engine against the stored
-# references and prints a report of measures, per category. The real model's run also holds them against the alpha.1 marks
+# references and prints a report of measures, per category. The real model's run also holds them against the alpha.4 marks
 # (Requirements §11) and ends with a scorecard; the tiny model's run has no marks and gives no verdict.
 #
 #   scripts/quality.sh tiny             the tiny model against its stored references (fast tier; about 10 s)
@@ -27,7 +27,7 @@ case "${1:-tiny}" in
     profile=(--release)
     r="${2:-references}"
     m=models/gemma-4-26b-a4b-it
-    args=(--marks alpha1 --model-dir "$m" --reference "$r/same-weights" --conversations crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json --conversation-tokenizer "$m" --tasks oracle/tasks.json)
+    args=(--marks alpha4 --model-dir "$m" --reference "$r/same-weights" --conversations crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json --conversation-tokenizer "$m" --tasks oracle/tasks.json)
     [ -d "$r/unquantized" ] && args+=(--unquantized "$r/unquantized")
     [ -f "$r/manifest.json" ] && args+=(--manifest "$r/manifest.json")
     bin "${args[@]}"

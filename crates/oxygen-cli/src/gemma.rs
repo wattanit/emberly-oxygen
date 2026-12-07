@@ -43,7 +43,7 @@ enum Command {
     /// order, the cache of the last conversation is reused, and after the idle period the model is unloaded until the
     /// next request. Runs until it is stopped (Ctrl-C).
     Serve(ServeArgs),
-    /// Hold a stored quality report against the alpha.1 marks (Requirements §11) without running anything: prints the
+    /// Hold a stored quality report against the alpha.4 marks (Requirements §11; --marks alpha1 for the older table) without running anything: prints the
     /// scorecard and exits 1 when a mark is not met.
     Score(ScoreArgs),
     /// Set the output of `powermetrics` beside the engine's own power figures for the same runs, as written by
@@ -126,13 +126,16 @@ struct ScoreArgs {
     /// The notes `scripts/sweep.sh` left (S-6 per prompt, FR-28); without them those two are listed as not run.
     #[arg(long, value_name = "FILE")]
     sweep_notes: Option<PathBuf>,
+    /// The marks to hold it against (default alpha4, this release's).
+    #[arg(long, value_name = "NAME", value_parser = ["alpha1", "alpha4"], default_value = "alpha4")]
+    marks: String,
 }
 
 #[derive(Args)]
 struct QualityArgs {
     /// Hold the figures against these marks and end the report with the scorecard; exits 1 when one is not met.
-    /// alpha1 is the owner's table of 2026-12-07, made for the real model.
-    #[arg(long, value_name = "NAME", value_parser = ["alpha1"])]
+    /// alpha1 is the owner's table of 2026-12-07, made for the real model; alpha4 loosens the English and Thai shares.
+    #[arg(long, value_name = "NAME", value_parser = ["alpha1", "alpha4"])]
     marks: Option<String>,
     /// Model directory the engine loads.
     #[arg(long, value_name = "DIR")]
@@ -597,8 +600,9 @@ fn quality(a: QualityArgs) -> Result<(), String> {
     let options = Options { context: a.context.unwrap_or(longest), margin: a.margin, bounds: a.position_bound.zip(a.layer_bound).map(|(position, layer)| emberly_oxygen::quality::DivergenceBounds { position, layer }) };
     let inputs = Inputs { model_dir: &a.model_dir, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: a.conversations.as_deref().map(|f| (f, a.conversation_tokenizer.as_deref())) };
     let mut report = evaluate(&inputs, &options, &Hooks::default()).map_err(|e| e.to_string())?;
-    if a.marks.is_some() {
-        report.apply_marks(&emberly_oxygen::quality::Marks::alpha1());
+    let marks = a.marks.as_deref().and_then(emberly_oxygen::quality::Marks::named);
+    if let Some(marks) = &marks {
+        report.apply_marks(marks);
     }
     print!("{}", report.render());
     if let Some(set) = &task_set {
@@ -610,7 +614,7 @@ fn quality(a: QualityArgs) -> Result<(), String> {
         }
     }
     match &report.scorecard {
-        Some(card) if !card.passed() => Err("the alpha.1 marks are not met (see the scorecard above)".into()),
+        Some(card) if !card.passed() => Err(format!("the {} marks are not met (see the scorecard above)", card.marks_label())),
         _ => Ok(()),
     }
 }
@@ -629,9 +633,9 @@ fn score(a: ScoreArgs) -> Result<(), String> {
     let read = |p: &PathBuf| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let report = read(&a.report)?;
     let notes = a.sweep_notes.as_ref().map(read).transpose()?;
-    let card = Observed::from_text(&report, notes.as_deref()).map_err(|e| format!("{}: {e}", a.report.display()))?.score(&Marks::alpha1());
+    let card = Observed::from_text(&report, notes.as_deref()).map_err(|e| format!("{}: {e}", a.report.display()))?.score(&Marks::named(&a.marks).ok_or("unknown marks")?);
     print!("{}", card.render());
-    if card.passed() { Ok(()) } else { Err("the alpha.1 marks are not met (see the scorecard above)".into()) }
+    if card.passed() { Ok(()) } else { Err(format!("the {} marks are not met (see the scorecard above)", card.marks_label())) }
 }
 
 fn bench(a: BenchArgs) -> Result<(), String> {
