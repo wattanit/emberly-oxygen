@@ -8,7 +8,8 @@
 #
 # WHAT IT DOES, in this order (it prints this, with the real paths, before it does anything, and waits for Enter
 # unless --yes is given):
-#   1. checks that target/release/emberly-oxygen exists (it never builds anything as root);
+#   1. checks that target/release/emberly-oxygen exists and has the power-check command (it never builds anything as
+#      root: run `cargo build --release` yourself first);
 #   2. starts, as root, in the background:   powermetrics --samplers cpu_power,gpu_power -i 1000
 #      and writes its output to DIR/powermetrics.txt (the only command that needs root; nothing else is run as root);
 #   3. waits 3 seconds, then runs three times, as the invoking user (SUDO_USER), one after the other, a fixed workload:
@@ -58,6 +59,8 @@ if [ "$(id -u)" != 0 ]; then
   exit 2
 fi
 [ -x "$bin" ] || { echo "error: $bin is missing; build first, as yourself: cargo build --release" >&2; exit 1; }
+# a binary built before the reader existed would run the workload and then not read it back
+"$bin" power-check --help >/dev/null 2>&1 || { echo "error: $bin is out of date (it has no power-check command); rebuild, as yourself: cargo build --release" >&2; exit 1; }
 [ -d "$model" ] || { echo "error: $model is missing" >&2; exit 1; }
 if [ "$yes" != 1 ]; then
   printf 'Press Enter to run it, Ctrl-C to cancel: '

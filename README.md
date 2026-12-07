@@ -12,7 +12,7 @@ An LLM inference engine, written from scratch in Rust, for running one model fam
 - **What it optimizes:** energy per token and steady temperature first, speed second. Speed work is planned for alpha.3.
 - **Quality:** the alpha.1 marks (Requirements §11) are met on the real model: per-category agreement with the same-weights reference, greedy agreement, 116 chat conversations, bit-identical reruns, and a seeded chat that replays. `scripts/quality.sh real` scores them.
 - **Speed (quick check, not the full benchmark):** about 28 tokens/s for ours, about 117 for llama.cpp and about 95 for MLX, single cold passes from Phases 7 and 12. The full benchmark is planned for alpha.3.
-- **Not in alpha.1:** cache reuse, the HTTP API, presets, a sustained run, the full benchmark, the `powermetrics` cross-check (waiting for the owner's run) and S-6 on the 32k prompt. See the [release note](docs/releases/1.0.0-alpha.1.md).
+- **Not in alpha.1:** cache reuse, the HTTP API, presets, a sustained run, the full benchmark and S-6 on the 32k prompt. The `powermetrics` cross-check was run once by the owner: the engine's GPU power agrees within 6%. See the [release note](docs/releases/1.0.0-alpha.1.md).
 - **Versions:** pre-releases are `1.0.0-alpha.N` until 1.0.0.
 
 The foundation documents (Requirements, Technical Specification, the per-release plan and its to-dos) are in `docs/`; they are the source of truth, per the [SFD standard](https://github.com/wattanit/software-foundation-documents-standard). Requirement IDs cited in the code refer to them. The 0.x documents and their README are in [docs/archive/0.x](docs/archive/0.x/README.md).
