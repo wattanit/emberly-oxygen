@@ -1,0 +1,39 @@
+test s21_every_preset_gives_the_tokens_of_balanced_on_five_prompts_on_the_real_model ... S-21 balanced: 58.0 tokens/s on average, 0.0 tokens/s lost to no limit
+S-21 cool: 9.2 tokens/s on average, 24.8 tokens/s lost to power limit and thermal limit
+S-21 cool: the tokens of all 5 prompts equal balanced's
+S-21 battery: 11.3 tokens/s on average, 29.1 tokens/s lost to thermal limit
+S-21 battery: the tokens of all 5 prompts equal balanced's
+S-21 max: 62.9 tokens/s on average, 0.0 tokens/s lost to no limit
+S-21 max: the tokens of all 5 prompts equal balanced's
+S-21 every limit strict: 5.7 tokens/s on average, 25.1 tokens/s lost to power limit
+S-21 every limit strict: the tokens of all 5 prompts equal balanced's
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 75.07s
+
+
+running 2 tests
+test s22_the_logits_of_reused_turns_agree_with_a_cold_pass_within_the_marks_of_their_category ... english turn 1: prompt 20 tokens, 0 reused; reply of 9 tokens
+english turn 2: prompt 46 tokens, 16 reused; reply of 48 tokens
+english turn 3: prompt 113 tokens, 42 reused; reply of 48 tokens
+english: reused against cold over 105 positions: Comparison { top_token_share: 0.9904761904761905, largest_logit_error: 2.6830437183380127, median_logit_error: 0.06633901596069336, mean_kl: 0.00014125868498602359, largest_kl: 0.010268304296084092 }
+thai turn 1: prompt 23 tokens, 0 reused; reply of 64 tokens
+thai turn 2: prompt 105 tokens, 19 reused; reply of 64 tokens
+thai turn 3: prompt 182 tokens, 101 reused; reply of 64 tokens
+thai: reused against cold over 192 positions: Comparison { top_token_share: 1.0, largest_logit_error: 1.1982622146606445, median_logit_error: 0.042612552642822266, mean_kl: 8.818221436419307e-5, largest_kl: 0.004708145584544268 }
+english with thinking on turn 1: prompt 24 tokens, 0 reused; reply of 160 tokens
+english with thinking on turn 2: prompt 40 tokens, 24 reused; reply of 160 tokens
+english with thinking on turn 3: prompt 57 tokens, 40 reused; reply of 89 tokens
+english with thinking on: reused against cold over 409 positions: Comparison { top_token_share: 0.9975550122249389, largest_logit_error: 5.358718037605286, median_logit_error: 0.0773308277130127, mean_kl: 2.5703284941109754e-5, largest_kl: 0.0022111133944528456 }
+ok
+test s22_three_conversations_reply_the_same_with_reuse_as_from_an_empty_cache_on_the_real_model ... english turn 1: prompt 20 tokens, reused 0 with the cache and 1 after a flush; reply "The capital of France is **Paris**."
+english turn 2: prompt 46 tokens, reused 16 with the cache and 1 after a flush; reply "The population of Paris depends on how you define the city's"
+english turn 3: prompt 113 tokens, reused 42 with the cache and 1 after a flush; reply "The most iconic museum worth visiting is the **Louvre Museum"
+thai turn 1: prompt 23 tokens, reused 4 with the cache and 1 after a flush; reply "เช\u{e35}ยงใหม\u{e48}เป\u{e47}นจ\u{e31}งหว\u{e31}ดท\u{e35}\u{e48}ม\u{e35}ท\u{e35}\u{e48}เท\u{e35}\u{e48}ยวหลากหลายสไตล\u{e4c}มากคร\u{e31}บ เพ\u{e37}\u{e48}อ"
+thai turn 2: prompt 105 tokens, reused 19 with the cache and 1 after a flush; reply "อาหารเหน\u{e37}อของเช\u{e35}ยงใหม\u{e48}ม\u{e35}เอกล\u{e31}กษณ\u{e4c}เฉพาะต\u{e31}วส\u{e39}งมากคร\u{e31}บ รสชาต\u{e34}จะ"
+thai turn 3: prompt 182 tokens, reused 101 with the cache and 1 after a flush; reply "ด\u{e49}วยความย\u{e34}นด\u{e35}คร\u{e31}บ! ขอให\u{e49}ม\u{e35}ความส\u{e38}ขก\u{e31}บการวางแผนเท\u{e35}\u{e48}ยวเช\u{e35}ยงใหม\u{e48}"
+english with thinking on turn 1: prompt 24 tokens, reused 2 with the cache and 1 after a flush; reply ""
+english with thinking on turn 2: prompt 40 tokens, reused 24 with the cache and 1 after a flush; reply ""
+english with thinking on turn 3: prompt 57 tokens, reused 40 with the cache and 1 after a flush; reply "**97** is larger than 91."
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 58.77s
+
