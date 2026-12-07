@@ -342,6 +342,7 @@ fn s10_draws_at_the_real_vocabulary_size_follow_the_adjusted_distribution_and_th
 fn stats(energy: Result<Energy, String>) -> RunStats {
     RunStats {
         prompt_tokens: 12,
+        reused_tokens: 0,
         generated_tokens: 21,
         time_to_first_token: Duration::from_millis(250),
         decode_time: Duration::from_secs(2),

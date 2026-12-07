@@ -1,6 +1,8 @@
 //! The engine thread (Spec §2, §14; A-2, FR-98): one thread owns the GPU, the weights, the key/value cache and the
 //! queue of requests. Requests and tokens pass over channels; the thread blocks while it has nothing to do, so an
-//! idle engine uses no CPU. Each request is computed from an empty cache: reuse across turns is M2 (FR-93).
+//! idle engine uses no CPU. The cache keeps the tokens of the last request, and the next one computes only the
+//! positions after the longest prefix it shares with them (FR-93, Spec §7), when the rollback is within the sliding
+//! ring's margin; else it starts again from position 0 (plan §5, Phase 14: recomputing a stretch is not exact).
 //!
 //! A request ends at a stop ID (not delivered), at its token limit, when the consumer cancels or goes away (checked
 //! at every token), or on an error, which is reported and leaves the engine ready for the next request.
@@ -22,8 +24,9 @@ use crate::{Generator, Sampling};
 /// The files a model directory must hold, named in the error when one is missing (FR-12, Spec §8.1).
 pub const EXPECTED_FILES: &str = "a .gguf weights file, config.json, tokenizer.json, tokenizer_config.json and generation_config.json";
 
-/// The most positions the default context holds, so that the cache of a long-context model stays modest (FR-92).
-pub const DEFAULT_CONTEXT_CAP: usize = 8192;
+/// The most positions the default context holds, so that the cache of a long-context model stays modest (FR-92):
+/// the owner's decision for M2 (plan §7), 1.091 GB of cache with the default margin on the 2B model.
+pub const DEFAULT_CONTEXT_CAP: usize = 32_768;
 
 #[derive(Debug, Clone, Copy)]
 pub struct EngineOptions {
@@ -81,6 +84,8 @@ pub enum StopReason {
 pub struct Finish {
     pub reason: StopReason,
     pub prompt_tokens: usize,
+    /// Positions of the prompt found in the cache from the turn before and not computed again (FR-93).
+    pub reused_tokens: usize,
     pub generated_tokens: usize,
     pub time_to_first_token: Duration,
     pub decode_time: Duration,
@@ -95,6 +100,7 @@ impl Finish {
     pub fn run_stats(&self) -> RunStats {
         RunStats {
             prompt_tokens: self.prompt_tokens,
+            reused_tokens: self.reused_tokens,
             generated_tokens: self.generated_tokens,
             time_to_first_token: self.time_to_first_token,
             decode_time: self.decode_time,
@@ -232,12 +238,21 @@ fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sen
     let _ = ready.send(Ok(info));
     let mut meter = Meter::system();
     let chunk = 512.min(margin + 1);
+    // the tokens whose keys and values the decoder holds, in order: always as many as `decoder.len()`
+    let mut cached: Vec<u32> = Vec::new();
     // blocks here while idle: no polling
     while let Ok(message) = rx.recv() {
         match message {
             Message::Shutdown => break,
             Message::Generate(request, events) => {
-                let outcome = generate(&mut decoder, &mut meter, chunk, options.context, request, &events, &computed);
+                let before = computed.load(Ordering::SeqCst);
+                let outcome = generate(&mut decoder, &mut cached, margin, &mut meter, chunk, options.context, request, &events, &computed);
+                if outcome.is_err() && computed.load(Ordering::SeqCst) != before {
+                    // a pass that began and failed may leave the cache half written: it is not reused (a request
+                    // refused before computing leaves the cache as it was)
+                    decoder.reset();
+                    cached.clear();
+                }
                 match outcome {
                     Ok(finish) => {
                         tracing::info!(target: "oxygen::engine", prompt = finish.prompt_tokens, generated = finish.generated_tokens, first_token_ms = finish.time_to_first_token.as_millis() as u64, "request finished");
@@ -255,6 +270,8 @@ fn serve(dir: PathBuf, options: EngineOptions, rx: Receiver<Message>, ready: Sen
 
 fn generate(
     decoder: &mut Decoder<'_>,
+    cached: &mut Vec<u32>,
+    margin: usize,
     meter: &mut Meter,
     chunk: usize,
     context: usize,
@@ -281,9 +298,16 @@ fn generate(
     let started = Instant::now();
     let thermal_start = thermal_state();
     meter.start();
-    decoder.reset();
+    // the longest common prefix with the cache, leaving the last prompt position to compute (its logits start the
+    // reply); used when no more than `margin` cached positions are given up, else from 0
+    let common = cached.iter().zip(&request.prompt).take_while(|(a, b)| a == b).count().min(request.prompt.len() - 1);
+    let reused = if cached.len() - common <= margin && decoder.rewind(common).is_ok() { common } else { 0 };
+    if reused == 0 {
+        decoder.reset();
+    }
+    cached.clear(); // from here the cache is rewritten: a failure leaves it unused
     let step_failed = |e: crate::model::StepError| e.to_string();
-    let mut logits = decoder.prefill(&request.prompt, chunk, Logits::Last).map_err(step_failed)?.pop().ok_or("the prompt pass returned no logits")?;
+    let mut logits = decoder.prefill(&request.prompt[reused..], chunk, Logits::Last).map_err(step_failed)?.pop().ok_or("the prompt pass returned no logits")?;
     let mut generator = request.generator.take();
     let mut history = request.prompt.clone();
     let (mut generated, mut first_at) = (0usize, None);
@@ -314,12 +338,16 @@ fn generate(
             logits = decoder.step(token).map_err(step_failed)?;
         }
     }
+    // the keys and values of the prompt and of every token that was fed (the last one chosen was not)
+    history.truncate(decoder.len());
+    *cached = history;
     let end = Instant::now();
     let energy = meter.stop().map_err(|e| e.to_string());
     let first = first_at.unwrap_or(end);
     Ok(Finish {
         reason,
         prompt_tokens: request.prompt.len(),
+        reused_tokens: reused,
         generated_tokens: generated,
         time_to_first_token: first.duration_since(started),
         decode_time: end.duration_since(first),

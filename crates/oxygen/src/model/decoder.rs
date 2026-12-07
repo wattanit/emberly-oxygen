@@ -49,6 +49,8 @@ pub enum StepError {
     TokenOutOfRange { token: u32, position: usize, vocab: usize },
     #[error("a chunk of {chunk} positions is outside 1 to {limit} (the sliding ring's margin plus one)")]
     ChunkSize { chunk: usize, limit: usize },
+    #[error("cannot go back to position {to} from {position}: the sliding ring keeps only {margin} positions beyond its window")]
+    Rewind { to: usize, position: usize, margin: usize },
     #[error("step at position {position} failed: {source}")]
     Gpu { position: usize, source: GpuError },
 }
@@ -272,6 +274,25 @@ impl<'a> Decoder<'a> {
     /// slots of positions the new sequence has written.
     pub fn reset(&mut self) {
         self.position = 0;
+    }
+
+    /// Go back to position `to` and continue from there, keeping the keys and values of the positions before it
+    /// (FR-93, Spec §7). Exact only while the sliding rings still hold the window before `to`, which they do when no
+    /// more than `margin` positions are given up; a longer rollback is refused and changes nothing (the caller
+    /// starts again from 0: plan §5, Phase 14).
+    pub fn rewind(&mut self, to: usize) -> Result<(), StepError> {
+        if to > self.position || self.position - to > self.margin {
+            return Err(StepError::Rewind { to, position: self.position, margin: self.margin });
+        }
+        self.position = to;
+        Ok(())
+    }
+
+    /// Go back to `to` whatever the rings hold: positions of the sliding layers inside the window may then be stale.
+    /// Only the Phase 14 experiment uses it, to show what the shortcut of recomputing a stretch costs (plan §5).
+    #[doc(hidden)]
+    pub fn rewind_unchecked(&mut self, to: usize) {
+        self.position = to.min(self.position);
     }
 
     /// Bytes allocated for keys and values, to compare with `KvPlan::bytes`.

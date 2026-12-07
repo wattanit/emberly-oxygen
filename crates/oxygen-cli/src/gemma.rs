@@ -13,7 +13,9 @@ use emberly_oxygen::{Generator, Sampling, SpmTokenizer};
 use crate::cli::{clock_seed, init_logging, read_stdin};
 
 /// The sliding layers' ring margin, which is also the longest chunk of the prompt pass minus one (Spec §3.2).
-const MARGIN: usize = 511;
+/// Extra slots of the sliding layers' ring (Spec §3.2): the most positions a next turn may give up and still reuse the
+/// cache (FR-93); the owner's decision for M2 (plan §7).
+const MARGIN: usize = 1024;
 
 #[derive(Parser)]
 #[command(name = "emberly-oxygen", version)]
@@ -168,7 +170,7 @@ struct Common {
     /// Seed of the random number generator; the same seed and settings replay the text.
     #[arg(long, value_name = "N")]
     seed: Option<u64>,
-    /// Positions the cache holds: the prompt plus the new tokens. Default: the model's, at most 8192.
+    /// Positions the cache holds: the prompt plus the new tokens. Default: the model's, at most 32,768.
     #[arg(long, value_name = "N")]
     context: Option<usize>,
     /// Print run statistics to standard error after each reply.

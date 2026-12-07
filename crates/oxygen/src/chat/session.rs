@@ -1,6 +1,6 @@
 //! The session of one conversation (Spec §3.3, §7; FR-18, FR-35, FR-36, FR-28): the history, the settings and the
 //! generator that serves every turn. A turn is rendered from the whole history, checked against the context before
-//! anything is computed, run on the engine from an empty cache, and added to the history only when it has succeeded;
+//! anything is computed, run on the engine (which reuses the cache of the turn before as far as the prompts agree, FR-93), and added to the history only when it has succeeded;
 //! a refused or failed turn leaves the history and the generator as they were.
 
 use std::time::{SystemTime, UNIX_EPOCH};
