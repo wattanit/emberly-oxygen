@@ -114,9 +114,18 @@ struct BenchArgs {
     /// The engines to run, one after the other: oxygen, llama.cpp, mlx. Default: all three.
     #[arg(long = "engine", value_name = "NAME", value_parser = ["oxygen", "llama.cpp", "mlx"])]
     engines: Vec<String>,
-    /// short-chat, long-prompt or all.
-    #[arg(long, value_name = "NAME", default_value = "all", value_parser = ["short-chat", "long-prompt", "all"])]
+    /// short-chat, long-prompt, all (these two) or sustained (the long chat, run on its own, once before 1.0.0).
+    #[arg(long, value_name = "NAME", default_value = "all", value_parser = ["short-chat", "long-prompt", "all", "sustained"])]
     workload: String,
+    /// Minutes of the sustained chat, for each engine.
+    #[arg(long, value_name = "MIN", default_value_t = 30.0)]
+    sustained_minutes: f64,
+    /// Minutes at the start and at the end of the sustained chat that are compared (the speed as the heat builds up).
+    #[arg(long, value_name = "MIN", default_value_t = 5.0)]
+    window_minutes: f64,
+    /// Before each engine's sustained chat, wait at most this many minutes for the thermal state to be nominal.
+    #[arg(long, value_name = "MIN", default_value_t = 15.0)]
+    cooldown_minutes: f64,
     /// Recorded passes through a workload; the median is over these (S-7).
     #[arg(long, value_name = "N", default_value_t = 3)]
     runs: usize,
@@ -702,11 +711,15 @@ fn bench(a: BenchArgs) -> Result<(), String> {
     // the workloads, sized once with our tokenizer and template and sent unchanged to every engine
     let tokenizer = SpmTokenizer::load(&a.model_dir).map_err(|e| e.to_string())?;
     let count = |m: &[emberly_oxygen::bench::openai::Msg]| drivers::count_tokens(&tokenizer, m).unwrap_or(0);
+    let sustained = a.workload == "sustained";
     let mut workloads = vec![];
-    if a.workload != "long-prompt" {
+    if sustained {
+        workloads.push(workload::build("sustained", &workload::SUSTAINED_TARGETS, workload::SUSTAINED_MAX_NEW, &count)?);
+    }
+    if a.workload == "short-chat" || a.workload == "all" {
         workloads.push(workload::build("short-chat", &workload::SHORT_TARGETS, workload::SHORT_MAX_NEW, &count)?);
     }
-    if a.workload != "short-chat" {
+    if a.workload == "long-prompt" || a.workload == "all" {
         let target = a.long_tokens.unwrap_or_else(|| a.context.saturating_sub(workload::LONG_MAX_NEW + 128));
         if target + workload::LONG_MAX_NEW > a.context {
             return Err(format!("the long prompt of {target} tokens plus {} new tokens does not fit the context of {}", workload::LONG_MAX_NEW, a.context));
@@ -719,6 +732,13 @@ fn bench(a: BenchArgs) -> Result<(), String> {
     let mut rows = vec![];
     for name in &engines {
         eprintln!("bench: starting {name}");
+        if sustained {
+            // each engine starts from the same state: the machine cooled as far as it will go in the time allowed
+            let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(a.cooldown_minutes * 60.0);
+            while emberly_oxygen::meter::thermal_state().to_string() != "nominal" && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+        }
         let log = log_dir.join(format!("oxygen-bench-{}.log", name.replace('.', "_")));
         // one engine at a time: the previous one is gone (its memory returned, its process stopped) before the next starts
         let mut driver: Box<dyn drivers::Driver> = match name.as_str() {
@@ -735,6 +755,15 @@ fn bench(a: BenchArgs) -> Result<(), String> {
             _ => Box::new(drivers::mlx(a.mlx_dir.as_deref().ok_or("the mlx engine needs --mlx-dir")?, &log)?),
         };
         for w in &workloads {
+            if sustained {
+                eprintln!("bench: {name}: sustained chat for {} minutes", a.sustained_minutes);
+                let d = std::time::Duration::from_secs_f64(a.sustained_minutes * 60.0);
+                let window = std::time::Duration::from_secs_f64(a.window_minutes * 60.0);
+                let row = run::run_sustained(driver.as_mut(), &mut meter, w, d, window, &conditions)?;
+                eprintln!("bench: {name}: sustained chat done: {}", row["stopped_because"]);
+                rows.push(row);
+                continue;
+            }
             eprintln!("bench: {name}: {} ({} warm-up, {} recorded)", w.id, plan.warmup, plan.runs);
             rows.extend(run::run_workload(driver.as_mut(), &mut meter, w, plan, &conditions)?);
         }

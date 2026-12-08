@@ -3,7 +3,7 @@
 //! minimum and maximum over the recorded runs.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -139,4 +139,99 @@ pub fn write_rows(rows: &[Value], path: &Path, dry_run: bool) -> Result<String, 
         .and_then(|mut f| f.write_all(lines.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(format!("appended {} rows to {}\n", rows.len(), path.display()))
+}
+
+/// The sustained chat (FR-8, FR-94, Spec §12): the workload's conversation, turn after turn and again from its first
+/// turn, until `duration` has passed, each request wrapped in the meter. One row for the engine: every request as a
+/// sample in order, and the speed of the first and last `window` against the whole run, which is the heat building up.
+/// It stops early, saying why, when the thermal state reaches *critical* (the machine's own limit), and the row says so.
+pub fn run_sustained(driver: &mut dyn Driver, meter: &mut Meter, workload: &Workload, duration: Duration, window: Duration, conditions: &Conditions) -> Result<Value, String> {
+    // one unrecorded request, so that the first sample is not the cold start of the engine
+    driver.chat(&workload.messages(0), workload.max_new_tokens)?;
+    let thermal_at_start = thermal_state().to_string();
+    let begin = Instant::now();
+    let mut samples: Vec<(f64, usize, Measurement)> = vec![];
+    let mut stopped = "the time was up".to_owned();
+    'chat: loop {
+        for turn in 0..workload.turns.len() {
+            if begin.elapsed() >= duration {
+                break 'chat;
+            }
+            let at = begin.elapsed().as_secs_f64();
+            meter.sample_system_power();
+            meter.start();
+            let reply = driver.chat(&workload.messages(turn), workload.max_new_tokens);
+            let energy = meter.stop().map_err(|e| e.to_string());
+            let reply = reply.map_err(|e| format!("{} at {:.0} s, turn {}: {e}", workload.id, at, turn + 1))?;
+            let m = Measurement { reply, energy, thermal_end: thermal_state().to_string(), memory_bytes: driver.memory_bytes() };
+            let critical = m.thermal_end == "critical";
+            samples.push((at, turn + 1, m));
+            if critical {
+                stopped = format!("the thermal state reached critical after {:.0} s", begin.elapsed().as_secs_f64());
+                break 'chat;
+            }
+        }
+    }
+    Ok(sustained_row(conditions, &driver.facts(), workload, duration, window, &thermal_at_start, &stopped, begin.elapsed(), &samples))
+}
+
+/// The row of one engine's sustained chat from its samples (`at` seconds from the start, turn, measurement).
+#[allow(clippy::too_many_arguments)]
+pub fn sustained_row(conditions: &Conditions, facts: &EngineFacts, workload: &Workload, planned: Duration, window: Duration, thermal_at_start: &str, stopped: &str, ran: Duration, samples: &[(f64, usize, Measurement)]) -> Value {
+    let speed = |m: &Measurement| m.reply.tokens_per_second();
+    let all: Vec<f64> = samples.iter().filter_map(|(_, _, m)| speed(m)).collect();
+    let first_end = window.as_secs_f64();
+    let last_start = ran.as_secs_f64() - window.as_secs_f64();
+    let in_window = |keep: &dyn Fn(f64) -> bool| -> Vec<f64> { samples.iter().filter(|(at, _, _)| keep(*at)).filter_map(|(_, _, m)| speed(m)).collect() };
+    let first = in_window(&|at| at < first_end);
+    let last = in_window(&|at| at >= last_start);
+    let gpu: Vec<f64> = samples.iter().filter_map(|(_, _, m)| m.energy.as_ref().ok().and_then(Energy::gpu_watts)).collect();
+    let package: Vec<f64> = samples.iter().filter_map(|(_, _, m)| m.energy.as_ref().ok().and_then(Energy::package_watts)).collect();
+    let mut results: Vec<(&str, Spread)> = vec![];
+    for (name, values) in [("tokens_per_second", &all), ("first_window_tokens_per_second", &first), ("last_window_tokens_per_second", &last), ("gpu_watts", &gpu), ("package_watts", &package)] {
+        if let Some(s) = spread(values) {
+            results.push((name, s));
+        }
+    }
+    let memory: Vec<f64> = samples.iter().filter_map(|(_, _, m)| m.memory_bytes.map(|b| b as f64)).collect();
+    if let Some(s) = spread(&memory) {
+        results.push(("memory_bytes", s));
+    }
+    let order = ["nominal", "fair", "serious", "critical"];
+    let hottest = order.into_iter().rev().find(|s| samples.iter().any(|(_, _, m)| m.thermal_end == *s)).unwrap_or("unknown");
+    let mut at_state = serde_json::Map::new();
+    for state in order {
+        let n = samples.iter().filter(|(_, _, m)| m.thermal_end == state).count();
+        at_state.insert(state.to_owned(), json!(n));
+    }
+    let series: Vec<Value> = samples
+        .iter()
+        .map(|(at, turn, m)| {
+            json!({
+                "at_s": (at * 10.0).round() / 10.0,
+                "turn": turn,
+                "tokens_per_second": speed(m),
+                "time_to_first_token_s": m.reply.first_token.as_secs_f64(),
+                "completion_tokens": m.reply.tokens,
+                "gpu_watts": m.energy.as_ref().ok().and_then(Energy::gpu_watts),
+                "thermal_end": m.thermal_end,
+            })
+        })
+        .collect();
+    let fields = json!({
+        "workload": workload.id,
+        "planned_seconds": planned.as_secs(),
+        "ran_seconds": ran.as_secs_f64().round(),
+        "window_seconds": window.as_secs(),
+        "requests": samples.len(),
+        "turns": workload.turns.len(),
+        "max_new_tokens": workload.max_new_tokens,
+        "stopped_because": stopped,
+        "thermal_at_start": thermal_at_start,
+        "thermal_hottest": hottest,
+        "requests_ending_at_state": at_state,
+        "memory": "physical footprint of the engine's process, after each request",
+        "samples": series,
+    });
+    row(conditions, facts, fields, &results)
 }

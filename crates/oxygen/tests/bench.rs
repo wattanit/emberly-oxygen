@@ -441,3 +441,25 @@ fn fr9_a_server_with_a_cache_it_cannot_switch_off_gets_an_unrelated_request_befo
         std::fs::remove_file(&log).ok();
     }
 }
+
+// ---- the sustained chat ----
+
+#[test]
+fn fr8_a_sustained_row_compares_the_first_and_last_minutes_and_says_why_it_stopped() {
+    let w = build("sustained", &[20, 40], 16, &words).unwrap();
+    let hot = |first_ms: u64, tokens: usize, thermal: &str| measurement(first_ms, tokens, Ok(energy(Some(20.0), Some(5.0), 2.0)), thermal);
+    // 100 tokens per 1 s decode at the start, 50 at the end: the machine slowed as it heated
+    let samples = vec![(0.0, 1, hot(100, 101, "nominal")), (10.0, 2, hot(100, 101, "nominal")), (50.0, 1, hot(100, 51, "fair")), (60.0, 2, hot(100, 51, "serious"))];
+    let r = run::sustained_row(&conditions(), &facts(), &w, Duration::from_secs(90), Duration::from_secs(15), "nominal", "the thermal state reached critical after 61 s", Duration::from_secs(61), &samples);
+    assert_eq!(r["workload"], "sustained");
+    assert_eq!(r["requests"], 4);
+    assert_eq!(r["stopped_because"], "the thermal state reached critical after 61 s");
+    assert_eq!(r["thermal_hottest"], "serious");
+    assert_eq!(r["requests_ending_at_state"]["nominal"], 2);
+    assert_eq!(r["samples"].as_array().unwrap().len(), 4);
+    let res = &r["results"];
+    assert_eq!(res["first_window_tokens_per_second"]["median"].as_f64().unwrap(), 100.0);
+    assert_eq!(res["last_window_tokens_per_second"]["median"].as_f64().unwrap(), 50.0);
+    assert_eq!(res["tokens_per_second"]["min"].as_f64().unwrap(), 50.0);
+    assert_eq!(r["group"], "engines");
+}
