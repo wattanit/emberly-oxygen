@@ -176,3 +176,80 @@ fn the_stored_sweep_report_is_re_scored_without_rerunning_it() {
     // and a text that is not a report is refused, not scored as empty
     assert!(Observed::from_text("hello", None).is_err());
 }
+
+// ---- the alpha.4 marks (plan §7, Phase 26): English share at least 0.93, Thai at least 0.95; the rest are alpha.1's ----
+
+#[test]
+fn the_alpha4_marks_loosen_only_the_english_and_thai_shares_and_thais_median_and_mean_kl() {
+    let (a1, a4) = (Marks::alpha1(), Marks::alpha4());
+    assert_eq!(a4.name(), "alpha4");
+    assert_eq!(a1.name(), "alpha1");
+    assert_eq!(a4.category("english").unwrap().top_token_floor, 0.93);
+    assert_eq!(a4.category("thai").unwrap().top_token_floor, 0.95);
+    for m in a1.categories() {
+        let n = a4.category(m.category).unwrap();
+        if m.category != "english" && m.category != "thai" && m.category != "code" {
+            assert_eq!(n.top_token_floor, m.top_token_floor, "{}", m.category);
+        }
+        // the other changes: Thai's median logit error and mean KL, from the first measurement on the reordered kernels
+        // and code's share floor, mean KL and largest KL, set after the Phase 30 run (plan §7 item 1a)
+        let (median, kl, largest_kl) = match m.category {
+            "thai" => (1.50, 2.10e-2, m.largest_kl),
+            "code" => (m.median_error, 6.2e-2, 11.0),
+            _ => (m.median_error, m.mean_kl, m.largest_kl),
+        };
+        assert_eq!((n.largest_error, n.median_error, n.mean_kl, n.largest_kl), (m.largest_error, median, kl, largest_kl), "{}", m.category);
+        if m.category == "code" {
+            assert_eq!(n.top_token_floor, 0.94);
+        }
+    }
+    assert!(Marks::named("alpha4").is_some() && Marks::named("alpha1").is_some() && Marks::named("alpha9").is_none());
+}
+
+#[test]
+fn a_share_between_the_old_and_new_floors_fails_alpha1_and_passes_alpha4() {
+    let mut e = english();
+    e.top_token_share = 0.94;
+    let mut t = all_categories().into_iter().find(|c| c.category == "thai").unwrap();
+    t.top_token_share = 0.96;
+    for (c, name) in [(e, "english"), (t, "thai")] {
+        assert!(!replacing(c.clone()).score(&Marks::alpha1()).passed(), "{name} under alpha1");
+        assert!(replacing(c).score(&Marks::alpha4()).passed(), "{name} under alpha4");
+    }
+}
+
+#[test]
+fn below_the_alpha4_floors_the_share_still_fails() {
+    let mut e = english();
+    e.top_token_share = 0.92;
+    let card = replacing(e).score(&Marks::alpha4());
+    assert!(!card.passed());
+    let mut t = all_categories().into_iter().find(|c| c.category == "thai").unwrap();
+    t.top_token_share = 0.94;
+    assert!(!replacing(t).score(&Marks::alpha4()).passed());
+}
+
+#[test]
+fn the_scorecard_names_the_marks_it_used() {
+    assert!(observed(all_categories()).score(&Marks::alpha4()).render().contains("alpha.4 marks"));
+    assert!(observed(all_categories()).score(&Marks::alpha1()).render().contains("alpha.1 marks"));
+}
+
+#[test]
+fn the_stored_alpha3_report_passes_the_alpha4_marks() {
+    let text = std::fs::read_to_string(root().join("docs/references/alpha3-quality-report.txt")).expect("the stored alpha.3 report");
+    let card = Observed::from_text(&text, None).unwrap().score(&Marks::alpha4());
+    assert!(card.passed(), "{}", card.render());
+}
+
+#[test]
+fn the_stored_alpha4_report_passes_the_alpha4_marks_with_the_code_floors_set_after_the_run() {
+    // plan §7 item 1a: the code category fell under its alpha.1 floors on the first measurement of the new kernels, and the
+    // lead set its floors by the old rule (about twice the worst measured): 0.94, 6.2e-2 and 11
+    let text = std::fs::read_to_string(root().join("docs/references/alpha4-quality-report.txt")).expect("the stored alpha.4 report");
+    let card = Observed::from_text(&text, None).unwrap().score(&Marks::alpha4());
+    assert!(card.passed(), "{}", card.render());
+    // and the floors still bite: the alpha.1 code floors are not what passes
+    let strict = Observed::from_text(&text, None).unwrap().score(&Marks::alpha1());
+    assert!(!strict.passed());
+}

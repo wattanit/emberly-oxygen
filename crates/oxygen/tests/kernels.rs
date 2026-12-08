@@ -109,7 +109,7 @@ fn spec5_1_every_named_kernel_is_in_the_embedded_library() {
         let _ = k.get(n);
     }
     let src = emberly_oxygen::gpu::kernels::SOURCE;
-    assert_eq!(src.matches("\nkernel void ").count(), NAMES.len(), "every kernel in the source is listed");
+    assert_eq!(src.matches("\nkernel void ").count() - src.matches("\nkernel void attention_prompt_mma_##").count() - src.matches("\nkernel void attention_decode_simd_##").count() + src.matches("\nATTENTION_PROMPT_KERNEL(").count() + src.matches("\nATTENTION_DECODE_KERNEL(").count(), NAMES.len(), "every kernel in the source is listed (the prompt attention's four head sizes are one macro)");
 }
 
 #[test]
@@ -338,10 +338,16 @@ fn attention_ref(q: &[f32], k: &[f32], v: &[f32], heads: usize, kv: usize, hd: u
 fn decode_attention(r: &mut Rig, q: Region, k: Region, v: Region, out: Region, heads: usize, kv: usize, hd: usize, pos: usize, window: usize, capacity: usize, splits: usize) {
     let partial = r.arena.f32(heads * splits * (hd + 2)).unwrap();
     let buf = r.arena.buffer();
+    let kernel = match hd {
+        64 => "attention_decode_simd_64_f16",
+        128 => "attention_decode_simd_128_f16",
+        256 => "attention_decode_simd_256_f16",
+        _ => "attention_decode_simd_512_f16",
+    };
     r.run(
-        "attention_decode_partial_f16",
+        kernel,
         &[Arg::At(buf, q.offset), Arg::At(buf, k.offset), Arg::At(buf, v.offset), Arg::At(buf, partial.offset), Arg::U32(heads as u32), Arg::U32(kv as u32), Arg::U32(hd as u32), Arg::U32(pos as u32), Arg::U32(window as u32), Arg::U32(capacity as u32), Arg::U32(splits as u32)],
-        Grid { groups: heads * splits, threads: 128 },
+        Grid { groups: (heads * splits).div_ceil(4), threads: 128 },
     );
     r.run("attention_decode_merge_f16", &[Arg::At(buf, partial.offset), Arg::At(buf, out.offset), Arg::U32(hd as u32), Arg::U32(splits as u32)], Grid { groups: heads, threads: 128 });
 }
@@ -673,7 +679,7 @@ fn run_q6k_matvec(r: &mut Rig, bytes: &[u8], rows: usize, cols: usize, xv: &[f32
     r.arena.write_f16(x, xv);
     let w = r.gpu.buffer_from(bytes).unwrap();
     let buf = r.arena.buffer();
-    r.run("matvec_q6_k_f32", &[Arg::Buf(&w), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)], Grid::simd_rows(rows));
+    r.run("matvec_q6_k_f32", &[Arg::Buf(&w), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)], Grid::q6k_rows(rows));
     r.arena.read_f32(y)
 }
 
@@ -730,7 +736,7 @@ fn fr89_the_q6_k_matvec_reads_a_matrix_at_a_byte_offset_inside_a_larger_buffer()
     r.arena.write_f16(x, &xv);
     let buffer = r.gpu.buffer_from(&padded).unwrap();
     let buf = r.arena.buffer();
-    r.run("matvec_q6_k_f32", &[Arg::At(&buffer, offset), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)], Grid::simd_rows(rows));
+    r.run("matvec_q6_k_f32", &[Arg::At(&buffer, offset), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)], Grid::q6k_rows(rows));
     let want = matvec(&w, rows, cols, &xv);
     let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     assert_f16_close(&r.arena.read_f32(y), &want, 1e-5, scale * 1e-5, "offset");
@@ -754,5 +760,31 @@ fn fr11_control_a_wrong_sub_block_scale_is_seen_by_the_exact_comparison() {
         let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         let worst = got.iter().zip(&want).map(|(g, w)| (*g as f64 - w).abs()).fold(0.0, f64::max);
         assert!(worst > 100.0 * (scale * 1e-5), "scale index shifted by {fault}: the largest difference {worst} is hidden by the tolerance {}", scale * 1e-5);
+    }
+}
+
+// ---- 28.1 the decode kernels of alpha.4 ------------------------------------------------------------------
+
+#[test]
+fn s17_the_decode_product_reads_a_vector_as_wide_as_a_global_layers_attention_output() {
+    let _hw = hardware();
+    let Some(mut r) = rig() else { return };
+    let mut rng = Rng(28);
+    for (rows, cols) in [(8usize, 128usize), (2816, 8192), (13, 4096)] {
+        let (bytes, w) = q4_matrix(rows, cols, Blocks::Random, &mut rng);
+        let xv = to_f16_grid(&(0..cols).map(|_| rng.sym(2.0)).collect::<Vec<_>>());
+        r.arena.reset();
+        let (x, y) = (r.arena.f16(cols).unwrap(), r.arena.f16(rows).unwrap());
+        r.arena.write_f16(x, &xv);
+        let wb = r.gpu.buffer_from(&bytes).unwrap();
+        let buf = r.arena.buffer();
+        let args = [Arg::Buf(&wb), Arg::At(buf, x.offset), Arg::At(buf, y.offset), Arg::U32(rows as u32), Arg::U32(cols as u32)];
+        r.run("decode_mv_q4_f16", &args, Grid { groups: rows.div_ceil(16), threads: 128 });
+        let first = r.arena.read_f16(y);
+        let want = matvec(&w, rows, cols, &xv);
+        let scale = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert_f16_close(&first, &want, 1.0 / 1024.0, scale * 2e-3, &format!("{rows}x{cols}"));
+        r.run("decode_mv_q4_f16", &args, Grid { groups: rows.div_ceil(16), threads: 128 });
+        assert_eq!(first, r.arena.read_f16(y), "run to run, {rows}x{cols}");
     }
 }

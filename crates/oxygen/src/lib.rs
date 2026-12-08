@@ -13,6 +13,7 @@ mod tensor;
 mod tokenizer;
 
 pub mod bench;
+pub mod drafter_dev;
 pub mod chat;
 pub mod engine;
 pub mod gguf;

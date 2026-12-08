@@ -69,13 +69,31 @@ impl Grid {
     pub fn simd_rows(rows: usize) -> Grid {
         Grid { groups: rows.div_ceil(4), threads: 128 }
     }
+    /// The Q6_K matrix-vector product: two rows to a SIMD group, four SIMD groups to a threadgroup.
+    pub fn q6k_rows(rows: usize) -> Grid {
+        Grid { groups: rows.div_ceil(8), threads: 128 }
+    }
     /// One threadgroup of 256 threads per row (RMSNorm).
     pub fn per_row(rows: usize) -> Grid {
         Grid { groups: rows, threads: 256 }
     }
-    /// The matrix-matrix product: a threadgroup of 64 threads per tile of 32 rows by 32 tokens.
+    /// The matrix-matrix product on `simdgroup_matrix`: a threadgroup of 128 threads per tile of 64 rows by 32 tokens
+    /// (token tiles vary fastest, so the groups running together read the same weights).
     pub fn matmul(rows: usize, tokens: usize) -> Grid {
-        Grid { groups: rows.div_ceil(32) * tokens.div_ceil(32), threads: 64 }
+        Grid { groups: rows.div_ceil(64) * tokens.div_ceil(32), threads: 128 }
+    }
+    /// Prompt attention: a threadgroup of 4 SIMD groups per head and tile of 32 queries (queries vary fastest).
+    pub fn attention_prompt(queries: usize, heads: usize) -> Grid {
+        Grid { groups: queries.div_ceil(32) * heads, threads: 128 }
+    }
+    /// The experts' gate and up products: per expert, 32 rows of each and 32 tokens (the kernel leaves a tile past the
+    /// expert's token count at once).
+    pub fn experts_gate_up(experts: usize, moe: usize, tokens: usize) -> Grid {
+        Grid { groups: experts * moe.div_ceil(32) * tokens.div_ceil(32), threads: 128 }
+    }
+    /// The experts' down products: per expert, 64 rows and 32 tokens.
+    pub fn experts_down(experts: usize, hidden: usize, tokens: usize) -> Grid {
+        Grid { groups: experts * hidden.div_ceil(64) * tokens.div_ceil(32), threads: 128 }
     }
     /// One 32-lane SIMD group per item (a norm row, an attention head).
     pub fn per_simd(items: usize) -> Grid {

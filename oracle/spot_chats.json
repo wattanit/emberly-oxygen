@@ -1,0 +1,11 @@
+[
+  {"id": "en-1-recipe", "language": "English", "turns": ["Give me a simple recipe for a vegetable omelette, with the steps numbered."]},
+  {"id": "en-2-explain", "language": "English", "turns": ["Explain in three or four sentences why the sky is blue."]},
+  {"id": "en-3-advice", "language": "English", "turns": ["I have a job interview tomorrow and I am nervous. What should I do tonight?"]},
+  {"id": "th-1-food", "language": "Thai", "turns": ["สวัสดีครับ ช่วยแนะนำอาหารไทยหนึ่งอย่างหน่อย", "แล้วมีวิธีทำง่าย ๆ ไหมครับ"]},
+  {"id": "th-2-travel", "language": "Thai", "turns": ["ถ้าไปเที่ยวเชียงใหม่ 3 วัน ควรไปที่ไหนบ้าง", "ช่วยสรุปเป็นข้อสั้น ๆ ได้ไหม"]},
+  {"id": "th-3-explain", "language": "Thai", "turns": ["อธิบายหน่อยว่าทำไมฝนถึงตก", "ขอตัวอย่างที่เด็กเข้าใจได้"]},
+  {"id": "code-1-python", "language": "Code", "turns": ["Write a Python function that returns the n-th Fibonacci number without recursion, with a short docstring.", "Now add a test for it using pytest."]},
+  {"id": "code-2-rust", "language": "Code", "turns": ["Write a Rust function that counts the words in a string.", "Make it ignore punctuation."]},
+  {"id": "code-3-sql", "language": "Code", "turns": ["Write a SQL query that lists the five customers with the highest total order value from tables customers(id, name) and orders(id, customer_id, amount).", "Explain the query line by line."]}
+]

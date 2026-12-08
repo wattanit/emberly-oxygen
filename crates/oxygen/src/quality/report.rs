@@ -123,8 +123,8 @@ impl Report {
         let _ = writeln!(w, "  engine files:           {}", self.engine);
         let _ = writeln!(w, "  same-weights reference: {}", self.same_weights);
         let _ = writeln!(w, "  unquantized reference:  {}", self.unquantized.as_deref().unwrap_or("none given"));
-        if self.scorecard.is_some() {
-            let _ = writeln!(w, "\nThe alpha.1 marks of Requirements §11 are applied at the end of this report (the owner's decision of 2026-12-07). S-19 has no mark: it is reported, not judged.");
+        if let Some(card) = &self.scorecard {
+            let _ = writeln!(w, "\nThe {} marks of Requirements §11 are applied at the end of this report (the owner's decisions of 2026-12-07). S-19 has no mark: it is reported, not judged.", card.marks_label());
         } else {
             let _ = writeln!(w, "\nNo threshold is set (Requirements §11). Every figure below is a measurement. This report does not say whether a release meets a standard; the owner sets the thresholds from the first measurement on the real model.");
         }

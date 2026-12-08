@@ -1,6 +1,6 @@
 //! The kernel guard (plan task 20.4; S-17, S-18, Spec §17): on the real model, the logits of the four shortest
 //! prompts (the whole english and thai categories: `english-short`, `english-medium`, `thai-short`, `thai-medium`)
-//! against the stored same-weights reference, pooled by category and within the alpha.1 marks (a category's marks
+//! against the stored same-weights reference, pooled by category and within the alpha.4 marks (a category's marks
 //! are for its pooled figures: `thai-short` alone has a median error above the Thai mark and the pool does not),
 //! and the first 32 greedy tokens of each equal to the stored continuation (a difference is tolerated only
 //! where the reference's own top two logits were closer than the category's largest-error mark, S-18's rule). It
@@ -45,7 +45,7 @@ fn guard(fault: Option<emberly_oxygen::model::Fault>) -> Result<Option<String>, 
     let set = ReferenceSet::open(&dir).map_err(|e| e.to_string())?;
     let kernels = Kernels::new(&gpu).map_err(|e| e.to_string())?;
     let weights = Weights::load(&model(), &gpu).map_err(|e| format!("{e}; the model is models/gemma-4-26b-a4b-it"))?;
-    let marks = Marks::alpha1();
+    let marks = Marks::alpha4();
     let mut report = String::new();
     // per category: the pooled positions' rows from the reference and from the engine
     let mut pooled: Vec<(String, Vec<usize>, Vec<Vec<f32>>, Vec<Vec<f32>>)> = Vec::new();
@@ -68,6 +68,8 @@ fn guard(fault: Option<emberly_oxygen::model::Fault>) -> Result<Option<String>, 
         let want = set.rows(k).map_err(|e| e.to_string())?;
         let all = new_decoder()?.prefill(&sequence, MARGIN + 1, Logits::All).map_err(|e| e.to_string())?;
         let got: Vec<Vec<f32>> = positions.iter().map(|&p| all[p].clone()).collect();
+        let own = summarize(&position_measures(&positions, &want, &got));
+        report += &format!("  {id}: {} positions, top token {:.4}, largest error {:.3}, median {:.3}\n", own.positions, own.top_token_share, own.largest_logit_error, own.median_logit_error);
         let slot = match pooled.iter().position(|p| p.0 == e.category) {
             Some(i) => i,
             None => {

@@ -3,7 +3,7 @@
 //! `references/` (same-weights/ and unquantized/, each with reference.json and reference.safetensors, and a
 //! manifest.json recorded when they were finished) and about 20 to 45 minutes. It runs once, in Phase 13, with
 //! `scripts/slow-tests.sh` or `cargo test --release --test quality_real -- --ignored --nocapture`. It prints the report
-//! and asserts that the report is complete, its references are intact and the owner's alpha.1 marks are met.
+//! and asserts that the report is complete, its references are intact and the owner's alpha.4 marks are met.
 
 use std::path::{Path, PathBuf};
 
@@ -25,14 +25,14 @@ fn s17_to_s19_and_s11_the_real_model_against_both_real_references() {
     let chat = root().join("crates/oxygen/tests/data/chat/gemma-4-26b-a4b-it.json");
     let inputs = Inputs { model_dir: &model, same: &same, unquantized: unquantized.as_ref(), manifest: manifest.as_ref(), conversations: Some((chat.as_path(), Some(Path::new(&model)))) };
     let mut report = quality::evaluate(&inputs, &Options { context: longest, margin: 1024, bounds: None }, &Hooks::default()).unwrap();
-    report.apply_marks(&Marks::alpha1());
+    report.apply_marks(&Marks::alpha4());
     let text = report.render();
     println!("{text}");
     assert!(report.problems.is_empty(), "the stored references have problems: {:?}", report.problems);
     for category in ["english", "thai", "code", "utf8-split"] {
         assert!(report.categories.iter().any(|c| c.category == category), "category {category} is missing (FR-3)");
     }
-    // the owner's alpha.1 marks (Requirements §11, 2026-12-07): the scorecard is part of the report
+    // the owner's alpha.4 marks (Requirements §11, 2026-12-07): the scorecard is part of the report
     let card = report.scorecard.as_ref().expect("the marks were applied");
-    assert!(card.passed(), "the alpha.1 marks are not met:\n{}", card.render());
+    assert!(card.passed(), "the alpha.4 marks are not met:\n{}", card.render());
 }

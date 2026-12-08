@@ -156,7 +156,7 @@ impl<'a> Decoder<'a> {
         cmds.dispatch(
             k.get(self.project),
             &[Arg::At(w, self.embed_offset), Arg::At(a, self.normed.offset), Arg::At(a, self.logits.offset), Arg::U32(vocab as u32), Arg::U32(h as u32)],
-            Grid::simd_rows(vocab),
+            if self.project == "matvec_q6_k_f32" { Grid::q6k_rows(vocab) } else { Grid::simd_rows(vocab) },
         );
         cmds.dispatch(
             k.get("softcap_f32"),
@@ -236,7 +236,7 @@ impl<'a> Decoder<'a> {
                 cmds.dispatch(
                     k.get(self.project),
                     &[Arg::At(w, self.embed_offset), Arg::At(a, normed.offset + j * h * 2), Arg::At(a, out.offset + j * vocab * 4), Arg::U32(vocab as u32), Arg::U32(h as u32)],
-                    Grid::simd_rows(vocab),
+                    if self.project == "matvec_q6_k_f32" { Grid::q6k_rows(vocab) } else { Grid::simd_rows(vocab) },
                 );
             }
             if !rows.is_empty() {
@@ -254,6 +254,24 @@ impl<'a> Decoder<'a> {
             }
         }
         Ok(result)
+    }
+
+    /// The last step's final hidden vector before and after the output norm, as 16-bit floats (development: the
+    /// drafter's inputs, plan task 29.4).
+    pub fn last_hidden(&self) -> (Vec<u16>, Vec<u16>) {
+        let h = self.weights.config.hidden as usize;
+        let at = self.layers.len() % 2;
+        (self.arena.buffer().read_at::<u16>(self.hidden[at].offset, h), self.arena.buffer().read_at::<u16>(self.normed.offset, h))
+    }
+
+    /// Kinds, key-value row widths and indexes of the layers, for the development dumps.
+    pub fn layer_shapes(&self) -> Vec<(LayerKind, usize, usize)> {
+        self.layers.iter().map(|l| (l.kind, l.dims.kv_heads, l.dims.head_dim)).collect()
+    }
+
+    /// Keys and values of one layer for positions `from..to` (development; see `Layer::read_cache`).
+    pub fn read_cache(&self, layer: usize, from: usize, to: usize) -> (Vec<u16>, Vec<u16>) {
+        self.layers[layer].read_cache(from, to)
     }
 
     /// The vocabulary size: the number of logits a step returns.

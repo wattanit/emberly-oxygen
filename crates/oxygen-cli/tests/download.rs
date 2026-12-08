@@ -138,6 +138,8 @@ struct Setup {
     pin: PathBuf,
     dir: PathBuf,
     files: HashMap<String, Vec<u8>>,
+    /// Everything the test server has: the files and the drafter.
+    served: HashMap<String, Vec<u8>>,
 }
 
 fn setup(name: &str) -> Setup {
@@ -145,15 +147,20 @@ fn setup(name: &str) -> Setup {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let files: HashMap<String, Vec<u8>> = [("weights.bin", bytes(3_000_000, 1)), ("config.json", bytes(2_500, 2))].into_iter().map(|(n, b)| (n.to_owned(), b)).collect();
+    let drafter = bytes(400_000, 3);
     let mut pin = String::from("[model]\nname = \"tiny\"\ndirectory = \"tiny\"\n");
     for (n, b) in &files {
         pin += &format!("\n[[files]]\nrepo = \"test/repo\"\nrevision = \"rev1\"\npath = \"{n}\"\nbytes = {}\nsha256 = \"{}\"\nrole = \"engine\"\n", b.len(), sha(b));
     }
     // a file with a directory of its own is never fetched
     pin += "\n[[files]]\nrepo = \"test/repo\"\nrevision = \"rev1\"\ndirectory = \"other\"\npath = \"big.safetensors\"\nbytes = 9\nsha256 = \"00\"\nrole = \"oracle-unquantized\"\n";
+    // the optional drafter (plan task 29.1): its own directory next to the model's, fetched only by `--drafter`
+    pin += &format!("\n[[files]]\nrepo = \"test/assistant\"\nrevision = \"rev2\"\ndirectory = \"assistant\"\npath = \"drafter.bin\"\nbytes = {}\nsha256 = \"{}\"\nrole = \"drafter\"\n", drafter.len(), sha(&drafter));
     let pin_path = root.join("pin.toml");
     std::fs::write(&pin_path, pin).unwrap();
-    Setup { dir: root.join("models"), pin: pin_path, root, files }
+    let mut served = files.clone();
+    served.insert("drafter.bin".to_owned(), drafter);
+    Setup { dir: root.join("models").join("tiny"), pin: pin_path, root, files, served }
 }
 
 fn download(s: &Setup, host: &str, extra: &[&str]) -> Run {
@@ -172,7 +179,7 @@ fn same_as_served(s: &Setup) {
 #[test]
 fn fr106_download_fetches_each_file_anonymously_checks_it_and_a_second_run_fetches_nothing() {
     let s = setup("fetch");
-    let server = Server::start(s.files.clone());
+    let server = Server::start(s.served.clone());
     let r = download(&s, &server.host(), &[]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(r.stdout.is_empty(), "standard output carries no progress");
@@ -196,7 +203,7 @@ fn fr106_download_fetches_each_file_anonymously_checks_it_and_a_second_run_fetch
 #[test]
 fn fr106_a_transfer_that_broke_leaves_a_part_file_and_the_next_run_resumes_it_with_a_range_request() {
     let s = setup("resume");
-    let server = Server::start(s.files.clone());
+    let server = Server::start(s.served.clone());
     server.set(Mode::CutOnce(1_000_000));
     let r = download(&s, &server.host(), &[]);
     assert_eq!(r.code, 1, "{}", r.stderr);
@@ -215,7 +222,7 @@ fn fr106_a_transfer_that_broke_leaves_a_part_file_and_the_next_run_resumes_it_wi
 #[test]
 fn fr106_a_server_that_ignores_the_range_makes_the_download_start_again_and_still_end_right() {
     let s = setup("ignore");
-    let server = Server::start(s.files.clone());
+    let server = Server::start(s.served.clone());
     server.set(Mode::CutOnce(700_000));
     assert_eq!(download(&s, &server.host(), &[]).code, 1);
     server.set(Mode::IgnoreRange);
@@ -228,7 +235,7 @@ fn fr106_a_server_that_ignores_the_range_makes_the_download_start_again_and_stil
 #[test]
 fn fr89_a_file_of_the_wrong_bytes_is_deleted_and_the_error_names_the_file_and_both_hashes() {
     let s = setup("wrong");
-    let server = Server::start(s.files.clone());
+    let server = Server::start(s.served.clone());
     server.set(Mode::Wrong);
     let r = download(&s, &server.host(), &[]);
     assert_eq!(r.code, 1, "{}", r.stderr);
@@ -255,7 +262,7 @@ fn fr106_a_server_that_does_not_have_the_file_is_an_error_naming_it() {
 #[test]
 fn fr106_check_compares_the_files_with_the_pin_without_connecting() {
     let s = setup("check");
-    let server = Server::start(s.files.clone());
+    let server = Server::start(s.served.clone());
     assert_eq!(download(&s, &server.host(), &[]).code, 0);
     // no server at this address: --check must not try it
     let dead = "http://127.0.0.1:1";
@@ -286,7 +293,7 @@ fn fr106_the_pin_built_into_the_binary_is_what_check_reads_when_no_pin_is_given(
     for name in ["gemma-4-26B_q4_0-it.gguf", "config.json", "tokenizer.json", "generation_config.json"] {
         assert!(out.contains(&format!("MISSING {name}")), "{out}");
     }
-    assert!(!out.contains("safetensors"), "{out}");
+    assert!(!out.contains("model-0000"), "the unquantized shards are not listed: {out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -305,3 +312,52 @@ fn fr106_a_missing_model_is_an_error_naming_the_download_command_and_nothing_is_
 
 #[allow(dead_code)]
 fn unused(_: &Path, _: &mut dyn Read) {}
+
+#[test]
+fn fr106_the_drafter_is_optional_it_is_named_by_check_and_fetched_only_by_the_flag() {
+    let s = setup("drafter");
+    let server = Server::start(s.served.clone());
+    let drafter_dir = s.root.join("models").join("assistant");
+    // the plain download leaves it alone
+    assert_eq!(download(&s, &server.host(), &[]).code, 0);
+    assert!(!server.paths().iter().any(|p| p.contains("assistant")), "{:?}", server.paths());
+    assert!(!drafter_dir.exists());
+    // check names it as optional and still succeeds
+    let dead = "http://127.0.0.1:1";
+    let check = download(&s, dead, &["--check"]);
+    assert_eq!(check.code, 0, "{}", check.stderr);
+    let out = String::from_utf8(check.stdout).unwrap();
+    assert!(out.contains("OPTIONAL drafter.bin"), "{out}");
+    // with the flag it is fetched, checked and put in a directory of its own beside the model's
+    server.clear();
+    let r = download(&s, &server.host(), &["--drafter"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(server.paths(), ["/test/assistant/resolve/rev2/drafter.bin"], "only the drafter, from its own repository and revision");
+    assert_eq!(std::fs::read(drafter_dir.join("drafter.bin")).unwrap(), s.served["drafter.bin"]);
+    // check now reports it as there; with the flag a missing or wrong one fails
+    let out = String::from_utf8(download(&s, dead, &["--check", "--drafter"]).stdout).unwrap();
+    assert!(out.contains("ok      drafter.bin"), "{out}");
+    std::fs::remove_file(drafter_dir.join("drafter.bin")).unwrap();
+    let bad = download(&s, dead, &["--check", "--drafter"]);
+    assert_eq!(bad.code, 1);
+    assert!(String::from_utf8(bad.stdout).unwrap().contains("MISSING drafter.bin"));
+    // a drafter that is there but wrong fails even without the flag
+    std::fs::write(drafter_dir.join("drafter.bin"), b"wrong").unwrap();
+    let wrong = download(&s, dead, &["--check"]);
+    assert_eq!(wrong.code, 1);
+    assert!(String::from_utf8(wrong.stdout).unwrap().contains("DIFFERS drafter.bin"));
+    std::fs::remove_dir_all(&s.root).unwrap();
+}
+
+#[test]
+fn fr106_the_embedded_pin_lists_the_drafter_as_an_optional_file_with_its_size_and_hash() {
+    let dir = std::env::temp_dir().join(format!("oxygen-download-drafter-pin-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("m")).unwrap();
+    let r = run(&["download", "--check", "--dir", dir.join("m").to_str().unwrap(), "--drafter"], None);
+    assert_eq!(r.code, 1);
+    let out = String::from_utf8(r.stdout).unwrap();
+    assert!(out.contains("MISSING model.safetensors") && out.contains("MISSING config.json"), "{out}");
+    let plain = run(&["download", "--check", "--dir", dir.join("m").to_str().unwrap()], None);
+    assert!(String::from_utf8(plain.stdout).unwrap().contains("OPTIONAL model.safetensors"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

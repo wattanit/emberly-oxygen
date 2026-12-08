@@ -453,6 +453,7 @@ fn s17_the_score_command_re_scores_the_stored_sweep_report_against_the_marks_and
     assert_eq!(r.code, 0, "{}", r.stderr);
     let out = String::from_utf8(r.stdout).unwrap();
     assert!(out.contains("RESULT: PASS"), "{out}");
+    assert!(out.contains("Marks: the alpha.4 marks"), "the default marks are this release's: {out}");
     assert!(out.contains("0 failed"), "{out}");
     assert!(out.contains("long-32k-gemma") && out.contains("not run in this release ("), "{out}");
     assert!(out.contains("S-19") && out.contains("reported only"), "{out}");
@@ -501,4 +502,36 @@ fn fr99_the_power_check_command_sets_powermetrics_beside_the_engines_own_figures
     assert_error(&run(&["power-check", "--powermetrics", eng.to_str().unwrap(), "--engine-stats", eng.to_str().unwrap()], None), &["no powermetrics samples"]);
     assert_error(&run(&["power-check", "--powermetrics", pm.to_str().unwrap(), "--engine-stats", pm.to_str().unwrap()], None), &["no window line"]);
     assert_error(&run(&["power-check", "--powermetrics", "/no/such/file", "--engine-stats", eng.to_str().unwrap()], None), &["/no/such/file"]);
+}
+
+// ---- the spot-check chats (Phase 26) -------------------------------------------------------------------------------------
+
+#[test]
+fn the_spot_chats_script_writes_nine_sections_with_every_turn_on_the_tiny_model() {
+    let _g = one_at_a_time();
+    let out = std::env::temp_dir().join(format!("oxygen-spot-{}.md", std::process::id()));
+    let p = std::process::Command::new("python3")
+        .args(["-I", "scripts/spot-chats.py", env!("CARGO_BIN_EXE_emberly-oxygen"), &model(), out.to_str().unwrap(), "--max-new-tokens", "4"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+    let text = std::fs::read_to_string(&out).unwrap();
+    let chats: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root().join("oracle/spot_chats.json")).unwrap()).unwrap();
+    let chats = chats.as_array().unwrap();
+    assert_eq!(chats.len(), 9);
+    assert_eq!(text.matches("\n## ").count(), 9, "{text}");
+    let languages = |l: &str| chats.iter().filter(|c| c["language"] == l).count();
+    assert_eq!((languages("English"), languages("Thai"), languages("Code")), (3, 3, 3));
+    for c in chats {
+        assert!(text.contains(&format!("## {} (", c["id"].as_str().unwrap())));
+        for turn in c["turns"].as_array().unwrap() {
+            assert!(text.contains(&format!("**User:** {}", turn.as_str().unwrap())), "{turn}");
+        }
+        if c["language"] != "English" {
+            assert_eq!(c["turns"].as_array().unwrap().len(), 2, "Thai and code chats have a second turn");
+        }
+    }
+    assert_eq!(text.matches("**Reply:**").count(), 3 + 12);
+    std::fs::remove_file(out).unwrap();
 }
