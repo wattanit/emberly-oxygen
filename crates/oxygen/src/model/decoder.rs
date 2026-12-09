@@ -134,12 +134,12 @@ impl<'a> Decoder<'a> {
             return Err(StepError::TokenOutOfRange { token, position, vocab: c.vocab as usize });
         }
         let (h, vocab) = (c.hidden as usize, c.vocab as usize);
-        let (w, a, k) = (self.weights.buffer(), self.arena.buffer(), self.kernels);
+        let (w, a, k) = (self.weights, self.arena.buffer(), self.kernels);
         let fail = |source| StepError::Gpu { position, source };
         let mut cmds = self.gpu.commands().map_err(fail)?;
         cmds.dispatch(
             k.get(self.gather),
-            &[Arg::At(w, self.embed_offset), Arg::U32(token), Arg::At(a, self.hidden[0].offset), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
+            &[w.at(self.embed_offset), Arg::U32(token), Arg::At(a, self.hidden[0].offset), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
             Grid::elements(h),
         );
         let mut at = 0;
@@ -150,12 +150,12 @@ impl<'a> Decoder<'a> {
         }
         cmds.dispatch(
             k.get("rmsnorm_f16"),
-            &[Arg::At(a, self.hidden[at].offset), Arg::At(w, self.norm_offset), Arg::At(a, self.normed.offset), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
+            &[Arg::At(a, self.hidden[at].offset), w.at(self.norm_offset), Arg::At(a, self.normed.offset), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
             Grid::per_row(1),
         );
         cmds.dispatch(
             k.get(self.project),
-            &[Arg::At(w, self.embed_offset), Arg::At(a, self.normed.offset), Arg::At(a, self.logits.offset), Arg::U32(vocab as u32), Arg::U32(h as u32)],
+            &[w.at(self.embed_offset), Arg::At(a, self.normed.offset), Arg::At(a, self.logits.offset), Arg::U32(vocab as u32), Arg::U32(h as u32)],
             if self.project == "matvec_q6_k_f32" { Grid::q6k_rows(vocab) } else { Grid::simd_rows(vocab) },
         );
         cmds.dispatch(
@@ -201,7 +201,7 @@ impl<'a> Decoder<'a> {
         let normed = arena.f16(n_max * h).map_err(fail)?;
         let out = arena.f32(logit_rows * vocab).map_err(fail)?;
         let mut result = Vec::new();
-        let (w, a, k) = (self.weights.buffer(), arena.buffer(), self.kernels);
+        let (w, a, k) = (self.weights, arena.buffer(), self.kernels);
         let chunks: Vec<&[u32]> = tokens.chunks(chunk).collect();
         for (ci, part) in chunks.iter().enumerate() {
             let (n, start) = (part.len(), self.position);
@@ -210,7 +210,7 @@ impl<'a> Decoder<'a> {
             for (i, &token) in part.iter().enumerate() {
                 cmds.dispatch(
                     k.get(self.gather),
-                    &[Arg::At(w, self.embed_offset), Arg::U32(token), Arg::At(a, hidden[0].offset + i * h * 2), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
+                    &[w.at(self.embed_offset), Arg::U32(token), Arg::At(a, hidden[0].offset + i * h * 2), Arg::U32(h as u32), Arg::F32((h as f32).sqrt())],
                     Grid::elements(h),
                 );
             }
@@ -230,12 +230,12 @@ impl<'a> Decoder<'a> {
             for (j, &i) in rows.iter().enumerate() {
                 cmds.dispatch(
                     k.get("rmsnorm_f16"),
-                    &[Arg::At(a, hidden[at].offset + i * h * 2), Arg::At(w, self.norm_offset), Arg::At(a, normed.offset + j * h * 2), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
+                    &[Arg::At(a, hidden[at].offset + i * h * 2), w.at(self.norm_offset), Arg::At(a, normed.offset + j * h * 2), Arg::U32(h as u32), Arg::F32(c.rms_eps as f32), Arg::U32(1)],
                     Grid::per_row(1),
                 );
                 cmds.dispatch(
                     k.get(self.project),
-                    &[Arg::At(w, self.embed_offset), Arg::At(a, normed.offset + j * h * 2), Arg::At(a, out.offset + j * vocab * 4), Arg::U32(vocab as u32), Arg::U32(h as u32)],
+                    &[w.at(self.embed_offset), Arg::At(a, normed.offset + j * h * 2), Arg::At(a, out.offset + j * vocab * 4), Arg::U32(vocab as u32), Arg::U32(h as u32)],
                     if self.project == "matvec_q6_k_f32" { Grid::q6k_rows(vocab) } else { Grid::simd_rows(vocab) },
                 );
             }
