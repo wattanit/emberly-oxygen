@@ -1,8 +1,8 @@
 //! The workloads (FR-8, Req §9, Spec §12): a short chat of a few turns whose prompts grow from about 32 to about 512
 //! tokens, and one long-prompt turn near the default context. Every engine gets the same messages; the replies the
 //! earlier turns carry in the history are fixed text, not what any engine said, so that each turn's prompt is the
-//! same for all of them and one engine's answer cannot change another's work. There is no sustained workload in
-//! this release.
+//! same for all of them and one engine's answer cannot change another's work. The sustained chat is one conversation of
+//! growing prompts that is run over and over for a set time (`run::run_sustained`).
 
 use super::openai::Msg;
 
@@ -97,3 +97,8 @@ pub const SHORT_TARGETS: [usize; 3] = [32, 128, 512];
 pub const SHORT_MAX_NEW: usize = 128;
 /// Most tokens of the long turn's reply.
 pub const LONG_MAX_NEW: usize = 64;
+
+/// The sustained chat's prompt sizes, in tokens: a conversation that grows to about 2,000 tokens and starts again.
+pub const SUSTAINED_TARGETS: [usize; 8] = [64, 160, 320, 512, 768, 1024, 1536, 2048];
+/// Most tokens of a sustained-chat reply.
+pub const SUSTAINED_MAX_NEW: usize = 256;

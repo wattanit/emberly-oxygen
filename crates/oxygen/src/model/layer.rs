@@ -312,7 +312,7 @@ impl<'a> Layer<'a> {
             LayerKind::Sliding => (c.sliding_rope_theta, None),
             LayerKind::Global => {
                 let t = weights.tensor("rope_freqs.weight").ok_or(LayerError::MissingTensor { layer: index, name: "rope_freqs.weight".into() })?;
-                (c.global_rope_theta, Some(weights.buffer().read_at::<f32>(t.offset, dims.head_dim / 2)))
+                (c.global_rope_theta, Some(weights.read_f32(t.offset, dims.head_dim / 2)))
             }
         };
         let freq = inv_freq(theta, dims.head_dim, factors.as_deref());
@@ -359,7 +359,7 @@ impl<'a> Layer<'a> {
         if let Fault::RopeBase(theta) = fault {
             let factors = (self.kind == LayerKind::Global).then(|| {
                 let t = self.weights.tensor("rope_freqs.weight").unwrap();
-                self.weights.buffer().read_at::<f32>(t.offset, self.dims.head_dim / 2)
+                self.weights.read_f32(t.offset, self.dims.head_dim / 2)
             });
             self.inv_freq = gpu.buffer_from(&inv_freq(theta, self.dims.head_dim, factors.as_deref()))?;
         }
@@ -373,9 +373,9 @@ impl<'a> Layer<'a> {
         // a global layer keeps every position; a sliding layer's ring reuses slots, so any position is allowed
         assert!(self.kind == LayerKind::Sliding || position < self.capacity, "position {position} is past the cache of {}", self.capacity);
         let (k, d) = (self.kernels, self.dims);
-        let (w, a) = (self.weights.buffer(), arena.buffer());
+        let (w, a) = (self.weights, arena.buffer());
         let at = |r: Region| Arg::At(a, r.offset);
-        let wt = |offset: usize| Arg::At(w, offset);
+        let wt = |offset: usize| w.at(offset);
         let (h, qd, kvd) = (d.hidden as u32, (d.heads * d.head_dim) as u32, (d.kv_heads * d.head_dim) as u32);
         let hd = d.head_dim as u32;
         assert!(d.hidden <= 3072 && d.head_dim <= 512, "the decode kernels hold a hidden vector of at most 3,072 values and a head of at most 512");
@@ -475,10 +475,10 @@ impl<'a> Layer<'a> {
         assert!(self.kind == LayerKind::Sliding || start + n <= self.capacity, "positions {start}..{} are past the cache of {}", start + n, self.capacity);
         assert!(self.kind == LayerKind::Global || n <= self.capacity - self.dims.window + 1, "a chunk of {n} does not fit the ring");
         let (k, d) = (self.kernels, self.dims);
-        let (w, a) = (self.weights.buffer(), arena.buffer());
+        let (w, a) = (self.weights, arena.buffer());
         let at = |r: Region| Arg::At(a, r.offset);
         let row = |r: Region, i: usize, width: usize| Arg::At(a, r.offset + i * width * 2);
-        let wt = |offset: usize| Arg::At(w, offset);
+        let wt = |offset: usize| w.at(offset);
         let (h, qd, kvd) = (d.hidden as u32, (d.heads * d.head_dim) as u32, (d.kv_heads * d.head_dim) as u32);
         let hd = d.head_dim as u32;
         let norm = |cmds: &mut Commands, x: Arg, weight: Option<usize>, out: Arg, len: u32, rows: usize| {
