@@ -32,6 +32,17 @@ impl MappedFile {
         unsafe { gpu.buffer_no_copy(self.map.as_ptr(), len) }
     }
 
+    /// Wrap `len` bytes of the mapping from `start` (both whole pages) as one Metal buffer without copying them; the
+    /// same rules as `wrap_for_gpu`.
+    pub fn wrap_range_for_gpu(&self, gpu: &Gpu, start: usize, len: usize) -> Result<Buffer, GpuError> {
+        if len as u64 > gpu.max_buffer_length() {
+            return Err(GpuError::Buffer(len));
+        }
+        // SAFETY: as `wrap_for_gpu`: `start` and `len` are whole pages inside the mapping (which is rounded up to
+        // whole pages by the zero-filled last page), and the caller keeps the mapping alive as long as the buffer.
+        unsafe { gpu.buffer_no_copy(self.map.as_ptr().add(start), len) }
+    }
+
     pub fn bytes(&self) -> &[u8] {
         &self.map
     }

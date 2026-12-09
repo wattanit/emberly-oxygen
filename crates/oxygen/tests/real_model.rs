@@ -393,3 +393,25 @@ fn smoke_a_three_turn_chat_reads_each_reply_ahead_and_replies_as_a_cold_one() {
         assert!(w.2 - w.1 < 25, "turn {}: {} of {} tokens computed; only the new message and the start of the model's turn should be", i + 1, w.2 - w.1, w.2);
     }
 }
+
+/// The largest Metal buffer of the 24 GB MacBook the owner tried (2026-12-09): 14,302,248,960 bytes, under the pinned
+/// file's 14,439,363,584.
+const SMALLER_MAC_LARGEST_BUFFER: u64 = 14_302_248_960;
+
+#[test]
+fn spec31_the_real_file_is_wrapped_in_two_spans_for_a_device_with_the_smaller_macs_buffer_limit_and_replies_the_same() {
+    let _hw = hardware();
+    let Some(gpu) = gpu() else { return };
+    let kernels = Kernels::new(&gpu).unwrap();
+    let tokenizer = SpmTokenizer::load(&dir()).unwrap();
+    let stops = Stops::load(&dir(), &tokenizer).unwrap();
+    let two = Weights::load_with_limit(&dir(), &gpu, Some(SMALLER_MAC_LARGEST_BUFFER)).expect("the file loads under the smaller Mac's limit");
+    assert_eq!(two.span_count(), 2);
+    let question = "What is the capital of France? Answer in one short sentence.";
+    let b = reply(&gpu, &kernels, &two, &tokenizer, &stops, question, 24);
+    drop(two);
+    let one = Weights::load(&dir(), &gpu).unwrap();
+    let a = reply(&gpu, &kernels, &one, &tokenizer, &stops, question, 24);
+    assert!(a.text.contains("Paris"), "{:?}", a.text);
+    assert_eq!((a.tokens, a.hash), (b.tokens, b.hash), "two spans give the same tokens and the same bits as one");
+}

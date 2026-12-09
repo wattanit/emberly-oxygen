@@ -305,3 +305,24 @@ mod controls {
         assert!(within_bounds(&before), "{before:?}");
     }
 }
+
+#[test]
+fn spec31_a_file_over_the_largest_buffer_is_wrapped_in_two_spans_and_gives_the_same_logits() {
+    let _hw = hardware();
+    let Some(f) = fixture() else { return };
+    assert_eq!(f.weights.span_count(), 1);
+    // a limit of 75 pages (16 KiB each) is under the 1.8 MB file, so the file needs two spans
+    let two = Weights::load_with_limit(&dir(), &f.gpu, Some(75 * 16384)).unwrap();
+    assert_eq!(two.span_count(), 2, "the file is wrapped in two buffers");
+    let d = Decoder::new(&f.gpu, &f.kernels, &two, DecoderOptions { context: CONTEXT, margin: MARGIN, budget: None }).unwrap();
+    let mut d = d;
+    for (prompt, _) in f.prompts.iter().take(3) {
+        let want = f.teacher_forced(prompt);
+        d.reset();
+        let got: Vec<Vec<f32>> = prompt.iter().map(|&t| d.step(t).unwrap()).collect();
+        assert_eq!(want.iter().map(|v| bits(v)).collect::<Vec<_>>(), got.iter().map(|v| bits(v)).collect::<Vec<_>>(), "two spans give the same bits as one");
+    }
+    // and a limit under any whole-tensor split is refused with the reason
+    let e = Weights::load_with_limit(&dir(), &f.gpu, Some(16384)).err().expect("refused").to_string();
+    assert!(e.contains("two spans"), "{e}");
+}
