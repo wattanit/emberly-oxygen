@@ -212,11 +212,11 @@ Hard constraints HC-1 and HC-4 are revised, not withdrawn (§3). FR-8, FR-11 and
 
 ## 15. Open Questions
 
-- **The bar against the baselines (FR-100).** What a release must show against llama.cpp and MLX before it is 1.0.0. For example, lower energy per token at the same speed, or a lower temperature over a long chat at the same speed. Resolver: owner, after the first baseline measurement.
+- **The bar against the baselines (FR-100).** Resolved for 1.0.0 by the owner: speed must approach or beat llama.cpp (2026-12-07), and the owner released 1.0.0 (2026-12-10) with generation level with llama.cpp (short chat 123 against 121 tokens/s; sustained 76.8 against 76.5), a long prompt read about 1.5 times slower, and energy per token above both baselines. The bar for later releases is open. Resolver: owner.
 - **The threshold of S-20.** Resolved: at least 95% of the tasks (owner, 2026-12-07, §11). The thresholds of S-17 and S-18 are set too (alpha.1 marks, owner, 2026-12-07).
 - **The presets' names and values (FR-95), and whether FR-94's default (the fastest pace the machine can sustain without heavy thermal pressure) is the balance the owner wants.** Resolver: Specification proposes initial values; owner tunes with use on the target machine.
-- **The memory budget of FR-91 (initially 16 GB) and the default context length of FR-92.** Resolver: owner, after measurement on the target machine.
-- **When the target machine is available for measurement (S-7).** The development machine cannot show a fanless laptop's heat or a 24 GB machine's memory pressure. Resolver: owner.
+- **The memory budget of FR-91 (initially 16 GB) and the default context length of FR-92.** Resolver: owner, after measurement on the target machine. Measured 2026-12-10 on a 24 GB Apple M5: the engine runs, and total memory use with other apps stayed under 16 GB (owner's reading); 1.0.0 states 24 GB supported and 16 GB tight.
+- **When the target machine is available for measurement (S-7).** The development machine cannot show a fanless laptop's heat or a 24 GB machine's memory pressure. Resolver: owner. Partly answered 2026-12-10: a short chat on a 24 GB Apple M5 on battery (about 48 tokens/s, thermal state nominal; release note 1.0.0). A long chat and a baseline comparison on that machine are not done.
 - **Whether unreadable bytes should be warned about or rejected instead of handled as the reference does (FR-13).** Carried from 0.21. Resolver: owner, when a release changes tokenization behaviour.
 
 ### Resolved since 0.21
